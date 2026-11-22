@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, resolve } from 'path'
 import type { ComicRecord, LibrarySnapshot } from '@shared/types'
-import type { ScannedComic } from './scannerService'
+import { hasSupportedImages, type ScannedComic } from './scannerService'
 
 export interface LibraryFile {
   version: 1
@@ -103,7 +103,12 @@ export class LibraryStore {
     for (const comic of this.data.comics) {
       if (scannedPaths.has(comic.folderPath)) continue
       const resolved = resolve(comic.folderPath)
-      if (affected.some(dir => isInside(resolved, dir))) comic.isMissing = true
+      if (
+        affected.some(dir => isInside(resolved, dir)) &&
+        !hasSupportedImages(comic.folderPath)
+      ) {
+        comic.isMissing = true
+      }
     }
     this.save()
   }

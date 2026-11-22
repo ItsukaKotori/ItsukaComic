@@ -11,6 +11,7 @@ export function parentDirsOf(paths: string[]): Set<string> {
 
 export interface DebouncedCollector {
   add(paths: string[]): void
+  addDirs(dirs: Iterable<string>): void
   flushNow(): void
 }
 
@@ -27,11 +28,17 @@ export function createDebouncedCollector(debounceMs: number, onChange: ChangeHan
     pending = new Set()
     onChange(dirs)
   }
+  const enqueue = (dirs: Iterable<string>): void => {
+    for (const d of dirs) pending.add(d)
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(fire, debounceMs)
+  }
   return {
     add(paths: string[]): void {
-      for (const d of parentDirsOf(paths)) pending.add(d)
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(fire, debounceMs)
+      enqueue(parentDirsOf(paths))
+    },
+    addDirs(dirs: Iterable<string>): void {
+      enqueue(dirs)
     },
     flushNow(): void {
       fire()
@@ -60,7 +67,13 @@ export class WatcherService {
       depth: 12,
       awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 }
     })
-    this.watcher.on('all', (_event, path) => this.collector.add([path]))
+    this.watcher.on('all', (event, path) => {
+      if (event === 'addDir' || event === 'unlinkDir') {
+        this.collector.addDirs([path])
+      } else {
+        this.collector.add([path])
+      }
+    })
     this.watcher.on('error', () => {
       // watcher 异常:静默,窗口聚焦时 refreshAll 兜底(见主进程装配)
     })

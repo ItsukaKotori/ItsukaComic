@@ -24,6 +24,11 @@ export function isSupportedImageFile(path: string): boolean {
   return false
 }
 
+/** 目录是否直接含有至少一张支持图片 */
+export function hasSupportedImages(dir: string): boolean {
+  return listDir(dir).images.length > 0
+}
+
 interface DirListing {
   images: string[]
   subdirs: string[]

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
 import type { ScannedComic } from '../src/main/scannerService'
-import { makeTempRoot } from './helpers/fixtures'
+import { makeTempRoot, makeComicDir } from './helpers/fixtures'
 
 let root: string
 let file: string
@@ -93,6 +93,22 @@ describe('applyScan', () => {
     store.applyScan([], ['/r'])
     store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
     expect(store.getSnapshot().comics[0].isMissing).toBe(false)
+  })
+  it('受影响目录下仍存在且有图片的子漫画不置 isMissing', () => {
+    const fsRoot = makeTempRoot()
+    const parent = makeComicDir(fsRoot, 'Parent', ['1.webp'])
+    const child = makeComicDir(parent, 'Child', ['2.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.json'))
+    store.applyScan(
+      [
+        scanned(parent, [join(parent, '1.webp')]),
+        scanned(child, [join(child, '2.webp')])
+      ],
+      [fsRoot]
+    )
+    store.applyScan([scanned(parent, [join(parent, '1.webp')])], [parent])
+    const childRecord = store.getSnapshot().comics.find(c => c.folderPath === child)!
+    expect(childRecord.isMissing).toBe(false)
   })
 })
 
