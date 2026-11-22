@@ -51,6 +51,7 @@ export function registerIpc(ctx: MainContext): void {
     'progress:save',
     (_e, folderPath: string, pageIndex: number, progress: number, isFinished: boolean) => {
       ctx.store.saveProgress(folderPath, pageIndex, progress, isFinished)
+      broadcastLibraryChanged(ctx.store.getSnapshot())
     }
   )
 }

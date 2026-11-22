@@ -1,22 +1,54 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { FALLBACK_PAGE_ASPECT } from '@shared/readerMath'
+import { FALLBACK_PAGE_ASPECT, pageProgress } from '@shared/readerMath'
 import type { OpenComicResult } from '@shared/types'
-import { comicUrl } from '../api'
+import { api, comicUrl } from '../api'
 
 export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const { detail, onExit } = props
   const virtuosoRef = useRef<VirtuosoHandle>(null)
+  const initialIndex = Math.min(
+    Math.max(detail.lastPageIndex, 0),
+    Math.max(detail.imagePaths.length - 1, 0)
+  )
   const [aspects, setAspects] = useState<(number | null)[]>(
     () => detail.imagePaths.map(() => null)
   )
-  const [pageIndex, setPageIndex] = useState(0)
+  const [pageIndex, setPageIndex] = useState(initialIndex)
+  const [chromeVisible, setChromeVisible] = useState(true)
+  const [progress, setProgress] = useState(0)
+  const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null)
+  const scrollerRef = useRef<HTMLElement | null>(null)
+  const pageIndexRef = useRef(initialIndex)
+  const progressRef = useRef(0)
+  const lastPaintRef = useRef(0)
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scrolledRef = useRef(false)
+
+  const handleScrollerRef = useCallback((ref: HTMLElement | Window | null) => {
+    const el = ref instanceof HTMLElement ? ref : null
+    scrollerRef.current = el
+    setScrollerEl(el)
+  }, [])
+
+  const paintProgress = useCallback((markScrolled: boolean, force = false) => {
+    const el = scrollerRef.current
+    if (!el) return
+    const p = pageProgress(el.scrollTop, el.scrollHeight, el.clientHeight)
+    if (markScrolled) scrolledRef.current = true
+    progressRef.current = p
+    const now = Date.now()
+    if (force || now - lastPaintRef.current > 200) {
+      lastPaintRef.current = now
+      setProgress(p)
+    }
+  }, [])
 
   // 尺寸探测:恢复页优先,其余每批 8 张
   useEffect(() => {
     if (detail.imagePaths.length === 0) return
     let cancelled = false
-    const target = Math.min(Math.max(detail.lastPageIndex, 0), detail.imagePaths.length - 1)
+    const target = initialIndex
 
     const probe = (index: number) =>
       new Promise<void>(resolve => {
@@ -48,6 +80,85 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     return () => {
       cancelled = true
     }
+  }, [detail, initialIndex])
+
+  useEffect(() => {
+    if (!scrollerEl) return
+    const raf = requestAnimationFrame(() => paintProgress(false, true))
+    const settle = setTimeout(() => paintProgress(false, true), 300)
+    const onScroll = (): void => paintProgress(true)
+    scrollerEl.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(settle)
+      scrollerEl.removeEventListener('scroll', onScroll)
+    }
+  }, [scrollerEl, paintProgress])
+
+  function scheduleSave(): void {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(flushSave, 1000)
+  }
+
+  function flushSave(): void {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (!scrolledRef.current) return
+    const index = pageIndexRef.current
+    const finished = index >= detail.imagePaths.length - 1 && progressRef.current >= 0.99
+    void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
+  }
+
+  // 键盘:翻滚 / 首尾 / 退出
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const screen = window.innerHeight * 0.9
+      switch (e.key) {
+        case 'ArrowDown':
+        case 'ArrowRight':
+        case 'PageDown':
+        case ' ':
+          e.preventDefault()
+          virtuosoRef.current?.scrollBy({ top: screen, behavior: 'smooth' })
+          break
+        case 'ArrowUp':
+        case 'ArrowLeft':
+        case 'PageUp':
+          e.preventDefault()
+          virtuosoRef.current?.scrollBy({ top: -screen, behavior: 'smooth' })
+          break
+        case 'Home':
+          e.preventDefault()
+          virtuosoRef.current?.scrollTo({ top: 0 })
+          break
+        case 'End':
+          e.preventDefault()
+          virtuosoRef.current?.scrollToIndex({
+            index: detail.imagePaths.length - 1,
+            align: 'end'
+          })
+          break
+        case 'Escape':
+          flushSave()
+          onExit()
+          break
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [detail, onExit])
+
+  // 卸载兜底保存
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      if (!scrolledRef.current) return
+      const index = pageIndexRef.current
+      const finished = index >= detail.imagePaths.length - 1 && progressRef.current >= 0.99
+      void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
+    }
   }, [detail])
 
   if (detail.imagePaths.length === 0) {
@@ -55,14 +166,13 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     return null
   }
 
-  const initialIndex = Math.min(Math.max(detail.lastPageIndex, 0), detail.imagePaths.length - 1)
-
   return (
-    <div className="reader">
+    <div className="reader" onClick={() => setChromeVisible(v => !v)}>
       <Virtuoso
         ref={virtuosoRef}
         data={detail.imagePaths}
         initialTopMostItemIndex={initialIndex}
+        scrollerRef={handleScrollerRef}
         style={{ height: '100%' }}
         itemContent={(index, path) => (
           <div
@@ -82,9 +192,24 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
             />
           </div>
         )}
-        rangeChanged={range => setPageIndex(range.startIndex)}
+        rangeChanged={range => {
+          setPageIndex(range.startIndex)
+          pageIndexRef.current = range.startIndex
+          requestAnimationFrame(() => paintProgress(false, true))
+          scheduleSave()
+        }}
       />
-      <div className="reader-hint">阅读器(交互待下一任务)</div>
+      {chromeVisible && (
+        <>
+          <div className="reader-top">
+            <span className="reader-title">{detail.title}</span>
+            <span className="reader-progress">{Math.round(progress * 100)}%</span>
+          </div>
+          <div className="reader-bottom">
+            第 {pageIndex + 1} / {detail.imagePaths.length} 页
+          </div>
+        </>
+      )}
     </div>
   )
 }
