@@ -1,5 +1,6 @@
 {
   "name": "itsuka-comic",
+  "productName": "ItsukaComic",
   "version": "0.1.0",
   "description": "macOS 漫画阅读器",
   "private": true,
