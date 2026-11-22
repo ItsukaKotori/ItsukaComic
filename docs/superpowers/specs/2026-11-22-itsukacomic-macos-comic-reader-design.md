@@ -1,7 +1,7 @@
 # ItsukaComic — macOS 漫画阅读器设计文档
 
-- 日期:2026-11-22
-- 状态:已确认(用户已批准本设计)
+- 日期:2026-11-22(同日修订:Swift/SwiftUI 方案废弃,改为 Electron 方案)
+- 状态:已确认(产品需求与 Electron 技术方案均经用户批准)
 - 路线:架构级(全新项目)
 
 ## 1. 目标与范围
@@ -12,13 +12,14 @@ macOS 桌面端**完整漫画库应用**:书架管理、阅读进度记忆、连
 
 | 维度 | 决定 |
 |---|---|
-| 技术栈 | Swift + SwiftUI,macOS 14+,App 生命周期 |
-| 依赖 | 零第三方依赖 |
-| 沙盒 | 非沙盒(个人使用;上架 App Store 时再评估启用) |
-| 格式 | 监控文件夹下的图片序列:WebP 优先,顺带 jpg/jpeg/png/gif |
+| 技术栈 | Electron + TypeScript,渲染层 React 18,构建 electron-vite |
+| 打包 | electron-builder 产出 .app |
+| 依赖 | react、react-dom、react-virtuoso(长列表)、chokidar(文件监控);其余零业务依赖 |
+| 格式 | 监控文件夹下的图片序列:WebP 优先,顺带 jpg/jpeg/png/gif(Chromium 原生解码) |
 | 阅读模式 | 仅连续滚动(条漫式) |
 | 库组织 | 监控文件夹自动扫描,子文件夹 = 一部漫画 |
 | 结构 | 扁平:一部漫画 = 一个直接含图片的文件夹 |
+| 进程模型 | contextIsolation: true + contextBridge 类型化 IPC;图片走自定义 `comic://` 协议 |
 
 ### 后续版本(本期不实现,仅记录方向)
 
@@ -29,94 +30,113 @@ macOS 桌面端**完整漫画库应用**:书架管理、阅读进度记忆、连
 - 章节子文件夹(一部漫画 = 多章节子文件夹)
 - 文件夹改名/移动后的启发式记录合并
 - 手动元数据编辑(标题/作者/封面替换)
-- 沙盒化 + App Store 分发
+- 超高图(>16384px)主进程切片渲染优化
+- SQLite 持久化(当库规模让 JSON 文件成为瓶颈时)
+- 沙盒/签名/公证分发
 
 ## 2. 总体架构
 
-应用名 **ItsukaComic**,UI 语言简体中文,文案集中在 `Localizable.strings` 便于后续本地化。
+应用名 **ItsukaComic**,UI 语言简体中文,文案集中在渲染层常量模块便于后续本地化。
 
 ```
-┌─ App 层: ItsukaComicApp (@main)
-│    └─ WindowGroup → NavigationSplitView
-├─ Feature 层(SwiftUI)
-│    ├─ LibraryView      书架网格(封面/标题/进度/最近阅读/搜索)
-│    ├─ ReaderView       连续滚动阅读器
-│    └─ SettingsView     监控文件夹管理
-├─ Service 层(不 import SwiftUI,可单测)
-│    ├─ LibraryScanner   扫描监控目录 → 发现/更新/标记丢失漫画
-│    ├─ FolderMonitor    FSEvents 监控,变更触发增量扫描
-│    ├─ ImagePipeline    切片解码 + 缓存 + 顺序预加载
-│    └─ ProgressStore    SwiftData 持久化
-└─ Domain 层: Comic / PageLayout / TileIndex 等纯值类型
+┌─ 渲染进程(React 18 + TS,electron-vite renderer)
+│    ├─ App.tsx           根布局 + 路由(书架 ⇄ 阅读器)
+│    ├─ LibraryView       书架网格(封面/标题/进度/最近阅读/搜索/排序)
+│    ├─ ReaderView        连续滚动阅读器(react-virtuoso 虚拟列表)
+│    ├─ SettingsView      监控文件夹管理
+│    └─ libraryStore      React state(hooks)+ IPC 订阅
+├─ preload(contextBridge,类型化 API,无 Node 暴露)
+├─ 主进程(Node TS,electron-vite main)
+│    ├─ ScannerService    目录扫描 → 发现/更新/丢失标记(纯函数 + fs)
+│    ├─ WatcherService    chokidar 监控 → 防抖 → 变更目录集 → 增量重扫
+│    ├─ LibraryStore      library.json 原子读写(tmp + rename)
+│    ├─ ComicProtocol     comic:// 自定义协议流式回源图片文件
+│    └─ DialogService     文件夹选择对话框
+└─ shared(主/渲染共用纯 TS,无 Node/Electron 依赖,可测)
+     ├─ types.ts           ComicRecord、IPC API 契约类型
+     ├─ naturalSort.ts     自然排序
+     └─ readerMath.ts      布局偏移/进度换算/页索引
 ```
 
-依赖方向单向:Feature → Service → Domain。Service 层不依赖 SwiftUI,便于单元测试。
+依赖方向:renderer → preload API → main services → shared;shared 不依赖 Electron。
 
-## 3. 数据模型(SwiftData)
+## 3. 数据模型(library.json,`~/Library/Application Support/ItsukaComic/`)
 
-一张主表;监控文件夹列表与偏好设置存 UserDefaults。
+JSON 文件,原子写(tmp + rename),每次扫描或进度变更后防抖落盘。
 
-```swift
-@Model final class Comic {
-    var title: String        // 从文件夹名提取
-    var folderPath: String   // 绝对路径,记录身份
-    var coverPath: String?   // 第一张图
-    var pageCount: Int
-    var lastPageIndex: Int   // 阅读进度(页 = 第几张图)
-    var progress: Double     // 0.0–1.0,滚动比例
-    var lastReadAt: Date?
-    var isFinished: Bool
-    var isMissing: Bool      // 文件夹被移走时置位,不删记录
-    var addedAt: Date
+```ts
+interface ComicRecord {
+  folderPath: string       // 绝对路径,记录身份
+  title: string            // 文件夹名
+  coverPath: string | null // 自然排序第一张图
+  imagePaths: string[]     // 自然排序
+  pageCount: number
+  lastPageIndex: number    // 进度(页 = 第几张图)
+  progress: number         // 0.0–1.0,滚动比例
+  lastReadAt: string | null
+  isFinished: boolean      // 滚到最后且 progress ≥ 0.99 时置位
+  isMissing: boolean       // 文件夹消失时置位,不删记录
+  addedAt: string
+}
+
+interface LibraryFile {
+  version: 1
+  watchedFolders: string[]
+  comics: ComicRecord[]
 }
 ```
 
-身份规则:以 `folderPath` 为身份。路径不变则原地更新;文件夹改名 = 旧记录置 `isMissing` + 新建记录(启发式合并留后续版本)。
+身份规则:以 `folderPath` 为身份。路径不变则原地更新;文件夹改名 = 旧记录置 `isMissing` + 新建记录(启发式合并留后续)。损坏的 library.json → 重命名为 `library.json.corrupt-<ts>` 后从空库重建,不覆盖原文件。
 
-## 4. 阅读器(第一期核心难点)
+## 4. 扫描与监控
 
-连续滚动,固定切片瓦片模型:
+- **扫描规则**:递归遍历监控目录,**直接含 ≥1 张支持图片的目录**记为一部漫画(允许嵌套);跳过点开头文件/目录;图片按文件名自然排序(`2.jpg` 在 `10.jpg` 之前),页序即阅读序,封面取第一张。
+- **首次**:逐个监控根全量扫描 → `applyScan(partial, affectedRoots)` 写库。
+- **增量**:chokidar 事件 → 收集变更路径的**父目录集合** → 防抖 500ms → 对该集合及其祖先链重扫(单层判定)+ `applyScan`。缺失标记范围 = 变更目录子树:该范围内现存列表中没有的漫画记录置 `isMissing = true`;重新出现的清 `isMissing`。
+- **重扫在主进程异步执行**,完成后主进程主动推送 `library:changed` 事件给渲染层。
+- 监控目录增删即时重启 watcher。
 
-- **页序**:所有图片按文件名**自然排序**(数字按数值比较,`2.jpg` 在 `10.jpg` 之前),页序即阅读序。
-- **布局**:打开漫画时用 ImageIO 读取每张图尺寸元数据(不解码像素),计算显示高度;每张图按原始高度 ~2000px 切成瓦片,得到全局瓦片序列。每片高度已知 → 总高度确定,可 O(1) 定位任意滚动位置。
-- **显示**:`ScrollView + LazyVStack`,每瓦片一个定高 view,`onAppear` 向 ImagePipeline 请求。
-- **解码**:后台串行队列;按原始分辨率整图解码 → 切片 → 立即释放原图;切片降采样到屏幕 2x 宽度后进 NSCache(LRU,默认 256MB);autoreleasepool 控制峰值内存。
-- **预加载**:视口下方 +8 片、上方 -2 片;快速滚动时取消未开始的任务。
-- **进度**:滚动时由瓦片偏移二分求当前页索引,防抖 1s 写库;退出/切书立即保存。
-- **恢复**:打开时滚到上次页索引对应偏移。
-- **Chrome**:顶部悬浮(标题 + 进度百分比);底部页码;点击切换显隐。
-- **键盘**:方向键 / PageUp / PageDown 翻滚一屏,空格翻滚,Home / End 跳首尾。
-- **读完判定**:滚到最后且进度 ≥ 99% 时置 `isFinished`。
+## 5. 书架(LibraryView)
 
-## 5. 书架与扫描
+- 网格封面(`comic://` 加载,`object-fit: cover`),进度角标(百分比 / 已读完 ✓),`isMissing` 置灰"已丢失"角标。
+- 排序:最近阅读 / 添加时间 / 标题;标题子串搜索框。
+- 工具栏:排序菜单、刷新按钮、设置入口。
+- 点击封面 → 阅读器(有进度则恢复到上次页)。
 
-- **LibraryView**:网格封面(文件夹内自然排序的第一张图),进度角标;排序:最近阅读 / 添加时间 / 标题;标题搜索;工具栏:设置、全部刷新。
-- **LibraryScanner**:递归扫描每个监控目录;含 ≥1 张支持图片的子文件夹记为一部漫画;首次全量建库,之后 FSEvents 触发增量扫描(只重扫变更子树);后台队列执行,书架渐进刷新。
-- **SettingsView**:增删监控文件夹(NSOpenPanel);列表显示每目录漫画数与最近扫描时间。
+## 6. 阅读器(ReaderView,第一期核心)
 
-## 6. 错误处理
+**模型**:react-virtuoso 虚拟列表,每页(每张图)一个定高 item:
+
+- **布局**:打开漫画时渲染层探测每张图尺寸(`new Image()` 读 `naturalWidth/Height`,浏览器只解析文件头,不强制全解码;`comic://` 加载),得每页显示高度(容器宽 / 宽高比);探测完成前用 4:3 占位高度。超高图不切片,浏览器整图渲染(Chromium 支持);主进程切片列为后续优化。
+- **渲染**:每 item 一个 `<img loading="lazy">`,`width: 100%`,浏览器原生懒解码;视口外回收由 virtuoso 负责。
+- **预加载**:视口下方 +8 页提前设置 `<link rel="preload">` 语义由 lazy loading 承担;快速滚动无额外取消逻辑(浏览器自行丢弃未进入视口的解码)。
+- **进度**:virtuoso `rangeChanged` → 当前页索引 → 防抖 1s 经 IPC 写库;退出阅读器立即保存。`progress = scrollTop / (totalHeight - viewportHeight)`。
+- **恢复**:打开时 `scrollToIndex(lastPageIndex)`。
+- **Chrome**:顶部悬浮条(标题 + 进度百分比)、底部页码(当前页 / 总页数);点击画面切换显隐,动画 200ms。
+- **键盘**:↓/→/PageDown/空格 下滚一屏;↑/←/PageUp 上滚一屏;Home/End 跳首尾;Esc 返回书架(保存进度)。
+- **读完判定**:滚到底(lastPageIndex = pageCount - 1)且 progress ≥ 0.99 → `isFinished = true`。
+
+## 7. 错误处理
 
 | 情形 | 处理 |
 |---|---|
 | 文件夹消失 | 记录置 `isMissing`,书架置灰"已丢失",保留进度;文件夹回来自动恢复 |
-| 损坏/无法解码的图 | 显示占位瓦片,不中断阅读,不无限重试 |
+| 损坏/无法解码的图 | `<img onError>` 显示占位块,不中断阅读,不重试 |
 | 空文件夹(无图片) | 不入库 |
-| 解码超时(>5s) | 放弃该瓦片,显示占位,避免卡死解码队列 |
-| FSEvents 不可用 | 退化为手动刷新 + 应用激活时重扫 |
+| library.json 损坏 | 移为 `library.json.corrupt-<ts>`,空库重建 |
+| watcher 异常 | 捕获后降级为手动刷新 + 窗口聚焦时全量重扫 |
+| 单图尺寸探测失败 | 该页用 4:3 占位高度,渲染时以实际比例自动修正 |
 
-## 7. 测试策略
+## 8. 测试策略(Vitest)
 
-Service / Domain 层 XCTest 覆盖:
+- **shared**:`naturalSort`(数字/前导零/混合用例)、`readerMath`(偏移表、页索引、进度换算、边界)。
+- **主进程**:`ScannerService`(临时目录夹具:嵌套/空目录/混合扩展名/改名/删除,验证发现、更新、丢失标记);`LibraryStore`(原子写、损坏恢复、applyScan 全量/增量语义);`WatcherService` 防抖(fake timers)。
+- **渲染层**:逻辑 hooks 手测,组件保持薄;阅读滚动体验人工验收。
+- 运行:`npm run test`(Vitest,主进程测试跑在 Node 环境)。
 
-- **Scanner**:临时目录夹具(嵌套 / 空目录 / 混合扩展名 / 改名 / 删除),验证发现、更新与丢失标记
-- **切片数学**:任意尺寸 → 瓦片边界、偏移表、页索引二分查找
-- **ImagePipeline**:预加载顺序、任务取消、缓存淘汰(注入 mock 解码器)
-- **模型层**:SwiftData 内存容器往返
-- **UI 层**:保持薄,人工验收;滚动体验以人工测试为准
-
-## 8. 非目标
+## 9. 非目标
 
 - 网络来源(在线漫画站点)
 - 多窗口同时阅读
-- iCloud 同步
-- Windows / Linux 版本
+- iCloud / 云同步
+- Windows / Linux 构建(代码保持可移植,打包配置仅 macOS)
