@@ -1,2 +1,7 @@
-.superpowers/
+node_modules/
+out/
+dist/
+*.local
 .DS_Store
+.superpowers/
+*.tsbuildinfo
