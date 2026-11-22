@@ -1,0 +1,15 @@
+appId: com.itsuka.comic
+productName: ItsukaComic
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+mac:
+  category: public.app-category.books
+  target:
+    - target: dir
+      arch: [arm64]
+  identity: null
+npmRebuild: false
