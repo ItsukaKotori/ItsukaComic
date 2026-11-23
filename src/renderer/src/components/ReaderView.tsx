@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { FALLBACK_PAGE_ASPECT, pageProgress } from '@shared/readerMath'
+import { FALLBACK_PAGE_ASPECT, isFinishedAt, pageProgress } from '@shared/readerMath'
 import type { OpenComicResult } from '@shared/types'
 import { api, comicUrl } from '../api'
 
@@ -20,6 +20,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null)
   const scrollerRef = useRef<HTMLElement | null>(null)
   const pageIndexRef = useRef(initialIndex)
+  const endIndexRef = useRef(initialIndex)
   const progressRef = useRef(0)
   const lastPaintRef = useRef(0)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -86,7 +87,10 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     if (!scrollerEl) return
     const raf = requestAnimationFrame(() => paintProgress(false, true))
     const settle = setTimeout(() => paintProgress(false, true), 300)
-    const onScroll = (): void => paintProgress(true)
+    const onScroll = (): void => {
+      paintProgress(true)
+      scheduleSave()
+    }
     scrollerEl.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       cancelAnimationFrame(raf)
@@ -96,7 +100,8 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   }, [scrollerEl, paintProgress])
 
   function scheduleSave(): void {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    // 节流而非纯防抖:持续翻页时也保证至少每秒落盘一次
+    if (saveTimerRef.current) return
     saveTimerRef.current = setTimeout(flushSave, 1000)
   }
 
@@ -107,7 +112,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     }
     if (!scrolledRef.current) return
     const index = pageIndexRef.current
-    const finished = index >= detail.imagePaths.length - 1 && progressRef.current >= 0.99
+    const finished = isFinishedAt(endIndexRef.current, detail.imagePaths.length, progressRef.current)
     void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
   }
 
@@ -156,8 +161,22 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       if (!scrolledRef.current) return
       const index = pageIndexRef.current
-      const finished = index >= detail.imagePaths.length - 1 && progressRef.current >= 0.99
+      const finished = isFinishedAt(endIndexRef.current, detail.imagePaths.length, progressRef.current)
       void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
+    }
+  }, [detail])
+
+  // 窗口隐藏/退出前尽力落盘(Cmd+Q 等不经过组件卸载)
+  useEffect(() => {
+    const onHide = (): void => {
+      if (document.visibilityState === 'hidden') flushSave()
+    }
+    const onUnload = (): void => flushSave()
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('beforeunload', onUnload)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('beforeunload', onUnload)
     }
   }, [detail])
 
@@ -195,6 +214,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
         rangeChanged={range => {
           setPageIndex(range.startIndex)
           pageIndexRef.current = range.startIndex
+          endIndexRef.current = range.endIndex
           requestAnimationFrame(() => paintProgress(false, true))
           scheduleSave()
         }}

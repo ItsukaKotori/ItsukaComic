@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { existsSync, readdirSync, writeFileSync } from 'fs'
+import { existsSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
 import type { ScannedComic } from '../src/main/scannerService'
@@ -35,6 +35,42 @@ describe('加载', () => {
     writeFileSync(file, JSON.stringify(ok))
     const store = new LibraryStore(file)
     expect(store.getSnapshot().watchedFolders).toEqual(['/a'])
+  })
+  it('结构无效的记录视为损坏并空库启动', () => {
+    const badCases = [
+      { version: 1, watchedFolders: [], comics: [{}] },
+      { version: 1, watchedFolders: [], comics: [null] },
+      {
+        version: 1,
+        watchedFolders: [],
+        comics: [
+          {
+            folderPath: '/r/A',
+            title: 'A',
+            coverPath: null,
+            imagePaths: 'nope',
+            pageCount: 0,
+            lastPageIndex: 0,
+            progress: 0,
+            lastReadAt: null,
+            isFinished: false,
+            isMissing: false,
+            addedAt: 'x'
+          }
+        ]
+      },
+      { version: 1, watchedFolders: [123], comics: [] }
+    ]
+    for (const bad of badCases) {
+      writeFileSync(file, JSON.stringify(bad))
+      const store = new LibraryStore(file)
+      expect(() => store.getSnapshot()).not.toThrow()
+      expect(store.getSnapshot()).toEqual({ watchedFolders: [], comics: [] })
+      expect(readdirSync(root).some(f => f.startsWith('library.json.corrupt-'))).toBe(true)
+      for (const f of readdirSync(root)) {
+        if (f.startsWith('library.json.corrupt-')) rmSync(join(root, f))
+      }
+    }
   })
 })
 
@@ -136,5 +172,19 @@ describe('isInside', () => {
     expect(isInside('/r', '/r')).toBe(true)
     expect(isInside('/rA', '/r')).toBe(false)
     expect(isInside('/other/A', '/r')).toBe(false)
+  })
+})
+
+describe('hasImage', () => {
+  it('仅库内当前图片路径允许访问', () => {
+    const store = new LibraryStore(file)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    expect(store.hasImage('/r/A/1.webp')).toBe(true)
+    expect(store.hasImage('/r/A/2.webp')).toBe(true)
+    expect(store.hasImage('/etc/passwd')).toBe(false)
+
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    expect(store.hasImage('/r/A/1.webp')).toBe(true)
+    expect(store.hasImage('/r/A/2.webp')).toBe(false)
   })
 })

@@ -30,6 +30,7 @@ export function registerIpc(ctx: MainContext): void {
   ipcMain.handle('library:removeWatchedFolder', (_e, path: string) => {
     ctx.store.removeWatchedFolder(path)
     ctx.watcher.watch(ctx.store.getSnapshot().watchedFolders)
+    broadcastLibraryChanged(ctx.store.getSnapshot())
   })
 
   ipcMain.handle('library:refresh', () => {

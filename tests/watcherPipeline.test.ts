@@ -23,7 +23,7 @@ describe('watcher → store 增量管线', () => {
 
     const watcher = new WatcherService(dirs => {
       const dirList = [...dirs]
-      store.applyScan(rescanDirs(dirList), dirList)
+      store.applyScan(rescanDirs(dirList, store.getSnapshot().watchedFolders), dirList)
     }, 100)
     watcher.watch([root])
     await new Promise(r => setTimeout(r, 1000))

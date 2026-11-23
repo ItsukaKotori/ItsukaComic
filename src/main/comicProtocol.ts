@@ -1,6 +1,7 @@
-import { existsSync } from 'fs'
+import { statSync } from 'fs'
 import { protocol, net } from 'electron'
 import { pathToFileURL } from 'url'
+import { parseComicRequest } from './comicRequest'
 
 const SCHEME = 'comic'
 
@@ -11,16 +12,17 @@ export function registerComicScheme(): void {
   ])
 }
 
-/** app ready 之后调用 */
-export function installComicProtocol(): void {
+/** app ready 之后调用;isAllowed 限定为库内图片路径 */
+export function installComicProtocol(isAllowed: (filePath: string) => boolean): void {
   protocol.handle(SCHEME, async req => {
-    const u = new URL(req.url)
-    if (u.host !== 'f') return new Response('bad request', { status: 400 })
-    const filePath = decodeURIComponent(u.pathname.slice(1))
-    if (!filePath.startsWith('/') || filePath.includes('\0')) {
-      return new Response('bad path', { status: 400 })
+    const parsed = parseComicRequest(req.url)
+    if ('status' in parsed) return new Response('bad request', { status: parsed.status })
+    if (!isAllowed(parsed.filePath)) return new Response('forbidden', { status: 403 })
+    try {
+      if (!statSync(parsed.filePath).isFile()) return new Response('not found', { status: 404 })
+    } catch {
+      return new Response('not found', { status: 404 })
     }
-    if (!existsSync(filePath)) return new Response('not found', { status: 404 })
-    return net.fetch(pathToFileURL(filePath).toString())
+    return net.fetch(pathToFileURL(parsed.filePath).toString())
   })
 }

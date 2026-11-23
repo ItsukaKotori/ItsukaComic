@@ -19,19 +19,68 @@ function freshLibrary(): LibraryFile {
   return { version: 1, watchedFolders: [], comics: [] }
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string')
+}
+
+function isComicRecord(value: unknown): value is ComicRecord {
+  if (!value || typeof value !== 'object') return false
+  const c = value as Record<string, unknown>
+  return (
+    typeof c.folderPath === 'string' &&
+    typeof c.title === 'string' &&
+    (c.coverPath === null || typeof c.coverPath === 'string') &&
+    isStringArray(c.imagePaths) &&
+    Number.isInteger(c.pageCount) &&
+    (c.pageCount as number) >= 0 &&
+    Number.isInteger(c.lastPageIndex) &&
+    (c.lastPageIndex as number) >= 0 &&
+    typeof c.progress === 'number' &&
+    Number.isFinite(c.progress) &&
+    (c.lastReadAt === null || typeof c.lastReadAt === 'string') &&
+    typeof c.isFinished === 'boolean' &&
+    typeof c.isMissing === 'boolean' &&
+    typeof c.addedAt === 'string'
+  )
+}
+
+function isValidLibrary(value: unknown): value is LibraryFile {
+  if (!value || typeof value !== 'object') return false
+  const lib = value as Record<string, unknown>
+  return (
+    lib.version === 1 &&
+    isStringArray(lib.watchedFolders) &&
+    Array.isArray(lib.comics) &&
+    lib.comics.every(isComicRecord)
+  )
+}
+
 export class LibraryStore {
   private data: LibraryFile
+  private knownImages = new Set<string>()
 
   constructor(readonly filePath: string) {
     this.data = this.load()
+    this.rebuildKnownImages()
+  }
+
+  private rebuildKnownImages(): void {
+    this.knownImages = new Set()
+    for (const comic of this.data.comics) {
+      for (const image of comic.imagePaths) this.knownImages.add(image)
+    }
+  }
+
+  hasImage(path: string): boolean {
+    return this.knownImages.has(path)
   }
 
   private load(): LibraryFile {
     let parsed: LibraryFile | null = null
     try {
       const raw = readFileSync(this.filePath, 'utf8')
-      const obj = JSON.parse(raw) as LibraryFile
-      if (obj && obj.version === 1 && Array.isArray(obj.comics) && Array.isArray(obj.watchedFolders)) {
+      const obj: unknown = JSON.parse(raw)
+      if (isValidLibrary(obj)) {
         parsed = obj
       }
     } catch {
@@ -110,6 +159,7 @@ export class LibraryStore {
         comic.isMissing = true
       }
     }
+    this.rebuildKnownImages()
     this.save()
   }
 

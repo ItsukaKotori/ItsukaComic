@@ -1,5 +1,5 @@
 import { readdirSync, lstatSync, existsSync, type Stats } from 'fs'
-import { join, basename, dirname } from 'path'
+import { join, basename, dirname, resolve, relative, isAbsolute, sep } from 'path'
 import { naturalCompare } from '@shared/naturalSort'
 
 export const SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -78,15 +78,23 @@ export function scanWatchedRoot(root: string): ScannedComic[] {
   return out
 }
 
-export function rescanDirs(dirs: string[]): ScannedComic[] {
+function isInsideOrEqual(path: string, root: string): boolean {
+  if (path === root) return true
+  const rel = relative(root, path)
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+export function rescanDirs(dirs: string[], watchedRoots: string[]): ScannedComic[] {
+  const roots = watchedRoots.map(r => resolve(r))
+  if (roots.length === 0) return []
   const toVisit = new Set<string>()
   for (const dir of dirs) {
-    let cur = dir
-    // 逐级向上收集祖先链
-    while (true) {
+    let cur = resolve(dir)
+    // 向上收集祖先,但只在监控根范围内
+    while (roots.some(root => isInsideOrEqual(cur, root))) {
       toVisit.add(cur)
       const parent = dirname(cur)
-      if (parent === cur || parent.length < 2) break
+      if (parent === cur) break
       cur = parent
     }
   }

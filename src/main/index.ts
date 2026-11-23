@@ -51,11 +51,11 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
-  installComicProtocol()
   store = new LibraryStore(join(app.getPath('userData'), 'library.json'))
+  installComicProtocol(path => store.hasImage(path))
   watcher = new WatcherService(dirs => {
     const dirList = [...dirs]
-    const results = rescanDirs(dirList)
+    const results = rescanDirs(dirList, store.getSnapshot().watchedFolders)
     store.applyScan(results, dirList)
     broadcastLibraryChanged(store.getSnapshot())
   })
