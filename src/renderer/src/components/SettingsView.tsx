@@ -1,57 +1,157 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { Folder, Plus, X } from 'lucide-react'
 import type { LibrarySnapshot } from '@shared/types'
+import { countComicsByFolder } from '@shared/libraryView'
 import { api } from '../api'
+import { cn } from '../lib/cn'
+import { CatStamp } from './CatStamp'
+import { Button } from './ui/Button'
+
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path
+}
+
+const CLOSE_ANIMATION_MS = 300
 
 export function SettingsView(props: {
   snapshot: LibrarySnapshot | null
   onClose(): void
 }) {
   const { snapshot, onClose } = props
+  const folders = snapshot?.watchedFolders ?? []
+  const [closing, setClosing] = useState(false)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const counts = useMemo(() => {
-    const map = new Map<string, number>()
-    const folders = snapshot?.watchedFolders ?? []
-    for (const folder of folders) map.set(folder, 0)
-    for (const comic of snapshot?.comics ?? []) {
-      for (const folder of folders) {
-        if (
-          comic.folderPath === folder ||
-          comic.folderPath.startsWith(folder.endsWith('/') ? folder : folder + '/')
-        ) {
-          map.set(folder, (map.get(folder) ?? 0) + 1)
-          break
-        }
-      }
+  const counts = useMemo(
+    () => countComicsByFolder(snapshot?.comics ?? [], folders),
+    [folders, snapshot]
+  )
+
+  useEffect(() => {
+    return () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current)
     }
-    return map
-  }, [snapshot])
+  }, [])
+
+  function requestClose(): void {
+    if (closing) return
+    setClosing(true)
+    closeTimer.current = setTimeout(() => {
+      onClose()
+      requestAnimationFrame(() => document.getElementById('settings-trigger')?.focus())
+    }, CLOSE_ANIMATION_MS)
+  }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={e => e.stopPropagation()}>
-        <h2>监控文件夹</h2>
-        <p className="modal-hint">每个监控文件夹下的子文件夹(直接含图片)会被识别为一部漫画。</p>
-        <ul className="folder-list">
-          {(snapshot?.watchedFolders ?? []).map(folder => (
-            <li key={folder}>
-              <span className="folder-path" title={folder}>{folder}</span>
-              <span className="folder-count">{counts.get(folder) ?? 0} 部</span>
-              <button className="btn-danger" onClick={() => void api.removeWatchedFolder(folder)}>
-                移除
-              </button>
-            </li>
-          ))}
-          {(snapshot?.watchedFolders.length ?? 0) === 0 && (
-            <li className="folder-empty">还没有监控文件夹</li>
+    <Dialog.Root open onOpenChange={open => { if (!open) requestClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay
+          className={cn(
+            'fixed inset-0 z-30 bg-ink/30 backdrop-blur-[2px]',
+            closing ? 'animate-fade-out' : 'data-[state=open]:animate-fade-in'
           )}
-        </ul>
-        <div className="modal-actions">
-          <button className="btn-primary" onClick={() => void api.addWatchedFolder()}>
-            添加文件夹…
-          </button>
-          <button onClick={onClose}>完成</button>
-        </div>
-      </div>
-    </div>
+        />
+        <Dialog.Content
+          className={cn(
+            'paper-grain fixed right-0 top-0 z-40 flex h-full w-[460px] max-w-[calc(100vw-24px)] flex-col border-l border-line-2 bg-paper-2 px-[38px] pb-[26px] pt-[34px] shadow-sheet',
+            closing ? 'animate-sheet-out' : 'data-[state=open]:animate-sheet-in'
+          )}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="mb-2 font-mono text-[8.5px] tracking-[.2em] text-muted">
+                MY SHELF
+              </div>
+              <Dialog.Title className="font-display text-[28px] font-semibold leading-none tracking-[.05em] text-ink">
+                书架设置
+              </Dialog.Title>
+            </div>
+            <Dialog.Close asChild>
+              <Button variant="icon" aria-label="关闭设置">
+                <X aria-hidden="true" strokeWidth={1.7} className="size-4" />
+              </Button>
+            </Dialog.Close>
+          </div>
+
+          <Dialog.Description className="mt-2.5 max-w-[330px] text-[11.5px] leading-[1.75] text-muted">
+            监控下列文件夹。每个直接包含图片的子文件夹，会被识别为一本漫画。
+          </Dialog.Description>
+
+          <div className="mt-6 flex-1 overflow-y-auto">
+            <ul>
+              {folders.map(folder => (
+                <li
+                  key={folder}
+                  className="flex items-center gap-3 border-b border-line py-3.5 first:border-t"
+                >
+                  <Folder
+                    aria-hidden="true"
+                    strokeWidth={1.6}
+                    className="size-[18px] flex-none text-tea/80"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className="block truncate text-[12.5px] leading-snug text-ink"
+                      title={folder}
+                    >
+                      {folderName(folder)}
+                    </span>
+                    <span
+                      className="mt-0.5 block truncate font-mono text-[9px] text-muted"
+                      title={folder}
+                    >
+                      {folder}
+                    </span>
+                  </span>
+                  <span className="flex flex-none flex-col items-end gap-1">
+                    <span className="text-[10px] text-muted">{counts.get(folder) ?? 0} 本</span>
+                    <button
+                      type="button"
+                      onClick={() => void api.removeWatchedFolder(folder)}
+                      aria-label={`移除 ${folderName(folder)}`}
+                      className="text-[10px] text-tea/80 transition-colors hover:text-tea hover:underline underline-offset-2"
+                    >
+                      移除
+                    </button>
+                  </span>
+                </li>
+              ))}
+              {folders.length === 0 && (
+                <li className="border-y border-line py-6 text-center text-[11px] text-muted">
+                  还没有监控文件夹
+                </li>
+              )}
+            </ul>
+
+            <Button
+              variant="ink"
+              className="mt-5 w-full"
+              onClick={() => void api.addWatchedFolder()}
+            >
+              <Plus aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
+              添加监控文件夹
+            </Button>
+
+            <div className="mt-4 flex items-center gap-2 rounded-[3px] border border-line bg-paper-3 px-3 py-2.5 text-[9.5px] leading-5 text-muted">
+              <span className="size-1.5 flex-none rounded-full bg-tea" />
+              <span>
+                <strong className="font-semibold text-ink-2">自动扫描已开启</strong>
+                {' · '}文件夹变化会实时更新书架
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-auto flex items-end justify-between gap-3 border-t border-line pt-5 text-[9.5px] leading-[1.7] text-muted">
+            <span>
+              ItsukaComic 0.1.0
+              <br />
+              数据仅保存在本机
+            </span>
+            <CatStamp className="size-[22px] text-tea/70" />
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

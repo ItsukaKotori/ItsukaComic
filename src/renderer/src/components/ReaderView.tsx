@@ -1,30 +1,127 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { WheelEvent as ReactWheelEvent } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { FALLBACK_PAGE_ASPECT, isFinishedAt, pageProgress } from '@shared/readerMath'
+import { ArrowLeft } from 'lucide-react'
+import {
+  clampPageIndex,
+  clampZoom,
+  FALLBACK_PAGE_ASPECT,
+  isFinishedAt,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  pageProgress,
+  pageStepProgress
+} from '@shared/readerMath'
 import type { OpenComicResult } from '@shared/types'
 import { api, comicUrl } from '../api'
+import { cn } from '../lib/cn'
+
+const READING_MODE_KEY = 'itsuka.reading-mode'
+const ZOOM_STEP = 0.25
+type ReadingMode = 'scroll' | 'page'
+
+function initialReadingMode(): ReadingMode {
+  try {
+    return localStorage.getItem(READING_MODE_KEY) === 'page' ? 'page' : 'scroll'
+  } catch {
+    return 'scroll'
+  }
+}
+
+function ReaderHeader() {
+  return <div className="h-[92px]" aria-hidden="true" />
+}
+
+function motionBehavior(): ScrollBehavior {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+}
 
 export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const { detail, onExit } = props
+  const total = detail.imagePaths.length
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const initialIndex = Math.min(
     Math.max(detail.lastPageIndex, 0),
-    Math.max(detail.imagePaths.length - 1, 0)
+    Math.max(total - 1, 0)
   )
   const [aspects, setAspects] = useState<(number | null)[]>(
     () => detail.imagePaths.map(() => null)
   )
+  const [mode, setMode] = useState<ReadingMode>(initialReadingMode)
   const [pageIndex, setPageIndex] = useState(initialIndex)
-  const [chromeVisible, setChromeVisible] = useState(true)
+  const [pageFailed, setPageFailed] = useState(false)
+  const [chromeVisible, setChromeVisible] = useState(mode !== 'page')
   const [progress, setProgress] = useState(0)
+  const [zoom, setZoom] = useState(1)
+  const [viewport, setViewport] = useState(() => ({
+    w: window.innerWidth,
+    h: window.innerHeight
+  }))
   const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null)
   const scrollerRef = useRef<HTMLElement | null>(null)
+  const pageViewportRef = useRef<HTMLDivElement>(null)
   const pageIndexRef = useRef(initialIndex)
   const endIndexRef = useRef(initialIndex)
   const progressRef = useRef(0)
   const lastPaintRef = useRef(0)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrolledRef = useRef(false)
+  const wheelDeltaRef = useRef(0)
+  const wheelArmedRef = useRef(true)
+  const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(READING_MODE_KEY, mode)
+    } catch {
+      // localStorage may be unavailable; the session default still works
+    }
+  }, [mode])
+
+  useEffect(() => {
+    setPageFailed(false)
+  }, [pageIndex])
+
+  useEffect(() => {
+    const onResize = (): void => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight })
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    pageViewportRef.current?.scrollTo({ top: 0, left: 0 })
+  }, [pageIndex])
+
+  useEffect(() => {
+    if (mode !== 'page') return
+    const el = pageViewportRef.current
+    if (!el) return
+    const onWheel = (event: WheelEvent): void => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      const step = event.deltaY < 0 ? 0.1 : -0.1
+      setZoom(current => clampZoom(current + step))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [mode])
+
+  useEffect(() => {
+    if (mode !== 'page') return
+    const index = pageIndexRef.current
+    const p = pageStepProgress(index, total)
+    progressRef.current = p
+    endIndexRef.current = index
+    setProgress(p)
+  }, [mode, total])
+
+  useEffect(() => {
+    return () => {
+      if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current)
+    }
+  }, [])
 
   const handleScrollerRef = useCallback((ref: HTMLElement | Window | null) => {
     const el = ref instanceof HTMLElement ? ref : null
@@ -112,13 +209,127 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     }
     if (!scrolledRef.current) return
     const index = pageIndexRef.current
-    const finished = isFinishedAt(endIndexRef.current, detail.imagePaths.length, progressRef.current)
+    const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
     void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
   }
 
-  // 键盘:翻滚 / 首尾 / 退出
+  function goToPage(target: number): void {
+    const next = clampPageIndex(target, total)
+    if (next === pageIndexRef.current) return
+    pageIndexRef.current = next
+    endIndexRef.current = next
+    setPageIndex(next)
+    const p = pageStepProgress(next, total)
+    progressRef.current = p
+    setProgress(p)
+    scrolledRef.current = true
+    scheduleSave()
+  }
+
+  function switchMode(next: ReadingMode): void {
+    if (next === mode) return
+    if (next === 'page') {
+      const index = pageIndexRef.current
+      const p = pageStepProgress(index, total)
+      progressRef.current = p
+      endIndexRef.current = index
+      setProgress(p)
+      setChromeVisible(false)
+    } else {
+      setChromeVisible(true)
+    }
+    setMode(next)
+  }
+
+  function zoomIn(): void {
+    setZoom(current => clampZoom(current + ZOOM_STEP))
+  }
+
+  function zoomOut(): void {
+    setZoom(current => clampZoom(current - ZOOM_STEP))
+  }
+
+  function handlePageWheel(event: ReactWheelEvent<HTMLDivElement>): void {
+    const raw =
+      Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+    const delta = event.deltaMode === 1 ? raw * 16 : raw
+    if (!delta) return
+
+    wheelDeltaRef.current += delta
+    if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current)
+    wheelTimerRef.current = setTimeout(() => {
+      wheelArmedRef.current = true
+      wheelDeltaRef.current = 0
+    }, 200)
+
+    if (!wheelArmedRef.current) return
+    if (Math.abs(wheelDeltaRef.current) < 30) return
+
+    const direction = wheelDeltaRef.current > 0 ? 1 : -1
+    wheelArmedRef.current = false
+    wheelDeltaRef.current = 0
+    goToPage(pageIndexRef.current + direction)
+  }
+
+  // 键盘:单页翻页 / 连续翻滚 / 首尾 / 退出
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      const target = e.target instanceof HTMLElement ? e.target : null
+      if (
+        target?.closest('button, a, input, textarea, select, [contenteditable="true"]') &&
+        (e.key === ' ' || e.key === 'Enter')
+      ) {
+        return
+      }
+
+      if (mode === 'page') {
+        if (e.metaKey || e.ctrlKey) {
+          if (e.key === '=' || e.key === '+') {
+            e.preventDefault()
+            zoomIn()
+            return
+          }
+          if (e.key === '-') {
+            e.preventDefault()
+            zoomOut()
+            return
+          }
+          if (e.key === '0') {
+            e.preventDefault()
+            setZoom(1)
+            return
+          }
+        }
+        switch (e.key) {
+          case 'ArrowDown':
+          case 'ArrowRight':
+          case 'PageDown':
+          case ' ':
+            e.preventDefault()
+            goToPage(pageIndexRef.current + 1)
+            break
+          case 'ArrowUp':
+          case 'ArrowLeft':
+          case 'PageUp':
+            e.preventDefault()
+            goToPage(pageIndexRef.current - 1)
+            break
+          case 'Home':
+            e.preventDefault()
+            goToPage(0)
+            break
+          case 'End':
+            e.preventDefault()
+            goToPage(total - 1)
+            break
+          case 'Escape':
+            flushSave()
+            onExit()
+            break
+        }
+        return
+      }
+
       const screen = window.innerHeight * 0.9
       switch (e.key) {
         case 'ArrowDown':
@@ -126,13 +337,13 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
         case 'PageDown':
         case ' ':
           e.preventDefault()
-          virtuosoRef.current?.scrollBy({ top: screen, behavior: 'smooth' })
+          virtuosoRef.current?.scrollBy({ top: screen, behavior: motionBehavior() })
           break
         case 'ArrowUp':
         case 'ArrowLeft':
         case 'PageUp':
           e.preventDefault()
-          virtuosoRef.current?.scrollBy({ top: -screen, behavior: 'smooth' })
+          virtuosoRef.current?.scrollBy({ top: -screen, behavior: motionBehavior() })
           break
         case 'Home':
           e.preventDefault()
@@ -141,7 +352,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
         case 'End':
           e.preventDefault()
           virtuosoRef.current?.scrollToIndex({
-            index: detail.imagePaths.length - 1,
+            index: total - 1,
             align: 'end'
           })
           break
@@ -153,7 +364,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [detail, onExit])
+  }, [detail, mode, onExit, total])
 
   // 卸载兜底保存
   useEffect(() => {
@@ -185,48 +396,230 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     return null
   }
 
+  const pageAspect = aspects[pageIndex] ?? FALLBACK_PAGE_ASPECT
+  const fitWidth = Math.min(viewport.w, viewport.h * pageAspect)
+  const fitHeight = fitWidth / pageAspect
+  const pageWidth = Math.max(1, Math.round(fitWidth * zoom))
+  const pageHeight = Math.max(1, Math.round(fitHeight * zoom))
+
   return (
-    <div className="reader" onClick={() => setChromeVisible(v => !v)}>
-      <Virtuoso
-        ref={virtuosoRef}
-        data={detail.imagePaths}
-        initialTopMostItemIndex={initialIndex}
-        scrollerRef={handleScrollerRef}
-        style={{ height: '100%' }}
-        itemContent={(index, path) => (
-          <div
-            className="page"
-            style={{ aspectRatio: String(aspects[index] ?? FALLBACK_PAGE_ASPECT) }}
-          >
-            <img
-              src={comicUrl(path)}
-              loading="lazy"
-              alt={`第 ${index + 1} 页`}
-              draggable={false}
-              onError={e => {
-                const el = e.currentTarget
-                el.style.display = 'none'
-                el.parentElement?.classList.add('page-error')
-              }}
-            />
+    <div
+      className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]"
+      onClick={() => setChromeVisible(v => !v)}
+      onWheel={event => {
+        if (mode === 'page') {
+          if (event.ctrlKey || zoom > 1) return
+          handlePageWheel(event)
+          return
+        }
+        const scroller = scrollerRef.current
+        if (!scroller) return
+        if (event.target instanceof Node && scroller.contains(event.target)) return
+        const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+        scroller.scrollTop += delta
+      }}
+    >
+      {mode === 'scroll' ? (
+        <Virtuoso
+          ref={virtuosoRef}
+          data={detail.imagePaths}
+          initialTopMostItemIndex={pageIndex}
+          scrollerRef={handleScrollerRef}
+          className="reader-scroll"
+          style={{ height: '100%' }}
+          components={{ Header: ReaderHeader }}
+          itemContent={(index, path) => (
+            <div className="flex justify-center px-6 pb-5">
+              <div
+                className="page relative w-[min(680px,100%)] overflow-hidden bg-paper shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
+                style={{ aspectRatio: String(aspects[index] ?? FALLBACK_PAGE_ASPECT) }}
+              >
+                <img
+                  src={comicUrl(path)}
+                  loading="lazy"
+                  alt={`第 ${index + 1} 页`}
+                  draggable={false}
+                  className="h-full w-full object-contain"
+                  onError={event => {
+                    const img = event.currentTarget
+                    img.style.display = 'none'
+                    img.parentElement?.classList.add('page-error')
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          rangeChanged={range => {
+            setPageIndex(range.startIndex)
+            pageIndexRef.current = range.startIndex
+            endIndexRef.current = range.endIndex
+            requestAnimationFrame(() => paintProgress(false, true))
+            scheduleSave()
+          }}
+        />
+      ) : (
+        <div ref={pageViewportRef} className="absolute inset-0 overflow-auto">
+          <div className="flex min-h-full min-w-full">
+            <div
+              key={pageIndex}
+              className="m-auto animate-page-in"
+              style={{ width: pageWidth, height: pageHeight }}
+            >
+              {pageFailed ? (
+                <div className="flex h-full w-full items-center justify-center border border-paper/10 bg-paper text-[12px] tracking-[.06em] text-muted">
+                  这一页无法加载
+                </div>
+              ) : (
+                <img
+                  src={comicUrl(detail.imagePaths[pageIndex])}
+                  alt={`第 ${pageIndex + 1} 页`}
+                  draggable={false}
+                  onError={() => setPageFailed(true)}
+                  className="h-full w-full object-contain shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
+                />
+              )}
+            </div>
           </div>
-        )}
-        rangeChanged={range => {
-          setPageIndex(range.startIndex)
-          pageIndexRef.current = range.startIndex
-          endIndexRef.current = range.endIndex
-          requestAnimationFrame(() => paintProgress(false, true))
-          scheduleSave()
-        }}
-      />
+        </div>
+      )}
+
       {chromeVisible && (
         <>
-          <div className="reader-top">
-            <span className="reader-title">{detail.title}</span>
-            <span className="reader-progress">{Math.round(progress * 100)}%</span>
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 bg-paper/10">
+            <div
+              className="h-full bg-tea-soft"
+              style={{ width: `${progress * 100}%` }}
+            />
           </div>
-          <div className="reader-bottom">
-            第 {pageIndex + 1} / {detail.imagePaths.length} 页
+
+          <div
+            className="app-drag absolute inset-x-0 top-0 z-10 flex h-[98px] items-center gap-4 bg-gradient-to-b from-reader/95 via-reader/70 to-transparent pl-24 pr-7 pt-5"
+            onClick={event => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="app-no-drag flex size-[34px] flex-none items-center justify-center rounded-full border border-paper/20 text-paper transition-colors hover:bg-paper/10 focus-visible:outline-paper"
+              aria-label="返回书架"
+              onClick={event => {
+                event.stopPropagation()
+                flushSave()
+                onExit()
+              }}
+            >
+              <ArrowLeft aria-hidden="true" strokeWidth={1.7} className="size-4" />
+            </button>
+
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate font-display text-[16px] tracking-[.1em]">
+                {detail.title}
+              </span>
+              <span className="truncate text-[10px] text-[#B7AA96]">
+                {detail.author ? `${detail.author} · ` : ''}
+                {mode === 'scroll' ? '连续滚动 · 条漫模式' : '单页 · 每划一下翻一页'}
+              </span>
+            </span>
+
+            <span className="ml-auto flex flex-none items-center gap-3.5 text-[11.5px]">
+              <span
+                role="group"
+                aria-label="阅读模式"
+                className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={mode === 'scroll'}
+                  onClick={() => switchMode('scroll')}
+                  className={cn(
+                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                    mode === 'scroll'
+                      ? 'bg-paper/15 text-paper'
+                      : 'text-paper/45 hover:text-paper/75'
+                  )}
+                >
+                  连续
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === 'page'}
+                  onClick={() => switchMode('page')}
+                  className={cn(
+                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                    mode === 'page'
+                      ? 'bg-paper/15 text-paper'
+                      : 'text-paper/45 hover:text-paper/75'
+                  )}
+                >
+                  单页
+                </button>
+              </span>
+              {mode === 'page' && (
+                <span
+                  role="group"
+                  aria-label="缩放"
+                  className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={zoomOut}
+                    disabled={zoom <= MIN_ZOOM}
+                    aria-label="缩小"
+                    className="flex h-6 w-6 items-center justify-center rounded-[1px] text-[12px] leading-none text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom(1)}
+                    aria-label="重置为 100%"
+                    className="min-w-9 px-1 text-center text-[9px] tabular-nums text-paper/80 transition-colors hover:text-paper focus-visible:outline-paper"
+                  >
+                    {Math.round(zoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={zoomIn}
+                    disabled={zoom >= MAX_ZOOM}
+                    aria-label="放大"
+                    className="flex h-6 w-6 items-center justify-center rounded-[1px] text-[12px] leading-none text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
+                  >
+                    +
+                  </button>
+                </span>
+              )}
+              <span className="tabular-nums text-paper">
+                {pageIndex + 1} <span className="text-[#B7AA96]">/ {total}</span>
+              </span>
+              <span className="rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                ESC
+              </span>
+            </span>
+          </div>
+
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 flex h-[84px] items-center justify-between gap-5 bg-gradient-to-t from-reader/95 to-transparent px-7 text-[10px] text-[#C9B9AC]">
+            <span className="tracking-[.12em]">第 {pageIndex + 1} 页</span>
+            <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
+              <span>
+                {mode === 'page' && <span>划动 / </span>}
+                <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                  空格
+                </kbd>
+                翻页
+              </span>
+              <span>
+                <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                  Esc
+                </kbd>
+                返回
+              </span>
+              <span>点击画面隐藏工具栏</span>
+            </span>
+          </div>
+
+          <div className="pointer-events-none absolute bottom-[112px] right-[26px] top-[130px] z-10 w-0.5 overflow-hidden bg-paper/15">
+            <span
+              className="absolute left-0 h-16 w-0.5 bg-tea-soft"
+              style={{ top: `${progress * 100}%`, transform: 'translateY(-50%)' }}
+            />
           </div>
         </>
       )}

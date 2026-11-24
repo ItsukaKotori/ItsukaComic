@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'path'
 import { registerComicScheme, installComicProtocol } from './comicProtocol'
 import { LibraryStore } from './libraryStore'
@@ -10,6 +10,26 @@ registerComicScheme()
 
 let store: LibraryStore
 let watcher: WatcherService
+
+function installApplicationMenu(): void {
+  // Remove the default webContents zoom accelerators: Cmd+/- belong to the
+  // single-page reader zoom. Keep the standard app/edit/window menus.
+  const template: MenuItemConstructorOptions[] = [
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    { role: 'windowMenu' }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
 
 function refreshAll(): void {
   for (const root of store.getSnapshot().watchedFolders) {
@@ -35,7 +55,9 @@ function createWindow(): BrowserWindow {
     minWidth: 900,
     minHeight: 600,
     title: 'ItsukaComic',
-    backgroundColor: '#141416',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 16 },
+    backgroundColor: '#F5EEE2',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -51,6 +73,7 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  installApplicationMenu()
   store = new LibraryStore(join(app.getPath('userData'), 'library.json'))
   installComicProtocol(path => store.hasImage(path))
   watcher = new WatcherService(dirs => {

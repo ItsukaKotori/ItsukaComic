@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, resolve } from 'path'
-import type { ComicRecord, LibrarySnapshot } from '@shared/types'
+import type { ComicMetadata, ComicRecord, LibrarySnapshot } from '@shared/types'
 import { hasSupportedImages, type ScannedComic } from './scannerService'
 
 export interface LibraryFile {
@@ -29,6 +29,8 @@ function isComicRecord(value: unknown): value is ComicRecord {
   return (
     typeof c.folderPath === 'string' &&
     typeof c.title === 'string' &&
+    (c.customTitle === undefined || c.customTitle === null || typeof c.customTitle === 'string') &&
+    (c.author === undefined || typeof c.author === 'string') &&
     (c.coverPath === null || typeof c.coverPath === 'string') &&
     isStringArray(c.imagePaths) &&
     Number.isInteger(c.pageCount) &&
@@ -86,7 +88,14 @@ export class LibraryStore {
     } catch {
       parsed = null
     }
-    if (parsed) return parsed
+    if (parsed) {
+      parsed.comics = parsed.comics.map(comic => ({
+        ...comic,
+        customTitle: comic.customTitle ?? null,
+        author: comic.author ?? ''
+      }))
+      return parsed
+    }
     try {
       if (existsSync(this.filePath)) {
         renameSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`)
@@ -136,6 +145,8 @@ export class LibraryStore {
         const record: ComicRecord = {
           folderPath: scanned.folderPath,
           title: scanned.title,
+          customTitle: null,
+          author: '',
           coverPath: scanned.imagePaths[0] ?? null,
           imagePaths: [...scanned.imagePaths],
           pageCount: scanned.imagePaths.length,
@@ -170,6 +181,15 @@ export class LibraryStore {
     comic.progress = Math.min(Math.max(progress, 0), 1)
     comic.isFinished = isFinished
     comic.lastReadAt = new Date().toISOString()
+    this.save()
+  }
+
+  updateComic(folderPath: string, metadata: ComicMetadata): void {
+    const comic = this.data.comics.find(c => c.folderPath === folderPath)
+    if (!comic) return
+    const customTitle = metadata.customTitle?.trim() ?? ''
+    comic.customTitle = customTitle.length > 0 ? customTitle : null
+    comic.author = metadata.author.trim()
     this.save()
   }
 }

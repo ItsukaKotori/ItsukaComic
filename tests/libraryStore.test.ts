@@ -37,6 +37,19 @@ describe('加载', () => {
     expect(store.getSnapshot().watchedFolders).toEqual(['/a'])
   })
   it('结构无效的记录视为损坏并空库启动', () => {
+    const validRecord = {
+      folderPath: '/r/A',
+      title: 'A',
+      coverPath: null,
+      imagePaths: [],
+      pageCount: 0,
+      lastPageIndex: 0,
+      progress: 0,
+      lastReadAt: null,
+      isFinished: false,
+      isMissing: false,
+      addedAt: 'x'
+    }
     const badCases = [
       { version: 1, watchedFolders: [], comics: [{}] },
       { version: 1, watchedFolders: [], comics: [null] },
@@ -45,21 +58,14 @@ describe('加载', () => {
         watchedFolders: [],
         comics: [
           {
-            folderPath: '/r/A',
-            title: 'A',
-            coverPath: null,
-            imagePaths: 'nope',
-            pageCount: 0,
-            lastPageIndex: 0,
-            progress: 0,
-            lastReadAt: null,
-            isFinished: false,
-            isMissing: false,
-            addedAt: 'x'
+            ...validRecord,
+            imagePaths: 'nope'
           }
         ]
       },
-      { version: 1, watchedFolders: [123], comics: [] }
+      { version: 1, watchedFolders: [123], comics: [] },
+      { version: 1, watchedFolders: [], comics: [{ ...validRecord, customTitle: 123 }] },
+      { version: 1, watchedFolders: [], comics: [{ ...validRecord, author: {} }] }
     ]
     for (const bad of badCases) {
       writeFileSync(file, JSON.stringify(bad))
@@ -71,6 +77,31 @@ describe('加载', () => {
         if (f.startsWith('library.json.corrupt-')) rmSync(join(root, f))
       }
     }
+  })
+  it('旧库记录缺少自定义书名/作者时补默认值', () => {
+    const legacy = {
+      version: 1,
+      watchedFolders: ['/r'],
+      comics: [
+        {
+          folderPath: '/r/A',
+          title: 'A',
+          coverPath: null,
+          imagePaths: [],
+          pageCount: 0,
+          lastPageIndex: 0,
+          progress: 0,
+          lastReadAt: null,
+          isFinished: false,
+          isMissing: false,
+          addedAt: '2026-01-01T00:00:00.000Z'
+        }
+      ]
+    }
+    writeFileSync(file, JSON.stringify(legacy))
+    const [comic] = new LibraryStore(file).getSnapshot().comics
+    expect(comic.customTitle).toBeNull()
+    expect(comic.author).toBe('')
   })
 })
 
@@ -93,6 +124,8 @@ describe('applyScan', () => {
     store.applyScan([scanned('/r/A', ['/r/A/2.webp', '/r/A/1.webp'])], ['/r'])
     const [comic] = store.getSnapshot().comics
     expect(comic.title).toBe('A')
+    expect(comic.customTitle).toBeNull()
+    expect(comic.author).toBe('')
     expect(comic.coverPath).toBe('/r/A/2.webp')
     expect(comic.pageCount).toBe(2)
     expect(comic.isMissing).toBe(false)
@@ -130,6 +163,16 @@ describe('applyScan', () => {
     store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
     expect(store.getSnapshot().comics[0].isMissing).toBe(false)
   })
+
+  it('重复扫描保留自定义书名和作者', () => {
+    const store = new LibraryStore(file)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateComic('/r/A', { customTitle: '银河英雄传说', author: '田中芳树' })
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    const [comic] = store.getSnapshot().comics
+    expect(comic.customTitle).toBe('银河英雄传说')
+    expect(comic.author).toBe('田中芳树')
+  })
   it('受影响目录下仍存在且有图片的子漫画不置 isMissing', () => {
     const fsRoot = makeTempRoot()
     const parent = makeComicDir(fsRoot, 'Parent', ['1.webp'])
@@ -163,6 +206,35 @@ describe('saveProgress', () => {
   it('未知文件夹无操作不抛错', () => {
     const store = new LibraryStore(file)
     expect(() => store.saveProgress('/none', 1, 0.5, false)).not.toThrow()
+  })
+})
+
+describe('updateComic', () => {
+  it('写入自定义书名/作者、去空格并持久化', () => {
+    const store = new LibraryStore(file)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateComic('/r/A', { customTitle: ' 银河英雄传说 ', author: ' 田中芳树 ' })
+    const reloaded = new LibraryStore(file)
+    const [comic] = reloaded.getSnapshot().comics
+    expect(comic.customTitle).toBe('银河英雄传说')
+    expect(comic.author).toBe('田中芳树')
+  })
+
+  it('空书名回到 null，作者可清空', () => {
+    const store = new LibraryStore(file)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateComic('/r/A', { customTitle: '临时', author: '某人' })
+    store.updateComic('/r/A', { customTitle: '   ', author: '' })
+    const [comic] = store.getSnapshot().comics
+    expect(comic.customTitle).toBeNull()
+    expect(comic.author).toBe('')
+  })
+
+  it('未知文件夹不抛错', () => {
+    const store = new LibraryStore(file)
+    expect(() =>
+      store.updateComic('/none', { customTitle: 'x', author: 'y' })
+    ).not.toThrow()
   })
 })
 

@@ -1,25 +1,115 @@
+import { useEffect, useState } from 'react'
+import { BookOpen, Pencil } from 'lucide-react'
 import type { ComicRecord } from '@shared/types'
+import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { comicUrl } from '../api'
+import { formatRelative } from '@shared/libraryView'
+import { cn } from '../lib/cn'
 
-export function ComicCard(props: { comic: ComicRecord; onOpen(): void }) {
-  const { comic, onOpen } = props
+export function ComicCard({
+  comic,
+  onOpen,
+  onEdit
+}: {
+  comic: ComicRecord
+  onOpen(): void
+  onEdit?(): void
+}) {
+  const [coverFailed, setCoverFailed] = useState(false)
+  useEffect(() => {
+    setCoverFailed(false)
+  }, [comic.coverPath])
   const percent = Math.round(comic.progress * 100)
+  const missing = comic.isMissing
+  const displayTitle = comicDisplayTitle(comic)
+  const author = comicDisplayAuthor(comic)
+  const meta = missing
+    ? '文件夹已移走'
+    : comic.isFinished
+      ? `读完 · ${formatRelative(comic.lastReadAt)}`
+      : comic.progress > 0
+        ? `第 ${comic.lastPageIndex + 1} 页 · ${percent}%`
+        : `未读 · ${formatRelative(comic.addedAt)}加入`
+  const subtitle = author ? `${author} · ${meta}` : meta
+
   return (
-    <div className="card" onClick={onOpen} title={comic.title}>
-      <div className={`cover${comic.isMissing ? ' cover-missing' : ''}`}>
-        {comic.coverPath && !comic.isMissing && (
-          <img src={comicUrl(comic.coverPath)} loading="lazy" alt={comic.title} />
+    <div className="group relative">
+      <button
+        type="button"
+        disabled={missing}
+        onClick={onOpen}
+        title={displayTitle}
+        aria-label={
+          missing
+            ? `${displayTitle}，文件夹已移走`
+            : `打开《${displayTitle}》${author ? `，${author}` : ''}，${meta}`
+        }
+        className={cn(
+          'flex w-full flex-col text-left transition-transform duration-200 active:translate-y-0 disabled:cursor-default',
+          !missing && 'hover:-translate-y-[3px]'
         )}
-        {comic.isMissing && <div className="badge badge-missing">已丢失</div>}
-        {!comic.isMissing && comic.isFinished && <div className="badge badge-done">已读完</div>}
-        {!comic.isMissing && !comic.isFinished && comic.progress > 0 && (
-          <div className="badge badge-progress">{percent}%</div>
+      >
+        <span
+          className={cn(
+            'relative block aspect-[3/4] w-full overflow-hidden rounded-cover border border-line-2 bg-paper-3 shadow-cover transition-shadow duration-200',
+            !missing && 'group-hover:shadow-cover-hover'
+          )}
+        >
+          {comic.coverPath && !missing && !coverFailed ? (
+            <img
+              src={comicUrl(comic.coverPath)}
+              alt={`《${displayTitle}》封面`}
+              loading="lazy"
+              draggable={false}
+              onError={() => setCoverFailed(true)}
+              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+            />
+          ) : (
+            <span className="flex h-full w-full items-center justify-center text-muted/60">
+              <BookOpen aria-hidden="true" strokeWidth={1.3} className="size-8" />
+            </span>
+          )}
+          {comic.isFinished && !missing && (
+            <span className="absolute right-2 top-2 rounded-stamp border border-tea bg-paper-2 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.06em] text-tea">
+              读完
+            </span>
+          )}
+          {missing && (
+            <span className="absolute right-2 top-2 rounded-stamp border border-line-2 bg-paper-2 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.04em] text-muted">
+              已丢失
+            </span>
+          )}
+        </span>
+
+        <span
+          className={cn(
+            'mt-2.5 truncate font-display text-[14px] font-semibold leading-snug tracking-[.03em]',
+            missing ? 'text-muted' : 'text-ink group-hover:underline decoration-line-2 underline-offset-4'
+          )}
+        >
+          {displayTitle}
+        </span>
+        <span className="mt-1 block truncate text-[10.5px] text-muted">{subtitle}</span>
+        {!missing && !comic.isFinished && comic.progress > 0 && (
+          <span className="mt-2 block h-0.5 w-full rounded-full bg-line">
+            <span
+              className="block h-full rounded-full bg-tea"
+              style={{ width: `${percent}%` }}
+            />
+          </span>
         )}
-        <div className="cover-bar">
-          <div className="cover-bar-fill" style={{ width: `${comic.progress * 100}%` }} />
-        </div>
-      </div>
-      <div className="card-title">{comic.title}</div>
+      </button>
+
+      {onEdit && (
+        <button
+          type="button"
+          onClick={onEdit}
+          aria-label={`编辑《${displayTitle}》的信息`}
+          className="absolute left-2 top-2 z-10 flex size-7 items-center justify-center rounded-[3px] border border-line bg-paper-2/95 text-tea opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+        >
+          <Pencil aria-hidden="true" strokeWidth={1.7} className="size-3.5" />
+        </button>
+      )}
     </div>
   )
 }

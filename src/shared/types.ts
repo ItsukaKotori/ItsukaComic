@@ -1,6 +1,8 @@
 export interface ComicRecord {
   folderPath: string
   title: string
+  customTitle?: string | null
+  author?: string
   coverPath: string | null
   imagePaths: string[]
   pageCount: number
@@ -20,8 +22,14 @@ export interface LibrarySnapshot {
 export interface OpenComicResult {
   folderPath: string
   title: string
+  author: string
   imagePaths: string[]
   lastPageIndex: number
+}
+
+export interface ComicMetadata {
+  customTitle: string | null
+  author: string
 }
 
 export interface ComicApi {
@@ -30,6 +38,7 @@ export interface ComicApi {
   removeWatchedFolder(path: string): Promise<void>
   refreshAll(): Promise<void>
   openComic(folderPath: string): Promise<OpenComicResult | null>
+  updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
   saveProgress(folderPath: string, pageIndex: number, progress: number, isFinished: boolean): Promise<void>
   onLibraryChanged(listener: (snapshot: LibrarySnapshot) => void): () => void
 }

@@ -1,10 +1,39 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import {
+  ArrowRight,
+  Bookmark,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Grid2X2,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings
+} from 'lucide-react'
 import type { ComicRecord } from '@shared/types'
-import { naturalCompare } from '@shared/naturalSort'
-import { api } from '../api'
+import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
+import { api, comicUrl } from '../api'
+import {
+  formatRelative,
+  getComicCounts,
+  getShelfView,
+  type ShelfFilter,
+  type SortKey
+} from '@shared/libraryView'
+import { cn } from '../lib/cn'
+import { BrandMark } from './BrandMark'
+import { CatStamp } from './CatStamp'
 import { ComicCard } from './ComicCard'
+import { Button } from './ui/Button'
 
-type SortKey = 'lastRead' | 'addedAt' | 'title'
+const FILTERS: { key: ShelfFilter; label: string; icon: typeof Grid2X2 }[] = [
+  { key: 'all', label: '书架', icon: Grid2X2 },
+  { key: 'reading', label: '在读', icon: Bookmark },
+  { key: 'finished', label: '读完', icon: CheckCircle2 }
+]
 
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'lastRead', label: '最近阅读' },
@@ -12,62 +41,354 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'title', label: '标题' }
 ]
 
+function ContinueCard({ comic, onOpen }: { comic: ComicRecord; onOpen(): void }) {
+  const [coverFailed, setCoverFailed] = useState(false)
+  useEffect(() => {
+    setCoverFailed(false)
+  }, [comic.coverPath])
+  const percent = Math.round(comic.progress * 100)
+  const displayTitle = comicDisplayTitle(comic)
+  const author = comicDisplayAuthor(comic)
+  const meta = `第 ${comic.lastPageIndex + 1} / ${comic.pageCount} 页 · ${formatRelative(comic.lastReadAt)}`
+  const detail = author ? `${author} · ${meta}` : meta
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={`继续阅读《${displayTitle}》，${detail}`}
+      className="group flex h-[132px] w-full items-center gap-[22px] overflow-hidden rounded-[2px] bg-ink px-6 text-left text-paper shadow-[inset_0_1px_0_rgba(245,238,226,.06)] transition-colors hover:bg-[#2A241C] active:translate-y-px"
+    >
+      <span className="h-[101px] w-[76px] flex-none overflow-hidden border border-paper/25 bg-reader">
+        {comic.coverPath && !coverFailed ? (
+          <img
+            src={comicUrl(comic.coverPath)}
+            alt={`《${displayTitle}》封面`}
+            loading="lazy"
+            draggable={false}
+            onError={() => setCoverFailed(true)}
+            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+          />
+        ) : (
+          <span className="flex h-full w-full items-center justify-center text-paper/35">
+            <BookOpen aria-hidden="true" strokeWidth={1.3} className="size-7" />
+          </span>
+        )}
+      </span>
+
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-[9.5px] tracking-[.2em] text-tea-soft">最近在读</span>
+        <span className="mt-1 truncate font-display text-[25px] leading-tight tracking-[.07em]">
+          {displayTitle}
+        </span>
+        <span className="mt-1.5 truncate text-[10.5px] text-[#B7AA96]">{detail}</span>
+        <span className="mt-2.5 block h-0.5 w-[170px] bg-paper/15">
+          <span className="block h-full bg-tea-soft" style={{ width: `${percent}%` }} />
+        </span>
+      </span>
+
+      <span className="flex h-9 flex-none items-center gap-2 rounded-button bg-tea px-3.5 text-[11.5px] font-medium text-paper-2 transition-colors group-hover:bg-tea-hi">
+        接着看
+        <ArrowRight aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
+      </span>
+    </button>
+  )
+}
+
+function RailButton({
+  active,
+  label,
+  icon: Icon,
+  onClick,
+  ariaLabel,
+  id,
+  ariaHasPopup,
+  ariaExpanded
+}: {
+  active?: boolean
+  label: string
+  icon: typeof Grid2X2
+  onClick(): void
+  ariaLabel?: string
+  id?: string
+  ariaHasPopup?: 'dialog' | 'menu'
+  ariaExpanded?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      id={id}
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      aria-label={ariaLabel ?? (active ? label : `筛选：${label}`)}
+      aria-haspopup={ariaHasPopup}
+      aria-expanded={ariaExpanded}
+      className={cn(
+        'app-no-drag relative flex w-[78px] flex-col items-center gap-1.5 py-2.5 text-[9.5px] tracking-[.12em] transition-colors focus-visible:outline-paper',
+        active ? 'text-paper' : 'text-paper/40 hover:text-paper/80'
+      )}
+    >
+      <Icon aria-hidden="true" strokeWidth={1.6} className="size-[19px]" />
+      <span>{label}</span>
+      {active && (
+        <span className="absolute right-[-3px] top-1/2 h-[30px] w-0.5 -translate-y-1/2 bg-tea-soft" />
+      )}
+    </button>
+  )
+}
+
 export function LibraryView(props: {
   comics: ComicRecord[]
+  loading: boolean
+  settingsOpen: boolean
   onSettings(): void
   onOpen(folderPath: string): void
+  onEdit(comic: ComicRecord): void
 }) {
-  const { comics, onSettings, onOpen } = props
+  const { comics, loading, settingsOpen, onSettings, onOpen, onEdit } = props
+  const [filter, setFilter] = useState<ShelfFilter>('all')
   const [sort, setSort] = useState<SortKey>('lastRead')
   const [search, setSearch] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    const list = comics.filter(c => !q || c.title.toLowerCase().includes(q))
-    const sorted = [...list]
-    if (sort === 'title') {
-      sorted.sort((a, b) => naturalCompare(a.title, b.title))
-    } else if (sort === 'addedAt') {
-      sorted.sort((a, b) => b.addedAt.localeCompare(a.addedAt))
-    } else {
-      sorted.sort(
-        (a, b) =>
-          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') ||
-          b.addedAt.localeCompare(a.addedAt)
-      )
+  const counts = useMemo(() => getComicCounts(comics), [comics])
+  const { current, bandVisible, visible, visibleCount } = useMemo(
+    () => getShelfView(comics, { filter, query: search, sort }),
+    [comics, filter, search, sort]
+  )
+  const hasAny = comics.length > 0
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        if (document.querySelector('[role="dialog"]')) return
+        event.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+      }
     }
-    return sorted
-  }, [comics, sort, search])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  function changeFilter(next: ShelfFilter): void {
+    setFilter(next)
+    scrollRef.current?.scrollTo({ top: 0 })
+  }
+
+  async function refresh(): Promise<void> {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      await api.refreshAll()
+    } finally {
+      window.setTimeout(() => setRefreshing(false), 550)
+    }
+  }
+
+  const shelfTitle = filter === 'reading' ? '在读' : filter === 'finished' ? '读完' : '书架'
+  const shelfMeta = loading
+    ? '正在整理书架…'
+    : !hasAny
+      ? '还没有漫画'
+      : filter === 'reading'
+        ? `${counts.reading} 本在读 · 回到上次那页`
+        : filter === 'finished'
+          ? `${counts.finished} 本已读完`
+          : `${counts.total} 本漫画 · ${counts.reading} 本在读`
+  const sectionTitle = filter === 'reading' ? '正在读' : filter === 'finished' ? '已读完' : '全部漫画'
 
   return (
-    <div className="library">
-      <div className="toolbar">
-        <input
-          className="search"
-          placeholder="搜索标题"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-        <select value={sort} onChange={e => setSort(e.target.value as SortKey)}>
-          {SORT_OPTIONS.map(o => (
-            <option key={o.key} value={o.key}>{o.label}</option>
+    <div className="flex h-full animate-enter overflow-hidden bg-paper">
+      <aside className="app-drag flex w-[84px] flex-none flex-col items-center bg-ink pb-[22px] pt-[54px] text-paper/60">
+        <div className="flex flex-col items-center gap-4">
+          <BrandMark />
+          <span className="[writing-mode:vertical-rl] font-display text-[14px] tracking-[.3em] text-paper/80">
+            逸卡漫画
+          </span>
+        </div>
+
+        <nav aria-label="书架筛选" className="my-auto flex w-full flex-col items-center gap-[5px]">
+          {FILTERS.map(item => (
+            <RailButton
+              key={item.key}
+              active={filter === item.key}
+              label={item.label}
+              icon={item.icon}
+              onClick={() => changeFilter(item.key)}
+            />
           ))}
-        </select>
-        <div className="toolbar-spacer" />
-        <button onClick={() => void api.refreshAll()}>刷新</button>
-        <button onClick={onSettings}>设置</button>
+        </nav>
+
+        <div className="flex w-full justify-center">
+          <RailButton
+            id="settings-trigger"
+            label="设置"
+            icon={Settings}
+            onClick={onSettings}
+            ariaLabel="打开书架设置"
+            ariaHasPopup="dialog"
+            ariaExpanded={settingsOpen}
+          />
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col paper-grain">
+        <header className="app-drag flex flex-none items-end justify-between gap-6 px-12 pb-[18px] pt-[34px]">
+          <div className="min-w-0">
+            <h1 className="font-display text-[42px] font-semibold leading-none tracking-[.03em] text-ink">
+              {shelfTitle}
+            </h1>
+            <p className="mt-2 text-[11.5px] text-muted">{shelfMeta}</p>
+          </div>
+
+          {hasAny && !loading && (
+            <div className="app-no-drag flex items-center gap-[15px] pb-1">
+              <label className="flex h-9 w-[222px] items-center gap-2 border-b border-line-2 text-muted transition-colors focus-within:border-tea">
+                <Search aria-hidden="true" strokeWidth={1.7} className="size-3.5 flex-none" />
+                <input
+                  ref={searchRef}
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Escape') {
+                      setSearch('')
+                      event.currentTarget.blur()
+                    }
+                  }}
+                  placeholder="搜索书名或作者"
+                  aria-label="搜索书名或作者"
+                  autoComplete="off"
+                  className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted"
+                />
+                <kbd className="flex-none rounded-[2px] border border-line px-1 py-0.5 font-mono text-[9px] leading-none text-muted">
+                  ⌘F
+                </kbd>
+              </label>
+
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="group flex h-9 items-center gap-1.5 bg-transparent px-0.5 text-[12.5px] text-ink-2 transition-colors hover:text-ink"
+                  >
+                    <span>{SORT_OPTIONS.find(item => item.key === sort)?.label}</span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      strokeWidth={1.8}
+                      className="size-3 transition-transform duration-150 group-data-[state=open]:rotate-180"
+                    />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    align="end"
+                    sideOffset={6}
+                    aria-label="排序方式"
+                    className="z-50 w-[154px] rounded-[2px] border border-line bg-paper-2 p-[5px] shadow-menu data-[state=open]:animate-menu-in"
+                  >
+                    <DropdownMenu.RadioGroup
+                      value={sort}
+                      onValueChange={value => setSort(value as SortKey)}
+                    >
+                      {SORT_OPTIONS.map(item => (
+                        <DropdownMenu.RadioItem
+                          key={item.key}
+                          value={item.key}
+                          className="flex cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-2 text-[12px] text-ink-2 outline-none transition-colors data-[highlighted]:bg-ink/5 data-[highlighted]:text-ink data-[highlighted]:outline data-[highlighted]:outline-1 data-[highlighted]:outline-tea/35 data-[state=checked]:text-tea"
+                        >
+                          {item.label}
+                          <DropdownMenu.ItemIndicator>
+                            <Check aria-hidden="true" strokeWidth={1.8} className="size-3" />
+                          </DropdownMenu.ItemIndicator>
+                        </DropdownMenu.RadioItem>
+                      ))}
+                    </DropdownMenu.RadioGroup>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+
+              <Button
+                variant="icon"
+                onClick={() => void refresh()}
+                aria-label="重新扫描文件夹"
+                title="重新扫描"
+                aria-busy={refreshing}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  strokeWidth={1.6}
+                  className={cn('size-[18px]', refreshing && 'animate-spin')}
+                />
+              </Button>
+            </div>
+          )}
+        </header>
+
+        <div ref={scrollRef} className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5">
+          {bandVisible && current && (
+            <ContinueCard comic={current} onOpen={() => onOpen(current.folderPath)} />
+          )}
+
+          {hasAny && !loading && (
+            <div className="mt-[34px] flex items-baseline justify-between gap-4 border-b border-line pb-3">
+              <h2 className="font-display text-[19px] font-semibold tracking-[.05em] text-ink">
+                {sectionTitle}
+              </h2>
+              <span className="text-[11px] text-muted">{visibleCount} 本</span>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="flex min-h-full items-center justify-center">
+              <span className="font-display text-[14px] tracking-[.08em] text-muted">
+                正在整理书架…
+              </span>
+            </div>
+          ) : !hasAny ? (
+            <div className="relative flex min-h-full items-center justify-center overflow-hidden">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute select-none font-display text-[280px] leading-none text-ink/[.045]"
+              >
+                空
+              </span>
+              <div className="relative max-w-[410px] pb-5 text-center">
+                <CatStamp className="mx-auto text-tea/80" />
+                <h2 className="mt-4 font-display text-[30px] font-semibold tracking-[.1em] text-ink">
+                  书架还是空的
+                </h2>
+                <p className="mx-auto mt-3 max-w-[350px] text-[12.5px] leading-[1.8] text-muted">
+                  把存放漫画的文件夹交给它，封面会一本本排在这里。
+                </p>
+                <Button variant="ink" className="mt-6" onClick={onSettings}>
+                  <Plus aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
+                  添加第一个文件夹
+                </Button>
+                <div className="mt-3.5 text-[10px] text-muted">
+                  每个子文件夹会被识别为一本漫画
+                </div>
+              </div>
+            </div>
+          ) : visibleCount === 0 ? (
+            <div className="flex min-h-[240px] items-center justify-center font-display text-[14px] tracking-[.06em] text-muted">
+              没有匹配的漫画。
+            </div>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-x-[22px] gap-y-[26px] pt-[22px]">
+              {visible.map(comic => (
+                <ComicCard
+                  key={comic.folderPath}
+                  comic={comic}
+                  onOpen={() => onOpen(comic.folderPath)}
+                  onEdit={() => onEdit(comic)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-      {visible.length === 0 ? (
-        <div className="empty-state">
-          {comics.length === 0 ? '还没有漫画,先在设置里添加监控文件夹' : '没有匹配的漫画'}
-        </div>
-      ) : (
-        <div className="grid">
-          {visible.map(comic => (
-            <ComicCard key={comic.folderPath} comic={comic} onOpen={() => onOpen(comic.folderPath)} />
-          ))}
-        </div>
-      )}
     </div>
   )
 }

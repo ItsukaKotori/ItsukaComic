@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import type { LibrarySnapshot } from '@shared/types'
+import type { ComicMetadata, LibrarySnapshot } from '@shared/types'
+import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
 import { scanWatchedRoot } from './scannerService'
@@ -42,10 +43,24 @@ export function registerIpc(ctx: MainContext): void {
     if (!comic || comic.isMissing || comic.imagePaths.length === 0) return null
     return {
       folderPath: comic.folderPath,
-      title: comic.title,
+      title: comicDisplayTitle(comic),
+      author: comicDisplayAuthor(comic),
       imagePaths: comic.imagePaths,
       lastPageIndex: comic.lastPageIndex
     }
+  })
+
+  ipcMain.handle('comic:update', (_e, folderPath: string, metadata: ComicMetadata) => {
+    if (
+      typeof folderPath !== 'string' ||
+      !metadata ||
+      (metadata.customTitle !== null && typeof metadata.customTitle !== 'string') ||
+      typeof metadata.author !== 'string'
+    ) {
+      return
+    }
+    ctx.store.updateComic(folderPath, metadata)
+    broadcastLibraryChanged(ctx.store.getSnapshot())
   })
 
   ipcMain.handle(
