@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, resolve } from 'path'
 import type { ComicMetadata, ComicRecord, LibrarySnapshot } from '@shared/types'
+import { pageStepProgress } from '@shared/readerMath'
 import { hasSupportedImages, type ScannedComic } from './scannerService'
+
+export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
 export interface LibraryFile {
   version: 1
@@ -125,9 +128,20 @@ export class LibraryStore {
     this.save()
   }
 
-  removeWatchedFolder(path: string): void {
+  removeWatchedFolder(path: string): number {
     this.data.watchedFolders = this.data.watchedFolders.filter(p => p !== path)
+    const removedPath = resolve(path)
+    const remainingRoots = this.data.watchedFolders.map(folder => resolve(folder))
+    const before = this.data.comics.length
+    this.data.comics = this.data.comics.filter(comic => {
+      const comicPath = resolve(comic.folderPath)
+      if (!isInside(comicPath, removedPath)) return true
+      return remainingRoots.some(root => isInside(comicPath, root))
+    })
+    const removed = before - this.data.comics.length
+    if (removed > 0) this.rebuildKnownImages()
     this.save()
+    return removed
   }
 
   applyScan(partial: ScannedComic[], affectedDirectories: string[]): void {
@@ -191,5 +205,61 @@ export class LibraryStore {
     comic.customTitle = customTitle.length > 0 ? customTitle : null
     comic.author = metadata.author.trim()
     this.save()
+  }
+
+  /** 把丢失的漫画指向新文件夹,保留进度/元数据/读完状态 */
+  relinkComic(oldPath: string, scanned: ScannedComic): RelinkOutcome {
+    const comic = this.data.comics.find(c => c.folderPath === oldPath)
+    if (!comic) return 'not-found'
+    if (!comic.isMissing) return 'not-missing'
+    if (scanned.imagePaths.length === 0) return 'no-images'
+    if (
+      this.data.comics.some(
+        c => c !== comic && c.folderPath === scanned.folderPath
+      )
+    ) {
+      return 'duplicate'
+    }
+
+    const pageCount = scanned.imagePaths.length
+    comic.folderPath = scanned.folderPath
+    comic.title = scanned.title
+    comic.coverPath = scanned.imagePaths[0] ?? null
+    comic.imagePaths = [...scanned.imagePaths]
+    comic.pageCount = pageCount
+    comic.isMissing = false
+    comic.lastPageIndex = Math.min(
+      Math.max(comic.lastPageIndex, 0),
+      Math.max(pageCount - 1, 0)
+    )
+    comic.progress = comic.isFinished
+      ? 1
+      : pageStepProgress(comic.lastPageIndex, pageCount)
+    this.rebuildKnownImages()
+    this.save()
+    return 'ok'
+  }
+
+  /** 只删除已丢失的记录,正常漫画需先移出监控文件夹 */
+  removeComic(folderPath: string): boolean {
+    const index = this.data.comics.findIndex(
+      c => c.folderPath === folderPath && c.isMissing
+    )
+    if (index < 0) return false
+    this.data.comics.splice(index, 1)
+    this.rebuildKnownImages()
+    this.save()
+    return true
+  }
+
+  removeMissingComics(): number {
+    const before = this.data.comics.length
+    this.data.comics = this.data.comics.filter(c => !c.isMissing)
+    const removed = before - this.data.comics.length
+    if (removed > 0) {
+      this.rebuildKnownImages()
+      this.save()
+    }
+    return removed
   }
 }

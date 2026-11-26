@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Pencil } from 'lucide-react'
+import { BookOpen, FolderSearch, Pencil, Trash2 } from 'lucide-react'
 import type { ComicRecord } from '@shared/types'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { comicUrl } from '../api'
@@ -9,11 +9,15 @@ import { cn } from '../lib/cn'
 export function ComicCard({
   comic,
   onOpen,
-  onEdit
+  onEdit,
+  onRelink,
+  onRemove
 }: {
   comic: ComicRecord
   onOpen(): void
   onEdit?(): void
+  onRelink?(): void
+  onRemove?(): void
 }) {
   const [coverFailed, setCoverFailed] = useState(false)
   useEffect(() => {
@@ -99,6 +103,33 @@ export function ComicCard({
           </span>
         )}
       </button>
+
+      {missing && (onRelink || onRemove) && (
+        <div className="mt-2 flex items-center gap-2">
+          {onRelink && (
+            <button
+              type="button"
+              onClick={onRelink}
+              aria-label={`重新定位《${displayTitle}》`}
+              className="flex h-7 items-center gap-1.5 rounded-[3px] border border-line bg-paper-2 px-2 text-[10px] text-ink-2 transition-colors hover:border-tea/40 hover:text-tea focus-visible:outline-tea"
+            >
+              <FolderSearch aria-hidden="true" strokeWidth={1.7} className="size-3" />
+              重新定位
+            </button>
+          )}
+          {onRemove && (
+            <button
+              type="button"
+              onClick={onRemove}
+              aria-label={`移除《${displayTitle}》的书架记录`}
+              className="flex h-7 items-center gap-1.5 rounded-[3px] border border-line bg-paper-2 px-2 text-[10px] text-muted transition-colors hover:border-tea/40 hover:text-tea focus-visible:outline-tea"
+            >
+              <Trash2 aria-hidden="true" strokeWidth={1.7} className="size-3" />
+              删除记录
+            </button>
+          )}
+        </div>
+      )}
 
       {onEdit && (
         <button

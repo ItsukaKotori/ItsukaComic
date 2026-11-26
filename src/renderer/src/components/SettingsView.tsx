@@ -21,11 +21,17 @@ export function SettingsView(props: {
   const { snapshot, onClose } = props
   const folders = snapshot?.watchedFolders ?? []
   const [closing, setClosing] = useState(false)
+  const [confirmingFolder, setConfirmingFolder] = useState<string | null>(null)
+  const [confirmingMissing, setConfirmingMissing] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const counts = useMemo(
     () => countComicsByFolder(snapshot?.comics ?? [], folders),
     [folders, snapshot]
+  )
+  const missingCount = useMemo(
+    () => snapshot?.comics.filter(comic => comic.isMissing).length ?? 0,
+    [snapshot]
   )
 
   useEffect(() => {
@@ -41,6 +47,16 @@ export function SettingsView(props: {
       onClose()
       requestAnimationFrame(() => document.getElementById('settings-trigger')?.focus())
     }, CLOSE_ANIMATION_MS)
+  }
+
+  async function removeFolder(folder: string): Promise<void> {
+    await api.removeWatchedFolder(folder)
+    setConfirmingFolder(null)
+  }
+
+  async function cleanMissing(): Promise<void> {
+    await api.removeMissingComics()
+    setConfirmingMissing(false)
   }
 
   return (
@@ -78,43 +94,112 @@ export function SettingsView(props: {
             监控下列文件夹。每个直接包含图片的子文件夹，会被识别为一本漫画。
           </Dialog.Description>
 
+          {missingCount > 0 && (
+            <div className="mt-4 rounded-[3px] border border-line bg-paper-3 px-3 py-2.5 text-[9.5px] leading-5 text-muted">
+              {!confirmingMissing ? (
+                <div className="flex items-center justify-between gap-3">
+                  <span>
+                    <strong className="font-semibold text-ink-2">
+                      {missingCount} 本漫画
+                    </strong>
+                    的文件夹已丢失
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingMissing(true)}
+                    className="flex-none text-tea transition-colors hover:text-tea-hi hover:underline underline-offset-2"
+                  >
+                    清理记录
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <p>只移除书架记录，不删除磁盘文件；进度和元数据会一起删除。</p>
+                  <div className="mt-2 flex justify-end gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingMissing(false)}
+                      className="text-muted transition-colors hover:text-ink"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void cleanMissing()}
+                      className="text-tea transition-colors hover:text-tea-hi"
+                    >
+                      确认清理
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="mt-6 flex-1 overflow-y-auto">
             <ul>
               {folders.map(folder => (
-                <li
-                  key={folder}
-                  className="flex items-center gap-3 border-b border-line py-3.5 first:border-t"
-                >
-                  <Folder
-                    aria-hidden="true"
-                    strokeWidth={1.6}
-                    className="size-[18px] flex-none text-tea/80"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span
-                      className="block truncate text-[12.5px] leading-snug text-ink"
-                      title={folder}
-                    >
-                      {folderName(folder)}
+                <li key={folder} className="border-b border-line first:border-t">
+                  <div className="flex items-center gap-3 py-3.5">
+                    <Folder
+                      aria-hidden="true"
+                      strokeWidth={1.6}
+                      className="size-[18px] flex-none text-tea/80"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span
+                        className="block truncate text-[12.5px] leading-snug text-ink"
+                        title={folder}
+                      >
+                        {folderName(folder)}
+                      </span>
+                      <span
+                        className="mt-0.5 block truncate font-mono text-[9px] text-muted"
+                        title={folder}
+                      >
+                        {folder}
+                      </span>
                     </span>
-                    <span
-                      className="mt-0.5 block truncate font-mono text-[9px] text-muted"
-                      title={folder}
-                    >
-                      {folder}
+                    <span className="flex flex-none flex-col items-end gap-1">
+                      <span className="text-[10px] text-muted">
+                        {counts.get(folder) ?? 0} 本
+                      </span>
+                      {confirmingFolder !== folder ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingFolder(folder)}
+                          aria-label={`移除 ${folderName(folder)}`}
+                          className="text-[10px] text-tea/80 transition-colors hover:text-tea hover:underline underline-offset-2"
+                        >
+                          移除
+                        </button>
+                      ) : (
+                        <span className="flex items-center gap-2 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingFolder(null)}
+                            aria-label={`取消移除 ${folderName(folder)}`}
+                            className="text-muted transition-colors hover:text-ink"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeFolder(folder)}
+                            aria-label={`确认移除 ${folderName(folder)}`}
+                            className="text-tea transition-colors hover:text-tea-hi"
+                          >
+                            确认
+                          </button>
+                        </span>
+                      )}
                     </span>
-                  </span>
-                  <span className="flex flex-none flex-col items-end gap-1">
-                    <span className="text-[10px] text-muted">{counts.get(folder) ?? 0} 本</span>
-                    <button
-                      type="button"
-                      onClick={() => void api.removeWatchedFolder(folder)}
-                      aria-label={`移除 ${folderName(folder)}`}
-                      className="text-[10px] text-tea/80 transition-colors hover:text-tea hover:underline underline-offset-2"
-                    >
-                      移除
-                    </button>
-                  </span>
+                  </div>
+                  {confirmingFolder === folder && (
+                    <p className="pb-3 text-[9.5px] leading-5 text-muted">
+                      会同时移除该文件夹下的漫画记录（仍被其他监控文件夹覆盖的除外），不会删除磁盘文件。
+                    </p>
+                  )}
                 </li>
               ))}
               {folders.length === 0 && (

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { LibrarySnapshot } from '@shared/types'
+import { dialog } from 'electron'
+import type { ComicRecord, LibrarySnapshot } from '@shared/types'
+import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
@@ -23,13 +25,39 @@ import { registerIpc } from '../src/main/ipc'
 import type { LibraryStore } from '../src/main/libraryStore'
 import type { WatcherService } from '../src/main/watcherService'
 
+const openDialog = dialog.showOpenDialog as unknown as {
+  mockResolvedValue(value: { canceled: boolean; filePaths: string[] }): void
+  mockReset(): void
+}
+
+function comicRecord(folderPath: string, isMissing: boolean): ComicRecord {
+  return {
+    folderPath,
+    title: folderPath.split('/').pop() ?? folderPath,
+    customTitle: null,
+    author: '',
+    coverPath: null,
+    imagePaths: [],
+    pageCount: 0,
+    lastPageIndex: 0,
+    progress: 0,
+    lastReadAt: null,
+    isFinished: false,
+    isMissing,
+    addedAt: '2026-01-01T00:00:00.000Z'
+  }
+}
+
 function makeCtx(snapshot: LibrarySnapshot) {
   const store = {
     getSnapshot: vi.fn(() => snapshot),
     removeWatchedFolder: vi.fn(),
     addWatchedFolder: vi.fn(),
     applyScan: vi.fn(),
-    saveProgress: vi.fn()
+    saveProgress: vi.fn(),
+    relinkComic: vi.fn(() => 'ok'),
+    removeComic: vi.fn(() => true),
+    removeMissingComics: vi.fn(() => 1)
   }
   const watcher = { watch: vi.fn() }
   return {
@@ -46,6 +74,7 @@ function makeCtx(snapshot: LibrarySnapshot) {
 beforeEach(() => {
   mocks.handlers.clear()
   mocks.send.mockClear()
+  openDialog.mockReset()
 })
 
 describe('registerIpc', () => {
@@ -59,6 +88,128 @@ describe('registerIpc', () => {
 
     expect(store.removeWatchedFolder).toHaveBeenCalledWith('/comics')
     expect(watcher.watch).toHaveBeenCalledWith([])
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
+  })
+
+  it('重新定位成功后推送 library:changed', async () => {
+    const root = makeTempRoot()
+    const newDir = makeComicDir(root, 'New', ['1.webp'])
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [newDir] })
+    store.relinkComic.mockReturnValue('ok')
+
+    const handler = mocks.handlers.get('comic:relink')!
+    expect(await handler({}, '/old/A')).toEqual({ ok: true })
+
+    expect(store.relinkComic).toHaveBeenCalledWith(
+      '/old/A',
+      expect.objectContaining({ folderPath: newDir, title: 'New' })
+    )
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
+  })
+
+  it('取消选择时不改动', async () => {
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: true, filePaths: [] })
+
+    const handler = mocks.handlers.get('comic:relink')!
+    expect(await handler({}, '/old/A')).toEqual({ ok: false, reason: 'canceled' })
+    expect(store.relinkComic).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('目标没有图片时提示', async () => {
+    const root = makeTempRoot()
+    const empty = makeDir(root, 'Empty')
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [empty] })
+
+    const handler = mocks.handlers.get('comic:relink')!
+    expect(await handler({}, '/old/A')).toEqual({ ok: false, reason: 'no-images' })
+    expect(store.relinkComic).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('目标重复时提示', async () => {
+    const root = makeTempRoot()
+    const newDir = makeComicDir(root, 'New', ['1.webp'])
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [newDir] })
+    store.relinkComic.mockReturnValue('duplicate')
+
+    const handler = mocks.handlers.get('comic:relink')!
+    expect(await handler({}, '/old/A')).toEqual({ ok: false, reason: 'duplicate' })
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('找不到记录或正常漫画不打开选择框', async () => {
+    const empty: LibrarySnapshot = { watchedFolders: [], comics: [] }
+    const first = makeCtx(empty)
+    registerIpc(first.ctx)
+    expect(await mocks.handlers.get('comic:relink')!({}, '/old/A')).toEqual({
+      ok: false,
+      reason: 'not-found'
+    })
+    expect(openDialog).not.toHaveBeenCalled()
+
+    mocks.handlers.clear()
+    const normal: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', false)]
+    }
+    const second = makeCtx(normal)
+    registerIpc(second.ctx)
+    expect(await mocks.handlers.get('comic:relink')!({}, '/old/A')).toEqual({
+      ok: false,
+      reason: 'not-missing'
+    })
+    expect(openDialog).not.toHaveBeenCalled()
+  })
+
+  it('移除丢失记录成功后推送', async () => {
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    store.removeComic.mockReturnValue(true)
+
+    await mocks.handlers.get('comic:remove')!({}, '/old/A')
+    expect(store.removeComic).toHaveBeenCalledWith('/old/A')
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
+  })
+
+  it('清理全部丢失后返回数量并推送', () => {
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/old/A', true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    store.removeMissingComics.mockReturnValue(2)
+
+    expect(mocks.handlers.get('comic:removeMissing')!({})).toBe(2)
     expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
   })
 })

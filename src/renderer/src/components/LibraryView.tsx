@@ -13,7 +13,7 @@ import {
   Search,
   Settings
 } from 'lucide-react'
-import type { ComicRecord } from '@shared/types'
+import type { ComicRecord, RelinkFailureReason } from '@shared/types'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { api, comicUrl } from '../api'
 import {
@@ -40,6 +40,14 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: 'addedAt', label: '添加时间' },
   { key: 'title', label: '标题' }
 ]
+
+const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
+  canceled: '',
+  'no-images': '所选文件夹里没有支持的图片。',
+  duplicate: '这个文件夹已经在书架里了。',
+  'not-missing': '这本漫画已经恢复，无需重新定位。',
+  'not-found': '找不到这本漫画的记录。'
+}
 
 function ContinueCard({ comic, onOpen }: { comic: ComicRecord; onOpen(): void }) {
   const [coverFailed, setCoverFailed] = useState(false)
@@ -143,12 +151,15 @@ export function LibraryView(props: {
   onSettings(): void
   onOpen(folderPath: string): void
   onEdit(comic: ComicRecord): void
+  onRemove(comic: ComicRecord): void
 }) {
-  const { comics, loading, settingsOpen, onSettings, onOpen, onEdit } = props
+  const { comics, loading, settingsOpen, onSettings, onOpen, onEdit, onRemove } =
+    props
   const [filter, setFilter] = useState<ShelfFilter>('all')
   const [sort, setSort] = useState<SortKey>('lastRead')
   const [search, setSearch] = useState('')
   const [refreshing, setRefreshing] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -172,9 +183,21 @@ export function LibraryView(props: {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(null), 4200)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
   function changeFilter(next: ShelfFilter): void {
     setFilter(next)
     scrollRef.current?.scrollTo({ top: 0 })
+  }
+
+  async function relink(comic: ComicRecord): Promise<void> {
+    const result = await api.relinkComic(comic.folderPath)
+    if (result.ok || result.reason === 'canceled') return
+    setNotice(RELINK_MESSAGES[result.reason])
   }
 
   async function refresh(): Promise<void> {
@@ -234,7 +257,7 @@ export function LibraryView(props: {
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col paper-grain">
+      <div className="relative flex min-w-0 flex-1 flex-col paper-grain">
         <header className="app-drag flex flex-none items-end justify-between gap-6 px-12 pb-[18px] pt-[34px]">
           <div className="min-w-0">
             <h1 className="font-display text-[42px] font-semibold leading-none tracking-[.03em] text-ink">
@@ -383,11 +406,22 @@ export function LibraryView(props: {
                   comic={comic}
                   onOpen={() => onOpen(comic.folderPath)}
                   onEdit={() => onEdit(comic)}
+                  onRelink={() => void relink(comic)}
+                  onRemove={() => onRemove(comic)}
                 />
               ))}
             </div>
           )}
         </div>
+
+        {notice && (
+          <div
+            role="status"
+            className="absolute bottom-6 left-12 z-20 rounded-[3px] border border-line-2 bg-paper-2 px-4 py-2.5 text-[11px] text-ink shadow-menu"
+          >
+            {notice}
+          </div>
+        )}
       </div>
     </div>
   )

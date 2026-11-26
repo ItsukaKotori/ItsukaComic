@@ -78,6 +78,13 @@ export function scanWatchedRoot(root: string): ScannedComic[] {
   return out
 }
 
+/** 只扫描一个目录的直接图片;用于“重新定位”选择的新文件夹 */
+export function scanComicFolder(dir: string): ScannedComic | null {
+  const { images } = listDir(dir)
+  if (images.length === 0) return null
+  return comicForDir(dir, images)
+}
+
 function isInsideOrEqual(path: string, root: string): boolean {
   if (path === root) return true
   const rel = relative(root, path)

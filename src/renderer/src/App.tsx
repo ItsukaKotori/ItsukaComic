@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react'
 import { useLibrary, api } from './api'
 import type { ComicRecord, OpenComicResult } from '@shared/types'
+import { comicDisplayTitle } from '@shared/comicMeta'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
 import { SettingsView } from './components/SettingsView'
 import { MetadataDialog } from './components/MetadataDialog'
+import { ConfirmDialog } from './components/ConfirmDialog'
 
 type Route = { view: 'library' } | { view: 'reader'; detail: OpenComicResult }
 
@@ -13,6 +15,7 @@ export function App() {
   const [route, setRoute] = useState<Route>({ view: 'library' })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editingComic, setEditingComic] = useState<ComicRecord | null>(null)
+  const [removingComic, setRemovingComic] = useState<ComicRecord | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
 
@@ -51,6 +54,7 @@ export function App() {
           onSettings={() => setSettingsOpen(true)}
           onOpen={folderPath => void openComic(folderPath)}
           onEdit={editComic}
+          onRemove={setRemovingComic}
         />
       </div>
       {route.view === 'reader' && (
@@ -61,6 +65,19 @@ export function App() {
       )}
       {editingComic && (
         <MetadataDialog comic={editingComic} onClose={closeMetadata} />
+      )}
+      {removingComic && (
+        <ConfirmDialog
+          title="移除书架记录"
+          description={
+            <>
+              《{comicDisplayTitle(removingComic)}》的文件夹已丢失。移除后，这本书的阅读进度和自定义书名/作者会一起删除；磁盘文件不会被删除。
+            </>
+          }
+          confirmLabel="移除记录"
+          onConfirm={() => api.removeComic(removingComic.folderPath)}
+          onClose={() => setRemovingComic(null)}
+        />
       )}
     </>
   )

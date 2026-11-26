@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
-import type { ScannedComic } from '../src/main/scannerService'
+import { scanComicFolder, type ScannedComic } from '../src/main/scannerService'
 import { makeTempRoot, makeComicDir } from './helpers/fixtures'
 
 let root: string
@@ -235,6 +235,193 @@ describe('updateComic', () => {
     expect(() =>
       store.updateComic('/none', { customTitle: 'x', author: 'y' })
     ).not.toThrow()
+  })
+})
+
+describe('relinkComic', () => {
+  it('保留进度、元数据与读完状态，更新路径', () => {
+    const fsRoot = makeTempRoot()
+    const oldDir = makeComicDir(fsRoot, 'Old', ['1.webp', '2.webp', '3.webp'])
+    const newDir = makeComicDir(fsRoot, 'New', ['10.webp', '2.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.json'))
+    store.addWatchedFolder(fsRoot)
+    store.applyScan(
+      [
+        scanned(oldDir, [
+          join(oldDir, '1.webp'),
+          join(oldDir, '2.webp'),
+          join(oldDir, '3.webp')
+        ])
+      ],
+      [fsRoot]
+    )
+    store.updateComic(oldDir, { customTitle: '银河英雄传说', author: '田中芳树' })
+    store.saveProgress(oldDir, 2, 1, true)
+    const before = store.getSnapshot().comics[0]
+    const { addedAt, lastReadAt } = before
+    rmSync(oldDir, { recursive: true, force: true })
+    store.applyScan([], [fsRoot])
+
+    expect(store.relinkComic(oldDir, scanComicFolder(newDir)!)).toBe('ok')
+
+    const [comic] = store.getSnapshot().comics
+    expect(comic.folderPath).toBe(newDir)
+    expect(comic.title).toBe('New')
+    expect(comic.coverPath).toBe(join(newDir, '2.webp'))
+    expect(comic.pageCount).toBe(2)
+    expect(comic.isMissing).toBe(false)
+    expect(comic.customTitle).toBe('银河英雄传说')
+    expect(comic.author).toBe('田中芳树')
+    expect(comic.addedAt).toBe(addedAt)
+    expect(comic.lastReadAt).toBe(lastReadAt)
+    expect(comic.lastPageIndex).toBe(1)
+    expect(comic.progress).toBe(1)
+    expect(comic.isFinished).toBe(true)
+    expect(store.hasImage(join(newDir, '2.webp'))).toBe(true)
+    expect(store.hasImage(join(oldDir, '1.webp'))).toBe(false)
+    expect(
+      new LibraryStore(join(fsRoot, 'library.json')).getSnapshot().comics[0].folderPath
+    ).toBe(newDir)
+  })
+
+  it('未读完时按新页数重算进度', () => {
+    const fsRoot = makeTempRoot()
+    const oldDir = makeComicDir(fsRoot, 'Old', [
+      '1.webp',
+      '2.webp',
+      '3.webp',
+      '4.webp',
+      '5.webp'
+    ])
+    const newDir = makeComicDir(fsRoot, 'New', ['1.webp', '2.webp', '3.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.json'))
+    store.applyScan(
+      [
+        scanned(
+          oldDir,
+          ['1.webp', '2.webp', '3.webp', '4.webp', '5.webp'].map(name =>
+            join(oldDir, name)
+          )
+        )
+      ],
+      [fsRoot]
+    )
+    store.saveProgress(oldDir, 1, 0.25, false)
+    rmSync(oldDir, { recursive: true, force: true })
+    store.applyScan([], [fsRoot])
+
+    expect(store.relinkComic(oldDir, scanComicFolder(newDir)!)).toBe('ok')
+    const [comic] = store.getSnapshot().comics
+    expect(comic.lastPageIndex).toBe(1)
+    expect(comic.progress).toBe(0.5)
+    expect(comic.isFinished).toBe(false)
+  })
+
+  it('目标已是另一本漫画时拒绝', () => {
+    const fsRoot = makeTempRoot()
+    const oldDir = makeComicDir(fsRoot, 'Old', ['1.webp'])
+    const newDir = makeComicDir(fsRoot, 'New', ['2.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.json'))
+    store.applyScan([scanned(oldDir, [join(oldDir, '1.webp')])], [fsRoot])
+    store.applyScan([scanned(newDir, [join(newDir, '2.webp')])], [fsRoot])
+    rmSync(oldDir, { recursive: true, force: true })
+    store.applyScan([], [fsRoot])
+
+    expect(store.relinkComic(oldDir, scanComicFolder(newDir)!)).toBe('duplicate')
+    expect(store.getSnapshot().comics).toHaveLength(2)
+    expect(store.getSnapshot().comics.find(c => c.folderPath === oldDir)?.isMissing).toBe(
+      true
+    )
+  })
+
+  it('正常漫画、未知记录和无图片目标不处理', () => {
+    const fsRoot = makeTempRoot()
+    const dir = makeComicDir(fsRoot, 'A', ['1.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.json'))
+    store.applyScan([scanned(dir, [join(dir, '1.webp')])], [fsRoot])
+    const target = scanComicFolder(dir)!
+
+    expect(store.relinkComic(dir, target)).toBe('not-missing')
+    expect(store.relinkComic('/nope', target)).toBe('not-found')
+
+    const fake = new LibraryStore(file)
+    fake.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    fake.applyScan([], ['/r'])
+    expect(
+      fake.relinkComic('/r/A', { folderPath: '/r/B', title: 'B', imagePaths: [] })
+    ).toBe('no-images')
+    expect(fake.getSnapshot().comics[0].isMissing).toBe(true)
+  })
+})
+
+describe('removeComic / removeMissingComics', () => {
+  it('只移除丢失记录并持久化', () => {
+    const store = new LibraryStore(file)
+    store.applyScan(
+      [
+        scanned('/r/A', ['/r/A/1.webp']),
+        scanned('/r/B', ['/r/B/1.webp'])
+      ],
+      ['/r']
+    )
+    store.applyScan([scanned('/r/B', ['/r/B/1.webp'])], ['/r'])
+
+    expect(store.removeComic('/r/B')).toBe(false)
+    expect(store.removeComic('/r/A')).toBe(true)
+    expect(store.getSnapshot().comics.map(c => c.title)).toEqual(['B'])
+    expect(store.hasImage('/r/A/1.webp')).toBe(false)
+    expect(new LibraryStore(file).getSnapshot().comics.map(c => c.title)).toEqual(['B'])
+  })
+
+  it('清理全部丢失记录，正常漫画保留', () => {
+    const store = new LibraryStore(file)
+    store.applyScan(
+      [
+        scanned('/r/A', ['/r/A/1.webp']),
+        scanned('/r/B', ['/r/B/1.webp'])
+      ],
+      ['/r']
+    )
+    store.applyScan([scanned('/r/B', ['/r/B/1.webp'])], ['/r'])
+
+    expect(store.removeMissingComics()).toBe(1)
+    expect(store.getSnapshot().comics.map(c => c.title)).toEqual(['B'])
+    expect(store.hasImage('/r/A/1.webp')).toBe(false)
+    expect(store.hasImage('/r/B/1.webp')).toBe(true)
+    expect(store.removeMissingComics()).toBe(0)
+  })
+})
+
+describe('removeWatchedFolder 清理记录', () => {
+  it('移除根目录时清理其下记录，保留其他根', () => {
+    const store = new LibraryStore(file)
+    store.addWatchedFolder('/r')
+    store.addWatchedFolder('/other')
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.applyScan([scanned('/other/B', ['/other/B/1.webp'])], ['/other'])
+
+    expect(store.removeWatchedFolder('/r')).toBe(1)
+    expect(store.getSnapshot().comics.map(c => c.title)).toEqual(['B'])
+    expect(store.hasImage('/r/A/1.webp')).toBe(false)
+    expect(store.hasImage('/other/B/1.webp')).toBe(true)
+    expect(new LibraryStore(file).getSnapshot().watchedFolders).toEqual(['/other'])
+  })
+
+  it('仍被其他监控根覆盖的记录保留', () => {
+    const store = new LibraryStore(file)
+    store.addWatchedFolder('/r')
+    store.addWatchedFolder('/r/nested')
+    store.applyScan(
+      [
+        scanned('/r/A', ['/r/A/1.webp']),
+        scanned('/r/nested/B', ['/r/nested/B/1.webp'])
+      ],
+      ['/r']
+    )
+
+    expect(store.removeWatchedFolder('/r')).toBe(1)
+    expect(store.getSnapshot().comics.map(c => c.title)).toEqual(['B'])
+    expect(store.getSnapshot().watchedFolders).toEqual(['/r/nested'])
   })
 })
 

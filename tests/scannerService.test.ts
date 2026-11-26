@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { mkdirSync, symlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import {
+  scanComicFolder,
   scanWatchedRoot,
   rescanDirs,
   isSupportedImageFile,
@@ -68,6 +69,25 @@ describe('scanWatchedRoot', () => {
   })
   it('目录不存在或不可读返回空数组不抛错', () => {
     expect(scanWatchedRoot('/nonexistent-itsuka-xyz')).toEqual([])
+  })
+})
+
+describe('scanComicFolder', () => {
+  it('只扫描目录直接图片并自然排序', () => {
+    const root = makeTempRoot()
+    const comic = makeComicDir(root, 'Comic', ['10.webp', '2.webp'])
+    const nested = makeComicDir(comic, 'Nested', ['1.webp'])
+    const result = scanComicFolder(comic)
+    expect(result?.folderPath).toBe(comic)
+    expect(result?.title).toBe('Comic')
+    expect(result?.imagePaths.map(p => p.split('/').pop())).toEqual(['2.webp', '10.webp'])
+    expect(result?.imagePaths).not.toContain(join(nested, '1.webp'))
+  })
+
+  it('没有直接图片或目录不存在返回 null', () => {
+    const root = makeTempRoot()
+    expect(scanComicFolder(makeDir(root, 'Empty'))).toBeNull()
+    expect(scanComicFolder(join(root, 'missing'))).toBeNull()
   })
 })
 

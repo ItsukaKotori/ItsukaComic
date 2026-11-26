@@ -32,6 +32,15 @@ export interface ComicMetadata {
   author: string
 }
 
+export type RelinkFailureReason =
+  | 'canceled'
+  | 'no-images'
+  | 'duplicate'
+  | 'not-missing'
+  | 'not-found'
+
+export type RelinkResult = { ok: true } | { ok: false; reason: RelinkFailureReason }
+
 export interface ComicApi {
   getLibrary(): Promise<LibrarySnapshot>
   addWatchedFolder(): Promise<string | null>
@@ -39,6 +48,9 @@ export interface ComicApi {
   refreshAll(): Promise<void>
   openComic(folderPath: string): Promise<OpenComicResult | null>
   updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
+  relinkComic(folderPath: string): Promise<RelinkResult>
+  removeComic(folderPath: string): Promise<void>
+  removeMissingComics(): Promise<number>
   saveProgress(folderPath: string, pageIndex: number, progress: number, isFinished: boolean): Promise<void>
   onLibraryChanged(listener: (snapshot: LibrarySnapshot) => void): () => void
 }

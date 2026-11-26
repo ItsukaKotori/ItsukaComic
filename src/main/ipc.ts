@@ -1,9 +1,10 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import type { ComicMetadata, LibrarySnapshot } from '@shared/types'
+import { dirname } from 'path'
+import type { ComicMetadata, LibrarySnapshot, RelinkResult } from '@shared/types'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
-import { scanWatchedRoot } from './scannerService'
+import { scanComicFolder, scanWatchedRoot } from './scannerService'
 
 export interface MainContext {
   store: LibraryStore
@@ -61,6 +62,46 @@ export function registerIpc(ctx: MainContext): void {
     }
     ctx.store.updateComic(folderPath, metadata)
     broadcastLibraryChanged(ctx.store.getSnapshot())
+  })
+
+  ipcMain.handle(
+    'comic:relink',
+    async (_e, folderPath: string): Promise<RelinkResult> => {
+      if (typeof folderPath !== 'string') return { ok: false, reason: 'not-found' }
+      const comic = ctx.store
+        .getSnapshot()
+        .comics.find(item => item.folderPath === folderPath)
+      if (!comic) return { ok: false, reason: 'not-found' }
+      if (!comic.isMissing) return { ok: false, reason: 'not-missing' }
+
+      const result = await dialog.showOpenDialog({
+        title: '选择漫画的新文件夹',
+        properties: ['openDirectory'],
+        defaultPath: dirname(folderPath)
+      })
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: false, reason: 'canceled' }
+      }
+      const scanned = scanComicFolder(result.filePaths[0])
+      if (!scanned) return { ok: false, reason: 'no-images' }
+
+      const outcome = ctx.store.relinkComic(folderPath, scanned)
+      if (outcome !== 'ok') return { ok: false, reason: outcome }
+      broadcastLibraryChanged(ctx.store.getSnapshot())
+      return { ok: true }
+    }
+  )
+
+  ipcMain.handle('comic:remove', (_e, folderPath: string) => {
+    if (typeof folderPath !== 'string') return
+    if (!ctx.store.removeComic(folderPath)) return
+    broadcastLibraryChanged(ctx.store.getSnapshot())
+  })
+
+  ipcMain.handle('comic:removeMissing', () => {
+    const removed = ctx.store.removeMissingComics()
+    if (removed > 0) broadcastLibraryChanged(ctx.store.getSnapshot())
+    return removed
   })
 
   ipcMain.handle(
