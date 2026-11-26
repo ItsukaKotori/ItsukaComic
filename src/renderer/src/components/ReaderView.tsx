@@ -1,30 +1,44 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WheelEvent as ReactWheelEvent } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { ArrowLeft } from 'lucide-react'
 import {
+  buildSpreads,
   clampPageIndex,
   clampZoom,
   FALLBACK_PAGE_ASPECT,
   isFinishedAt,
+  layoutSpread,
   MAX_ZOOM,
   MIN_ZOOM,
   pageProgress,
-  pageStepProgress
+  pageStepProgress,
+  spreadIndexForPage
 } from '@shared/readerMath'
 import type { OpenComicResult } from '@shared/types'
 import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 
 const READING_MODE_KEY = 'itsuka.reading-mode'
+const READING_DIRECTION_KEY = 'itsuka.reading-direction'
 const ZOOM_STEP = 0.25
-type ReadingMode = 'scroll' | 'page'
+type ReadingMode = 'scroll' | 'page' | 'double'
+type ReadingDirection = 'rtl' | 'ltr'
 
 function initialReadingMode(): ReadingMode {
   try {
-    return localStorage.getItem(READING_MODE_KEY) === 'page' ? 'page' : 'scroll'
+    const stored = localStorage.getItem(READING_MODE_KEY)
+    return stored === 'page' || stored === 'double' ? stored : 'scroll'
   } catch {
     return 'scroll'
+  }
+}
+
+function initialReadingDirection(): ReadingDirection {
+  try {
+    return localStorage.getItem(READING_DIRECTION_KEY) === 'ltr' ? 'ltr' : 'rtl'
+  } catch {
+    return 'rtl'
   }
 }
 
@@ -48,9 +62,10 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     () => detail.imagePaths.map(() => null)
   )
   const [mode, setMode] = useState<ReadingMode>(initialReadingMode)
+  const [direction, setDirection] = useState<ReadingDirection>(initialReadingDirection)
   const [pageIndex, setPageIndex] = useState(initialIndex)
-  const [pageFailed, setPageFailed] = useState(false)
-  const [chromeVisible, setChromeVisible] = useState(mode !== 'page')
+  const [failedPages, setFailedPages] = useState<Record<number, boolean>>({})
+  const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(0)
   const [zoom, setZoom] = useState(1)
   const [viewport, setViewport] = useState(() => ({
@@ -69,6 +84,29 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const wheelDeltaRef = useRef(0)
   const wheelArmedRef = useRef(true)
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const modeRef = useRef(mode)
+
+  const spreads = useMemo(() => buildSpreads(total, aspects), [total, aspects])
+  const spreadIndex = mode === 'double' ? spreadIndexForPage(spreads, pageIndex) : -1
+  const activeSpread = spreadIndex >= 0 ? (spreads[spreadIndex] ?? null) : null
+  const pagedSpread =
+    mode === 'double' ? activeSpread : mode === 'page' ? { start: pageIndex, end: pageIndex } : null
+  const pagedLayout = useMemo(
+    () =>
+      pagedSpread
+        ? layoutSpread(
+            pagedSpread,
+            aspects,
+            { width: viewport.w, height: viewport.h },
+            zoom
+          )
+        : null,
+    [pagedSpread, aspects, viewport, zoom]
+  )
+
+  useEffect(() => {
+    modeRef.current = mode
+  }, [mode])
 
   useEffect(() => {
     try {
@@ -79,8 +117,16 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   }, [mode])
 
   useEffect(() => {
-    setPageFailed(false)
-  }, [pageIndex])
+    try {
+      localStorage.setItem(READING_DIRECTION_KEY, direction)
+    } catch {
+      // localStorage may be unavailable; the session default still works
+    }
+  }, [direction])
+
+  useEffect(() => {
+    setFailedPages({})
+  }, [detail.folderPath, pageIndex])
 
   useEffect(() => {
     const onResize = (): void => {
@@ -92,10 +138,10 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
 
   useEffect(() => {
     pageViewportRef.current?.scrollTo({ top: 0, left: 0 })
-  }, [pageIndex])
+  }, [pageIndex, direction])
 
   useEffect(() => {
-    if (mode !== 'page') return
+    if (mode === 'scroll') return
     const el = pageViewportRef.current
     if (!el) return
     const onWheel = (event: WheelEvent): void => {
@@ -109,13 +155,14 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   }, [mode])
 
   useEffect(() => {
-    if (mode !== 'page') return
-    const index = pageIndexRef.current
+    if (mode === 'scroll') return
+    const index =
+      mode === 'double' ? (activeSpread?.end ?? pageIndexRef.current) : pageIndexRef.current
     const p = pageStepProgress(index, total)
     progressRef.current = p
     endIndexRef.current = index
     setProgress(p)
-  }, [mode, total])
+  }, [mode, total, activeSpread])
 
   useEffect(() => {
     return () => {
@@ -142,11 +189,14 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     }
   }, [])
 
-  // 尺寸探测:恢复页优先,其余每批 8 张
+  // 尺寸探测:恢复页及双页邻居优先,其余每批 8 张
   useEffect(() => {
     if (detail.imagePaths.length === 0) return
     let cancelled = false
     const target = initialIndex
+    const near = [target - 1, target + 1].filter(
+      index => index >= 0 && index < detail.imagePaths.length && index !== target
+    )
 
     const probe = (index: number) =>
       new Promise<void>(resolve => {
@@ -168,7 +218,10 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     void (async () => {
       await probe(target)
       if (cancelled) return
-      const rest = detail.imagePaths.map((_, i) => i).filter(i => i !== target)
+      await Promise.all(near.map(probe))
+      if (cancelled) return
+      const skip = new Set([target, ...near])
+      const rest = detail.imagePaths.map((_, i) => i).filter(i => !skip.has(i))
       for (let k = 0; k < rest.length; k += 8) {
         if (cancelled) return
         await Promise.all(rest.slice(k, k + 8).map(probe))
@@ -208,7 +261,8 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
       saveTimerRef.current = null
     }
     if (!scrolledRef.current) return
-    const index = pageIndexRef.current
+    const index =
+      modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
     const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
     void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
   }
@@ -226,18 +280,50 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     scheduleSave()
   }
 
+  function goToSpread(target: number): void {
+    if (spreads.length === 0) return
+    const current = spreadIndexForPage(spreads, pageIndexRef.current)
+    const next = Math.min(Math.max(target, 0), spreads.length - 1)
+    if (next === current) return
+    const spread = spreads[next]
+    pageIndexRef.current = spread.start
+    endIndexRef.current = spread.end
+    setPageIndex(spread.start)
+    const p = pageStepProgress(spread.end, total)
+    progressRef.current = p
+    setProgress(p)
+    scrolledRef.current = true
+    scheduleSave()
+  }
+
   function switchMode(next: ReadingMode): void {
     if (next === mode) return
-    if (next === 'page') {
+
+    if (mode === 'double' && activeSpread) {
+      pageIndexRef.current = activeSpread.end
+      endIndexRef.current = activeSpread.end
+      setPageIndex(activeSpread.end)
+    }
+
+    if (next === 'double') {
+      const spread = spreads[spreadIndexForPage(spreads, pageIndexRef.current)]
+      if (spread) {
+        pageIndexRef.current = spread.start
+        endIndexRef.current = spread.end
+        setPageIndex(spread.start)
+        const p = pageStepProgress(spread.end, total)
+        progressRef.current = p
+        setProgress(p)
+      }
+    } else if (next === 'page') {
       const index = pageIndexRef.current
       const p = pageStepProgress(index, total)
       progressRef.current = p
       endIndexRef.current = index
       setProgress(p)
-      setChromeVisible(false)
-    } else {
-      setChromeVisible(true)
     }
+
+    setChromeVisible(next === 'scroll')
     setMode(next)
   }
 
@@ -265,13 +351,17 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     if (!wheelArmedRef.current) return
     if (Math.abs(wheelDeltaRef.current) < 30) return
 
-    const direction = wheelDeltaRef.current > 0 ? 1 : -1
+    const step = wheelDeltaRef.current > 0 ? 1 : -1
     wheelArmedRef.current = false
     wheelDeltaRef.current = 0
-    goToPage(pageIndexRef.current + direction)
+    if (mode === 'double') {
+      goToSpread(spreadIndexForPage(spreads, pageIndexRef.current) + step)
+    } else {
+      goToPage(pageIndexRef.current + step)
+    }
   }
 
-  // 键盘:单页翻页 / 连续翻滚 / 首尾 / 退出
+  // 键盘:单页/双页翻页 / 连续翻滚 / 首尾 / 退出
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target instanceof HTMLElement ? e.target : null
@@ -282,7 +372,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
         return
       }
 
-      if (mode === 'page') {
+      if (mode !== 'scroll') {
         if (e.metaKey || e.ctrlKey) {
           if (e.key === '=' || e.key === '+') {
             e.preventDefault()
@@ -300,27 +390,34 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
             return
           }
         }
+
+        const rtl = mode === 'double' && direction === 'rtl'
+        let step = 0
+        if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') step = 1
+        else if (e.key === 'ArrowUp' || e.key === 'PageUp') step = -1
+        else if (e.key === 'ArrowRight') step = rtl ? -1 : 1
+        else if (e.key === 'ArrowLeft') step = rtl ? 1 : -1
+
+        if (step !== 0) {
+          e.preventDefault()
+          if (mode === 'double') {
+            goToSpread(spreadIndexForPage(spreads, pageIndexRef.current) + step)
+          } else {
+            goToPage(pageIndexRef.current + step)
+          }
+          return
+        }
+
         switch (e.key) {
-          case 'ArrowDown':
-          case 'ArrowRight':
-          case 'PageDown':
-          case ' ':
-            e.preventDefault()
-            goToPage(pageIndexRef.current + 1)
-            break
-          case 'ArrowUp':
-          case 'ArrowLeft':
-          case 'PageUp':
-            e.preventDefault()
-            goToPage(pageIndexRef.current - 1)
-            break
           case 'Home':
             e.preventDefault()
-            goToPage(0)
+            if (mode === 'double') goToSpread(0)
+            else goToPage(0)
             break
           case 'End':
             e.preventDefault()
-            goToPage(total - 1)
+            if (mode === 'double') goToSpread(spreads.length - 1)
+            else goToPage(total - 1)
             break
           case 'Escape':
             flushSave()
@@ -364,14 +461,15 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [detail, mode, onExit, total])
+  }, [detail, mode, direction, onExit, total, spreads])
 
   // 卸载兜底保存
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       if (!scrolledRef.current) return
-      const index = pageIndexRef.current
+      const index =
+        modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
       const finished = isFinishedAt(endIndexRef.current, detail.imagePaths.length, progressRef.current)
       void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
     }
@@ -396,18 +494,19 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     return null
   }
 
-  const pageAspect = aspects[pageIndex] ?? FALLBACK_PAGE_ASPECT
-  const fitWidth = Math.min(viewport.w, viewport.h * pageAspect)
-  const fitHeight = fitWidth / pageAspect
-  const pageWidth = Math.max(1, Math.round(fitWidth * zoom))
-  const pageHeight = Math.max(1, Math.round(fitHeight * zoom))
+  const pageLabel =
+    mode === 'double' && activeSpread
+      ? activeSpread.start === activeSpread.end
+        ? `${activeSpread.start + 1}`
+        : `${activeSpread.start + 1}–${activeSpread.end + 1}`
+      : `${pageIndex + 1}`
 
   return (
     <div
       className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]"
       onClick={() => setChromeVisible(v => !v)}
       onWheel={event => {
-        if (mode === 'page') {
+        if (mode === 'page' || mode === 'double') {
           if (event.ctrlKey || zoom > 1) return
           handlePageWheel(event)
           return
@@ -457,31 +556,76 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
             scheduleSave()
           }}
         />
-      ) : (
+      ) : pagedLayout ? (
         <div ref={pageViewportRef} className="absolute inset-0 overflow-auto">
           <div className="flex min-h-full min-w-full">
-            <div
-              key={pageIndex}
-              className="m-auto animate-page-in"
-              style={{ width: pageWidth, height: pageHeight }}
-            >
-              {pageFailed ? (
-                <div className="flex h-full w-full items-center justify-center border border-paper/10 bg-paper text-[12px] tracking-[.06em] text-muted">
-                  这一页无法加载
+            {mode === 'page' ? (
+              <div
+                key={pageIndex}
+                className="m-auto animate-page-in"
+                style={{ width: pagedLayout.width, height: pagedLayout.height }}
+              >
+                {failedPages[pageIndex] ? (
+                  <div className="flex h-full w-full items-center justify-center border border-paper/10 bg-paper text-[12px] tracking-[.06em] text-muted">
+                    这一页无法加载
+                  </div>
+                ) : (
+                  <img
+                    src={comicUrl(detail.imagePaths[pageIndex])}
+                    alt={`第 ${pageIndex + 1} 页`}
+                    draggable={false}
+                    onError={() =>
+                      setFailedPages(current => ({ ...current, [pageIndex]: true }))
+                    }
+                    className="h-full w-full object-contain shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
+                  />
+                )}
+              </div>
+            ) : (
+              <div
+                key={pagedLayout.pages.map(page => page.index).join('-')}
+                className="m-auto animate-page-in shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
+                style={{ width: pagedLayout.width, height: pagedLayout.height }}
+              >
+                <div
+                  className={cn(
+                    'flex h-full bg-reader',
+                    direction === 'rtl' && 'flex-row-reverse'
+                  )}
+                  style={{ gap: pagedLayout.pages.length > 1 ? 1 : 0 }}
+                >
+                  {pagedLayout.pages.map(page => (
+                    <div
+                      key={page.index}
+                      className="relative h-full overflow-hidden bg-paper"
+                      style={{ width: page.width }}
+                    >
+                      {failedPages[page.index] ? (
+                        <div className="flex h-full w-full items-center justify-center text-[11px] tracking-[.06em] text-muted">
+                          这一页无法加载
+                        </div>
+                      ) : (
+                        <img
+                          src={comicUrl(detail.imagePaths[page.index])}
+                          alt={`第 ${page.index + 1} 页`}
+                          draggable={false}
+                          onError={() =>
+                            setFailedPages(current => ({
+                              ...current,
+                              [page.index]: true
+                            }))
+                          }
+                          className="h-full w-full object-contain"
+                        />
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ) : (
-                <img
-                  src={comicUrl(detail.imagePaths[pageIndex])}
-                  alt={`第 ${pageIndex + 1} 页`}
-                  draggable={false}
-                  onError={() => setPageFailed(true)}
-                  className="h-full w-full object-contain shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
-                />
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
-      )}
+      ) : null}
 
       {chromeVisible && (
         <>
@@ -515,7 +659,11 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
               </span>
               <span className="truncate text-[10px] text-[#B7AA96]">
                 {detail.author ? `${detail.author} · ` : ''}
-                {mode === 'scroll' ? '连续滚动 · 条漫模式' : '单页 · 每划一下翻一页'}
+                {mode === 'scroll'
+                  ? '连续滚动 · 条漫模式'
+                  : mode === 'page'
+                    ? '单页 · 每划一下翻一页'
+                    : `双页 · ${direction === 'rtl' ? '右开本' : '左开本'}`}
               </span>
             </span>
 
@@ -551,8 +699,57 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
                 >
                   单页
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === 'double'}
+                  onClick={() => switchMode('double')}
+                  className={cn(
+                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                    mode === 'double'
+                      ? 'bg-paper/15 text-paper'
+                      : 'text-paper/45 hover:text-paper/75'
+                  )}
+                >
+                  双页
+                </button>
               </span>
-              {mode === 'page' && (
+              {mode === 'double' && (
+                <span
+                  role="group"
+                  aria-label="翻页方向"
+                  className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={direction === 'rtl'}
+                    aria-label="右开本，从右往左阅读"
+                    onClick={() => setDirection('rtl')}
+                    className={cn(
+                      'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                      direction === 'rtl'
+                        ? 'bg-paper/15 text-paper'
+                        : 'text-paper/45 hover:text-paper/75'
+                    )}
+                  >
+                    右开
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={direction === 'ltr'}
+                    aria-label="左开本，从左往右阅读"
+                    onClick={() => setDirection('ltr')}
+                    className={cn(
+                      'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                      direction === 'ltr'
+                        ? 'bg-paper/15 text-paper'
+                        : 'text-paper/45 hover:text-paper/75'
+                    )}
+                  >
+                    左开
+                  </button>
+                </span>
+              )}
+              {mode !== 'scroll' && (
                 <span
                   role="group"
                   aria-label="缩放"
@@ -587,7 +784,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
                 </span>
               )}
               <span className="tabular-nums text-paper">
-                {pageIndex + 1} <span className="text-[#B7AA96]">/ {total}</span>
+                {pageLabel} <span className="text-[#B7AA96]">/ {total}</span>
               </span>
               <span className="rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
                 ESC
@@ -596,14 +793,14 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
           </div>
 
           <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 flex h-[84px] items-center justify-between gap-5 bg-gradient-to-t from-reader/95 to-transparent px-7 text-[10px] text-[#C9B9AC]">
-            <span className="tracking-[.12em]">第 {pageIndex + 1} 页</span>
+            <span className="tracking-[.12em]">第 {pageLabel} 页</span>
             <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
               <span>
-                {mode === 'page' && <span>划动 / </span>}
+                {mode !== 'scroll' && <span>划动 / </span>}
                 <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
                   空格
                 </kbd>
-                翻页
+                {mode === 'double' ? '翻屏' : '翻页'}
               </span>
               <span>
                 <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">

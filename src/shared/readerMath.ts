@@ -1,6 +1,108 @@
 export const FALLBACK_PAGE_ASPECT = 4 / 3
 export const MIN_ZOOM = 0.5
 export const MAX_ZOOM = 4
+export const WIDE_PAGE_ASPECT = 1.2
+
+export interface Spread {
+  start: number
+  end: number
+}
+
+export function isWidePage(aspect: number | null | undefined): boolean {
+  return typeof aspect === 'number' && Number.isFinite(aspect) && aspect >= WIDE_PAGE_ASPECT
+}
+
+/** 双页分屏:封面单独一屏,之后两页一屏;横图独占一屏,且前一页不与其配对 */
+export function buildSpreads(
+  total: number,
+  aspects: ReadonlyArray<number | null | undefined>
+): Spread[] {
+  if (total <= 0) return []
+  const spreads: Spread[] = [{ start: 0, end: 0 }]
+  let index = 1
+  while (index < total) {
+    if (isWidePage(aspects[index])) {
+      spreads.push({ start: index, end: index })
+      index += 1
+      continue
+    }
+    const next = index + 1
+    if (next < total && !isWidePage(aspects[next])) {
+      spreads.push({ start: index, end: next })
+      index += 2
+    } else {
+      spreads.push({ start: index, end: index })
+      index += 1
+    }
+  }
+  return spreads
+}
+
+export function spreadIndexForPage(spreads: Spread[], page: number): number {
+  if (spreads.length === 0) return -1
+  const last = spreads.length - 1
+  if (page <= spreads[0].start) return 0
+  if (page >= spreads[last].end) return last
+
+  let low = 0
+  let high = last
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const spread = spreads[mid]
+    if (page < spread.start) {
+      high = mid - 1
+    } else if (page > spread.end) {
+      low = mid + 1
+    } else {
+      return mid
+    }
+  }
+  return Math.min(Math.max(low, 0), last)
+}
+
+export interface SpreadLayoutPage {
+  index: number
+  width: number
+  height: number
+}
+
+export interface SpreadLayout {
+  width: number
+  height: number
+  pages: SpreadLayoutPage[]
+}
+
+function usableAspect(aspect: number | null | undefined): number {
+  return typeof aspect === 'number' && Number.isFinite(aspect) && aspect > 0
+    ? aspect
+    : FALLBACK_PAGE_ASPECT
+}
+
+/** 一屏页面的显示尺寸:双页同高,整屏按 viewport 等比缩放后再乘 zoom */
+export function layoutSpread(
+  spread: Spread,
+  aspects: ReadonlyArray<number | null | undefined>,
+  viewport: { width: number; height: number },
+  zoom: number,
+  gutter = 1
+): SpreadLayout {
+  const indexes =
+    spread.start === spread.end ? [spread.start] : [spread.start, spread.end]
+  const ratios = indexes.map(index => usableAspect(aspects[index]))
+  const pair = ratios.length > 1
+  const usableWidth = Math.max(1, viewport.width - (pair ? gutter : 0))
+  const totalAspect = ratios.reduce((sum, aspect) => sum + aspect, 0)
+  const baseHeight = Math.min(viewport.height, usableWidth / totalAspect)
+  const height = Math.max(1, Math.floor(baseHeight * zoom))
+  const pages = indexes.map((index, i) => ({
+    index,
+    width: Math.max(1, Math.floor(height * ratios[i])),
+    height
+  }))
+  const width =
+    pages.reduce((sum, page) => sum + page.width, 0) + (pair ? gutter : 0)
+  return { width, height, pages }
+}
 
 export function clampZoom(value: number): number {
   if (Number.isNaN(value)) return 1

@@ -1,13 +1,18 @@
 import { describe, it, expect } from 'vitest'
 import {
+  buildSpreads,
   clampPageIndex,
   clampZoom,
+  isWidePage,
   MAX_ZOOM,
   MIN_ZOOM,
   pageProgress,
   pageStepProgress,
   FALLBACK_PAGE_ASPECT,
-  isFinishedAt
+  isFinishedAt,
+  layoutSpread,
+  spreadIndexForPage,
+  WIDE_PAGE_ASPECT
 } from '@shared/readerMath'
 
 describe('pageProgress', () => {
@@ -89,5 +94,116 @@ describe('isFinishedAt', () => {
   })
   it('空漫画不算读完', () => {
     expect(isFinishedAt(0, 0, 1)).toBe(false)
+  })
+})
+
+describe('isWidePage', () => {
+  it('未知宽高比和竖图不算横图', () => {
+    expect(isWidePage(null)).toBe(false)
+    expect(isWidePage(undefined)).toBe(false)
+    expect(isWidePage(0.7)).toBe(false)
+    expect(isWidePage(WIDE_PAGE_ASPECT - 0.01)).toBe(false)
+  })
+
+  it('达到阈值算横图', () => {
+    expect(WIDE_PAGE_ASPECT).toBe(1.2)
+    expect(isWidePage(WIDE_PAGE_ASPECT)).toBe(true)
+    expect(isWidePage(1.5)).toBe(true)
+  })
+})
+
+describe('buildSpreads', () => {
+  it('封面单独一屏，之后成对，末页单独', () => {
+    expect(buildSpreads(6, [])).toEqual([
+      { start: 0, end: 0 },
+      { start: 1, end: 2 },
+      { start: 3, end: 4 },
+      { start: 5, end: 5 }
+    ])
+  })
+
+  it('横图独占一屏，前一页也保持单独', () => {
+    const aspects = [0.7, 0.7, 1.5, 0.7, 0.7, 0.7]
+    expect(buildSpreads(6, aspects)).toEqual([
+      { start: 0, end: 0 },
+      { start: 1, end: 1 },
+      { start: 2, end: 2 },
+      { start: 3, end: 4 },
+      { start: 5, end: 5 }
+    ])
+  })
+
+  it('末页横图独占', () => {
+    expect(buildSpreads(4, [0.7, 0.7, 0.7, 1.5])).toEqual([
+      { start: 0, end: 0 },
+      { start: 1, end: 2 },
+      { start: 3, end: 3 }
+    ])
+  })
+
+  it('未知宽高比按普通竖页成对', () => {
+    expect(buildSpreads(4, [null, null, null, null])).toEqual([
+      { start: 0, end: 0 },
+      { start: 1, end: 2 },
+      { start: 3, end: 3 }
+    ])
+  })
+
+  it('单页、空库和不足一屏的页数', () => {
+    expect(buildSpreads(0, [])).toEqual([])
+    expect(buildSpreads(1, [0.7])).toEqual([{ start: 0, end: 0 }])
+    expect(buildSpreads(2, [0.7, 0.7])).toEqual([
+      { start: 0, end: 0 },
+      { start: 1, end: 1 }
+    ])
+  })
+})
+
+describe('spreadIndexForPage', () => {
+  const spreads = buildSpreads(6, [])
+
+  it('找到页所在的屏', () => {
+    expect(spreadIndexForPage(spreads, 0)).toBe(0)
+    expect(spreadIndexForPage(spreads, 2)).toBe(1)
+    expect(spreadIndexForPage(spreads, 4)).toBe(2)
+    expect(spreadIndexForPage(spreads, 5)).toBe(3)
+  })
+
+  it('越界夹到首/末屏，空分屏返回 -1', () => {
+    expect(spreadIndexForPage(spreads, -2)).toBe(0)
+    expect(spreadIndexForPage(spreads, 99)).toBe(3)
+    expect(spreadIndexForPage([], 0)).toBe(-1)
+  })
+})
+
+describe('layoutSpread', () => {
+  it('单页按视口等比缩放', () => {
+    expect(layoutSpread({ start: 0, end: 0 }, [1], { width: 1000, height: 800 }, 1)).toEqual({
+      width: 800,
+      height: 800,
+      pages: [{ index: 0, width: 800, height: 800 }]
+    })
+  })
+
+  it('双页同高并留出书脊线', () => {
+    expect(
+      layoutSpread({ start: 1, end: 2 }, [1, 1, 1], { width: 1000, height: 800 }, 1, 2)
+    ).toEqual({
+      width: 1000,
+      height: 499,
+      pages: [
+        { index: 1, width: 499, height: 499 },
+        { index: 2, width: 499, height: 499 }
+      ]
+    })
+  })
+
+  it('未知宽高比回退到 4:3，缩放放大整屏', () => {
+    expect(layoutSpread({ start: 0, end: 0 }, [null], { width: 1200, height: 900 }, 1)).toEqual({
+      width: 1200,
+      height: 900,
+      pages: [{ index: 0, width: 1200, height: 900 }]
+    })
+    expect(layoutSpread({ start: 0, end: 0 }, [1], { width: 1000, height: 800 }, 2).height).toBe(1600)
   })
 })
