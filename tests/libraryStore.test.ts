@@ -176,6 +176,41 @@ describe('快照与打开', () => {
   })
 })
 
+describe('封面', () => {
+  it('只允许设置本漫画内的页并持久化', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    store.applyScan([scanned('/r/B', ['/r/B/1.webp'])], ['/r'])
+
+    expect(store.setComicCover('/r/A', '/r/B/1.webp')).toBe(false)
+    expect(store.setComicCover('/r/none', '/r/A/1.webp')).toBe(false)
+    expect(store.setComicCover('/r/A', '/r/A/2.webp')).toBe(true)
+    expect(
+      store.getSnapshot().comics.find(comic => comic.folderPath === '/r/A')?.coverPath
+    ).toBe('/r/A/2.webp')
+    expect(
+      new LibraryStore(dbFile)
+        .getSnapshot()
+        .comics.find(comic => comic.folderPath === '/r/A')?.coverPath
+    ).toBe('/r/A/2.webp')
+  })
+
+  it('重扫保留仍存在的自定义封面，页消失时回退第一页', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    expect(store.setComicCover('/r/A', '/r/A/2.webp')).toBe(true)
+
+    store.applyScan(
+      [scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp', '/r/A/3.webp'])],
+      ['/r']
+    )
+    expect(store.getSnapshot().comics[0].coverPath).toBe('/r/A/2.webp')
+
+    store.applyScan([scanned('/r/A', ['/r/A/3.webp'])], ['/r'])
+    expect(store.getSnapshot().comics[0].coverPath).toBe('/r/A/3.webp')
+  })
+})
+
 describe('监控文件夹', () => {
   it('添加去重、移除生效、持久化到磁盘', () => {
     const store = new LibraryStore(dbFile)

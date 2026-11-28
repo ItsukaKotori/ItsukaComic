@@ -53,6 +53,7 @@ export interface ComicApi {
   refreshAll(): Promise<void>
   openComic(folderPath: string): Promise<OpenComicResult | null>
   updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
+  setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>
   removeComic(folderPath: string): Promise<void>
   removeMissingComics(): Promise<number>

@@ -333,7 +333,7 @@ export class LibraryStore {
   applyScan(partial: ScannedComic[], affectedDirectories: string[]): void {
     const scannedPaths = new Set(partial.map(item => item.folderPath))
     const affected = affectedDirectories.map(dir => resolve(dir))
-    const find = this.db.prepare('SELECT 1 AS present FROM comics WHERE folder_path = ?')
+    const find = this.db.prepare('SELECT cover_path FROM comics WHERE folder_path = ?')
     const update = this.db.prepare(`
       UPDATE comics
       SET title = ?, cover_path = ?, page_count = ?, is_missing = 0
@@ -353,11 +353,17 @@ export class LibraryStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       for (const scanned of partial) {
-        const exists = find.get(scanned.folderPath)
-        if (exists) {
+        const existing = find.get(scanned.folderPath) as
+          | { cover_path: string | null }
+          | undefined
+        const cover =
+          existing?.cover_path && scanned.imagePaths.includes(existing.cover_path)
+            ? existing.cover_path
+            : (scanned.imagePaths[0] ?? null)
+        if (existing) {
           update.run(
             scanned.title,
-            scanned.imagePaths[0] ?? null,
+            cover,
             scanned.imagePaths.length,
             scanned.folderPath
           )
@@ -365,7 +371,7 @@ export class LibraryStore {
           insert.run(
             scanned.folderPath,
             scanned.title,
-            scanned.imagePaths[0] ?? null,
+            cover,
             scanned.imagePaths.length,
             new Date().toISOString()
           )
@@ -430,6 +436,20 @@ export class LibraryStore {
         metadata.author.trim(),
         folderPath
       )
+  }
+
+  /** 只允许把本漫画已有的页设为封面 */
+  setComicCover(folderPath: string, pagePath: string): boolean {
+    const valid = this.db
+      .prepare(
+        'SELECT 1 AS present FROM comic_pages WHERE folder_path = ? AND path = ?'
+      )
+      .get(folderPath, pagePath)
+    if (!valid) return false
+    const result = this.db
+      .prepare('UPDATE comics SET cover_path = ? WHERE folder_path = ?')
+      .run(pagePath, folderPath)
+    return Number(result.changes) > 0
   }
 
   /** 把丢失的漫画指向新文件夹,保留进度/元数据/读完状态 */

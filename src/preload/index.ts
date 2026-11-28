@@ -9,6 +9,8 @@ const api: ComicApi = {
   openComic: folderPath => ipcRenderer.invoke('comic:open', folderPath),
   updateComic: (folderPath, metadata) =>
     ipcRenderer.invoke('comic:update', folderPath, metadata),
+  setComicCover: (folderPath, pagePath) =>
+    ipcRenderer.invoke('comic:setCover', folderPath, pagePath),
   relinkComic: folderPath => ipcRenderer.invoke('comic:relink', folderPath),
   removeComic: folderPath => ipcRenderer.invoke('comic:remove', folderPath),
   removeMissingComics: () => ipcRenderer.invoke('comic:removeMissing'),

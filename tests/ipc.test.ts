@@ -55,6 +55,7 @@ function makeCtx(snapshot: LibrarySnapshot) {
     applyScan: vi.fn(),
     saveProgress: vi.fn(),
     getComic: vi.fn(),
+    setComicCover: vi.fn(() => true),
     relinkComic: vi.fn(() => 'ok'),
     removeComic: vi.fn(() => true),
     removeMissingComics: vi.fn(() => 1)
@@ -113,6 +114,37 @@ describe('registerIpc', () => {
       lastPageIndex: 3
     })
     expect(store.getComic).toHaveBeenCalledWith('/r/A')
+  })
+
+  it('设置封面成功后推送 library:changed', () => {
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/r/A', false)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    store.setComicCover.mockReturnValue(true)
+
+    expect(
+      mocks.handlers.get('comic:setCover')!({}, '/r/A', '/r/A/2.webp')
+    ).toBe(true)
+    expect(store.setComicCover).toHaveBeenCalledWith('/r/A', '/r/A/2.webp')
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
+  })
+
+  it('设置封面失败时不推送', () => {
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/r/A', false)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    store.setComicCover.mockReturnValue(false)
+
+    expect(
+      mocks.handlers.get('comic:setCover')!({}, '/r/A', '/r/other/1.webp')
+    ).toBe(false)
+    expect(mocks.send).not.toHaveBeenCalled()
   })
 
   it('重新定位成功后推送 library:changed', async () => {

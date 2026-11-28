@@ -65,6 +65,13 @@ export function registerIpc(ctx: MainContext): void {
     broadcastLibraryChanged(ctx.store.getSnapshot())
   })
 
+  ipcMain.handle('comic:setCover', (_e, folderPath: string, pagePath: string) => {
+    if (typeof folderPath !== 'string' || typeof pagePath !== 'string') return false
+    if (!ctx.store.setComicCover(folderPath, pagePath)) return false
+    broadcastLibraryChanged(ctx.store.getSnapshot())
+    return true
+  })
+
   ipcMain.handle(
     'comic:relink',
     async (_e, folderPath: string): Promise<RelinkResult> => {

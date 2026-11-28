@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WheelEvent as ReactWheelEvent } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Image as ImageIcon } from 'lucide-react'
 import {
   buildSpreads,
   clampPageIndex,
@@ -65,6 +65,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const [direction, setDirection] = useState<ReadingDirection>(initialReadingDirection)
   const [pageIndex, setPageIndex] = useState(initialIndex)
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({})
+  const [coverNotice, setCoverNotice] = useState<string | null>(null)
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(0)
   const [zoom, setZoom] = useState(1)
@@ -80,6 +81,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const progressRef = useRef(0)
   const lastPaintRef = useRef(0)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const coverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrolledRef = useRef(false)
   const wheelDeltaRef = useRef(0)
   const wheelArmedRef = useRef(true)
@@ -167,6 +169,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   useEffect(() => {
     return () => {
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current)
+      if (coverTimerRef.current) clearTimeout(coverTimerRef.current)
     }
   }, [])
 
@@ -333,6 +336,19 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
 
   function zoomOut(): void {
     setZoom(current => clampZoom(current - ZOOM_STEP))
+  }
+
+  async function setCover(): Promise<void> {
+    const index =
+      mode === 'double'
+        ? (activeSpread?.start ?? pageIndexRef.current)
+        : pageIndexRef.current
+    const pagePath = detail.imagePaths[index]
+    if (!pagePath) return
+    const ok = await api.setComicCover(detail.folderPath, pagePath)
+    setCoverNotice(ok ? '已设为封面' : '设置封面失败')
+    if (coverTimerRef.current) clearTimeout(coverTimerRef.current)
+    coverTimerRef.current = setTimeout(() => setCoverNotice(null), 2200)
   }
 
   function handlePageWheel(event: ReactWheelEvent<HTMLDivElement>): void {
@@ -783,6 +799,15 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
                   </button>
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => void setCover()}
+                aria-label="将当前页设为封面"
+                title="设为封面"
+                className="app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+              >
+                <ImageIcon aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+              </button>
               <span className="tabular-nums text-paper">
                 {pageLabel} <span className="text-[#B7AA96]">/ {total}</span>
               </span>
@@ -819,6 +844,15 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
             />
           </div>
         </>
+      )}
+
+      {coverNotice && (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-[3px] border border-paper/15 bg-paper/95 px-3 py-1.5 text-[10px] tracking-[.06em] text-ink shadow-menu"
+        >
+          {coverNotice}
+        </div>
       )}
     </div>
   )
