@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ComicRecord } from '@shared/types'
+import type { ComicSummary } from '@shared/types'
 import {
   countComicsByFolder,
   formatRelative,
@@ -16,10 +16,9 @@ function at(daysAgo: number): string {
   return new Date(NOW - daysAgo * DAY).toISOString()
 }
 
-function comic(overrides: Partial<ComicRecord> & Pick<ComicRecord, 'folderPath' | 'title'>): ComicRecord {
+function comic(overrides: Partial<ComicSummary> & Pick<ComicSummary, 'folderPath' | 'title'>): ComicSummary {
   return {
     coverPath: null,
-    imagePaths: [],
     pageCount: 100,
     lastPageIndex: 0,
     progress: 0,
@@ -31,7 +30,7 @@ function comic(overrides: Partial<ComicRecord> & Pick<ComicRecord, 'folderPath' 
   }
 }
 
-const comics: ComicRecord[] = [
+const comics: ComicSummary[] = [
   comic({
     folderPath: '/comics/a',
     title: '海境 第 2 卷',

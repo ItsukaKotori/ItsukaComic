@@ -10,6 +10,7 @@ macOS 桌面漫画阅读器(Electron + React)。监控文件夹自动扫描,连�
 - 进度记忆:防抖保存,退出即存,重进恢复;读完自动标记
 - 文件夹变更实时增量重扫(chokidar);文件夹移走显示"已丢失",恢复自动找回
 - 丢失漫画可重新定位到新文件夹或清理记录;移除监控文件夹时同步清理其下记录(不删除磁盘文件)
+- SQLite 持久化;书架快照只带摘要,打开漫画时再读取页路径
 
 ## 开发
 
@@ -27,8 +28,8 @@ npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
 
 环境变量 `ITSUKA_FIXTURE_ROOT=/path/to/dir`:启动时自动把该目录加入监控(用于快速联调)。
 
-数据文件:`~/Library/Application Support/ItsukaComic/library.json`。
+数据文件:`~/Library/Application Support/ItsukaComic/library.sqlite`(SQLite/WAL)。首次启动会把旧的 `library.json` 自动迁入,原文件改名为 `library.json.migrated-<时间戳>` 留作备份。
 
 ## 后续规划
 
-RAR/7z/TAR、PDF/EPUB 格式、章节子文件夹、超高图切片渲染、SQLite 持久化。
+RAR/7z/TAR、PDF/EPUB 格式、章节子文件夹、超高图切片渲染。

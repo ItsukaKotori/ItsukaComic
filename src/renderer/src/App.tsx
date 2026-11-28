@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useLibrary, api } from './api'
-import type { ComicRecord, OpenComicResult } from '@shared/types'
+import type { ComicSummary, OpenComicResult } from '@shared/types'
 import { isArchivePath } from '@shared/archive'
 import { comicDisplayTitle } from '@shared/comicMeta'
 import { LibraryView } from './components/LibraryView'
@@ -15,8 +15,8 @@ export function App() {
   const { snapshot } = useLibrary()
   const [route, setRoute] = useState<Route>({ view: 'library' })
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [editingComic, setEditingComic] = useState<ComicRecord | null>(null)
-  const [removingComic, setRemovingComic] = useState<ComicRecord | null>(null)
+  const [editingComic, setEditingComic] = useState<ComicSummary | null>(null)
+  const [removingComic, setRemovingComic] = useState<ComicSummary | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
 
@@ -33,7 +33,7 @@ export function App() {
     requestAnimationFrame(() => returnFocusRef.current?.focus())
   }
 
-  function editComic(comic: ComicRecord): void {
+  function editComic(comic: ComicSummary): void {
     const active = document.activeElement
     metadataFocusRef.current =
       active instanceof HTMLElement && active !== document.body ? active : null

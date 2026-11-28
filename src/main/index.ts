@@ -84,7 +84,7 @@ function createWindow(): BrowserWindow {
 
 app.whenReady().then(async () => {
   installApplicationMenu()
-  store = new LibraryStore(join(app.getPath('userData'), 'library.json'))
+  store = new LibraryStore(join(app.getPath('userData'), 'library.sqlite'))
   installComicProtocol(path => store.hasImage(path))
   watcher = new WatcherService(dirs => {
     const dirList = [...dirs]
@@ -101,6 +101,10 @@ app.whenReady().then(async () => {
   const win = createWindow()
   // watcher 异常时的兜底:窗口聚焦即全量重扫
   win.on('focus', () => void refreshAll().catch(() => {}))
+})
+
+app.on('will-quit', () => {
+  store?.close()
 })
 
 app.on('window-all-closed', () => {

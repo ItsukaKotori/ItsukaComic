@@ -40,7 +40,7 @@ export function registerIpc(ctx: MainContext): void {
   })
 
   ipcMain.handle('comic:open', (_e, folderPath: string) => {
-    const comic = ctx.store.getSnapshot().comics.find(c => c.folderPath === folderPath)
+    const comic = ctx.store.getComic(folderPath)
     if (!comic || comic.isMissing || comic.imagePaths.length === 0) return null
     return {
       folderPath: comic.folderPath,

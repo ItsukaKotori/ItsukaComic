@@ -18,7 +18,7 @@ describe('watcher → store 增量管线', () => {
     const root = makeTempRoot()
     const comicA = makeComicDir(root, 'ComicA', ['1.webp'])
     const comicB = makeComicDir(root, 'ComicB', ['1.webp'])
-    const store = new LibraryStore(join(root, '.library.json'))
+    const store = new LibraryStore(join(root, '.library.sqlite'))
     store.applyScan(await scanWatchedRoot(root), [root])
 
     const watcher = new WatcherService(dirs => {
@@ -52,7 +52,7 @@ describe('watcher → store 增量管线', () => {
       '1.webp': 'x'
     })
     const folder = makeComicDir(root, 'Folder', ['1.webp'])
-    const store = new LibraryStore(join(root, '.library.json'))
+    const store = new LibraryStore(join(root, '.library.sqlite'))
     store.applyScan(await scanWatchedRoot(root), [root])
 
     const archive = store.getSnapshot().comics.find(c => c.folderPath === cbz)!

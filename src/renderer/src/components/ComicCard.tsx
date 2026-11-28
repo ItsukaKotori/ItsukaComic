@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, FolderSearch, Pencil, Trash2 } from 'lucide-react'
-import type { ComicRecord } from '@shared/types'
+import type { ComicSummary } from '@shared/types'
 import { isArchivePath } from '@shared/archive'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { comicUrl } from '../api'
@@ -14,7 +14,7 @@ export function ComicCard({
   onRelink,
   onRemove
 }: {
-  comic: ComicRecord
+  comic: ComicSummary
   onOpen(): void
   onEdit?(): void
   onRelink?(): void

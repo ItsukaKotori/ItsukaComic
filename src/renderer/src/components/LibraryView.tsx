@@ -13,7 +13,7 @@ import {
   Search,
   Settings
 } from 'lucide-react'
-import type { ComicRecord, RelinkFailureReason } from '@shared/types'
+import type { ComicSummary, RelinkFailureReason } from '@shared/types'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { api, comicUrl } from '../api'
 import {
@@ -49,7 +49,7 @@ const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
   'not-found': '找不到这本漫画的记录。'
 }
 
-function ContinueCard({ comic, onOpen }: { comic: ComicRecord; onOpen(): void }) {
+function ContinueCard({ comic, onOpen }: { comic: ComicSummary; onOpen(): void }) {
   const [coverFailed, setCoverFailed] = useState(false)
   useEffect(() => {
     setCoverFailed(false)
@@ -145,13 +145,13 @@ function RailButton({
 }
 
 export function LibraryView(props: {
-  comics: ComicRecord[]
+  comics: ComicSummary[]
   loading: boolean
   settingsOpen: boolean
   onSettings(): void
   onOpen(folderPath: string): void
-  onEdit(comic: ComicRecord): void
-  onRemove(comic: ComicRecord): void
+  onEdit(comic: ComicSummary): void
+  onRemove(comic: ComicSummary): void
 }) {
   const { comics, loading, settingsOpen, onSettings, onOpen, onEdit, onRemove } =
     props
@@ -194,7 +194,7 @@ export function LibraryView(props: {
     scrollRef.current?.scrollTo({ top: 0 })
   }
 
-  async function relink(comic: ComicRecord): Promise<void> {
+  async function relink(comic: ComicSummary): Promise<void> {
     const result = await api.relinkComic(comic.folderPath)
     if (result.ok || result.reason === 'canceled') return
     setNotice(RELINK_MESSAGES[result.reason])

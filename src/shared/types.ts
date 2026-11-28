@@ -1,10 +1,10 @@
-export interface ComicRecord {
+/** 书架快照使用的摘要，不携带全部页路径 */
+export interface ComicSummary {
   folderPath: string
   title: string
   customTitle?: string | null
   author?: string
   coverPath: string | null
-  imagePaths: string[]
   pageCount: number
   lastPageIndex: number
   progress: number
@@ -14,9 +14,14 @@ export interface ComicRecord {
   addedAt: string
 }
 
+/** 打开漫画或迁移旧数据时使用的完整记录 */
+export interface ComicRecord extends ComicSummary {
+  imagePaths: string[]
+}
+
 export interface LibrarySnapshot {
   watchedFolders: string[]
-  comics: ComicRecord[]
+  comics: ComicSummary[]
 }
 
 export interface OpenComicResult {

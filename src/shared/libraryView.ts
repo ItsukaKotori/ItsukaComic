@@ -1,4 +1,4 @@
-import type { ComicRecord } from '@shared/types'
+import type { ComicSummary } from '@shared/types'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { naturalCompare } from '@shared/naturalSort'
 
@@ -7,15 +7,15 @@ export type SortKey = 'lastRead' | 'addedAt' | 'title'
 
 const DAY = 24 * 60 * 60 * 1000
 
-function isReading(comic: ComicRecord): boolean {
+function isReading(comic: ComicSummary): boolean {
   return !comic.isMissing && !comic.isFinished && comic.progress > 0
 }
 
-function isFinished(comic: ComicRecord): boolean {
+function isFinished(comic: ComicSummary): boolean {
   return !comic.isMissing && comic.isFinished
 }
 
-export function comicMatchesQuery(comic: ComicRecord, query: string): boolean {
+export function comicMatchesQuery(comic: ComicSummary, query: string): boolean {
   const q = query.trim().toLowerCase()
   if (!q) return true
   return (
@@ -25,14 +25,14 @@ export function comicMatchesQuery(comic: ComicRecord, query: string): boolean {
   )
 }
 
-function byLastRead(a: ComicRecord, b: ComicRecord): number {
+function byLastRead(a: ComicSummary, b: ComicSummary): number {
   return (
     (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '') ||
     b.addedAt.localeCompare(a.addedAt)
   )
 }
 
-export function getComicCounts(comics: ComicRecord[]): {
+export function getComicCounts(comics: ComicSummary[]): {
   total: number
   reading: number
   finished: number
@@ -46,20 +46,20 @@ export function getComicCounts(comics: ComicRecord[]): {
   return { total: comics.length, reading, finished }
 }
 
-export function getCurrentComic(comics: ComicRecord[]): ComicRecord | null {
+export function getCurrentComic(comics: ComicSummary[]): ComicSummary | null {
   const reading = comics.filter(isReading).sort(byLastRead)
   return reading[0] ?? null
 }
 
 export interface ShelfView {
-  current: ComicRecord | null
+  current: ComicSummary | null
   bandVisible: boolean
-  visible: ComicRecord[]
+  visible: ComicSummary[]
   visibleCount: number
 }
 
 export function getShelfView(
-  comics: ComicRecord[],
+  comics: ComicSummary[],
   opts: { filter: ShelfFilter; query: string; sort: SortKey }
 ): ShelfView {
   const current = getCurrentComic(comics)
@@ -77,7 +77,7 @@ export function getShelfView(
 }
 
 export function countComicsByFolder(
-  comics: ComicRecord[],
+  comics: ComicSummary[],
   folders: string[]
 ): Map<string, number> {
   const counts = new Map<string, number>()
@@ -94,13 +94,13 @@ export function countComicsByFolder(
 }
 
 export function getVisibleComics(
-  comics: ComicRecord[],
+  comics: ComicSummary[],
   opts: {
     filter: ShelfFilter
     query: string
     sort: SortKey
   }
-): ComicRecord[] {
+): ComicSummary[] {
   const visible = comics.filter(comic => {
     const stateOk =
       opts.filter === 'all' ||

@@ -1,12 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { ComicRecord } from '@shared/types'
+import type { ComicSummary } from '@shared/types'
 import { api } from '../api'
 import { Button } from './ui/Button'
 
 export function MetadataDialog(props: {
-  comic: ComicRecord
+  comic: ComicSummary
   onClose(): void
 }) {
   const { comic, onClose } = props

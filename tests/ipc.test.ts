@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { dialog } from 'electron'
-import type { ComicRecord, LibrarySnapshot } from '@shared/types'
+import type { ComicSummary, LibrarySnapshot } from '@shared/types'
 import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
@@ -30,14 +30,13 @@ const openDialog = dialog.showOpenDialog as unknown as {
   mockReset(): void
 }
 
-function comicRecord(folderPath: string, isMissing: boolean): ComicRecord {
+function comicRecord(folderPath: string, isMissing: boolean): ComicSummary {
   return {
     folderPath,
     title: folderPath.split('/').pop() ?? folderPath,
     customTitle: null,
     author: '',
     coverPath: null,
-    imagePaths: [],
     pageCount: 0,
     lastPageIndex: 0,
     progress: 0,
@@ -55,6 +54,7 @@ function makeCtx(snapshot: LibrarySnapshot) {
     addWatchedFolder: vi.fn(),
     applyScan: vi.fn(),
     saveProgress: vi.fn(),
+    getComic: vi.fn(),
     relinkComic: vi.fn(() => 'ok'),
     removeComic: vi.fn(() => true),
     removeMissingComics: vi.fn(() => 1)
@@ -89,6 +89,30 @@ describe('registerIpc', () => {
     expect(store.removeWatchedFolder).toHaveBeenCalledWith('/comics')
     expect(watcher.watch).toHaveBeenCalledWith([])
     expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
+  })
+
+  it('打开漫画时单独取页路径', () => {
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord('/r/A', false)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    store.getComic.mockReturnValue({
+      ...comicRecord('/r/A', false),
+      imagePaths: ['/r/A/1.webp', '/r/A/2.webp'],
+      lastPageIndex: 3
+    })
+
+    const result = mocks.handlers.get('comic:open')!({}, '/r/A')
+    expect(result).toEqual({
+      folderPath: '/r/A',
+      title: 'A',
+      author: '',
+      imagePaths: ['/r/A/1.webp', '/r/A/2.webp'],
+      lastPageIndex: 3
+    })
+    expect(store.getComic).toHaveBeenCalledWith('/r/A')
   })
 
   it('重新定位成功后推送 library:changed', async () => {
