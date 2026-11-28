@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLibrary, api } from './api'
 import type { ComicSummary, OpenComicResult, SeriesSummary } from '@shared/types'
 import { comicDisplayTitle } from '@shared/comicMeta'
@@ -17,20 +17,35 @@ export function App() {
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
   const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  const restoreFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
 
-  async function openVolume(folderPath: string): Promise<void> {
-    const active = document.activeElement
-    returnFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null
+  async function openVolume(
+    folderPath: string,
+    returnFocus?: HTMLElement
+  ): Promise<void> {
+    const active = returnFocus ?? document.activeElement
+    returnFocusRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null
     setSettingsOpen(false)
     const detail = await api.openComic(folderPath)
     if (detail) setRoute({ view: 'reader', detail })
   }
 
   function closeReader(): void {
+    restoreFocusRef.current = returnFocusRef.current
     setRoute({ view: 'library' })
-    requestAnimationFrame(() => returnFocusRef.current?.focus())
   }
+
+  useEffect(() => {
+    if (route.view !== 'library') return
+    const target = restoreFocusRef.current
+    if (!target) return
+    restoreFocusRef.current = null
+    requestAnimationFrame(() => {
+      if (target.isConnected) target.focus({ preventScroll: true })
+    })
+  }, [route])
 
   function editSeries(series: SeriesSummary): void {
     const active = document.activeElement
@@ -52,7 +67,7 @@ export function App() {
           loading={snapshot === null}
           settingsOpen={settingsOpen}
           onSettings={() => setSettingsOpen(true)}
-          onOpenVolume={folderPath => void openVolume(folderPath)}
+          onOpenVolume={(folderPath, returnFocus) => void openVolume(folderPath, returnFocus)}
           onEditSeries={editSeries}
           onRemoveVolume={setRemovingVolume}
         />

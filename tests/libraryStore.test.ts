@@ -4,7 +4,7 @@ import { dirname, join } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
 import { scanComicFolder, type ScannedComic } from '../src/main/scannerService'
-import { makeTempRoot, makeComicDir } from './helpers/fixtures'
+import { makeTempRoot, makeComicDir, makeDir } from './helpers/fixtures'
 
 let root: string
 let file: string
@@ -707,5 +707,78 @@ describe('series grouping and migration', () => {
     expect(store.getSnapshot().comics[0].isMissing).toBe(true)
     expect(store.removeComic('/r/A')).toBe(true)
     expect(store.getSnapshot().series).toEqual([])
+  })
+})
+
+
+describe('relink series ownership and cover preservation', () => {
+  it('keeps the series path and metadata after relinking outside the series and rescanning', () => {
+    const fsRoot = makeTempRoot()
+    const seriesDir = makeDir(fsRoot, 'Series')
+    const oldDir = makeComicDir(seriesDir, 'Vol1', ['1.webp'])
+    const newDir = makeComicDir(fsRoot, 'Other', ['1.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.sqlite'))
+    store.addWatchedFolder(fsRoot)
+    store.applyScan(
+      [scanned(oldDir, [join(oldDir, '1.webp')], seriesDir)],
+      [fsRoot]
+    )
+    store.updateSeries(seriesDir, { customTitle: '海境物语', author: '作者甲' })
+    rmSync(oldDir, { recursive: true, force: true })
+    store.applyScan([], [seriesDir])
+
+    expect(store.relinkComic(oldDir, scanComicFolder(newDir)!)).toBe('ok')
+    store.applyScan(
+      [scanned(newDir, [join(newDir, '1.webp')], fsRoot)],
+      [fsRoot]
+    )
+
+    const comic = store.getSnapshot().comics[0]
+    expect(comic.folderPath).toBe(newDir)
+    expect(comic.seriesPath).toBe(seriesDir)
+    expect(comic.isMissing).toBe(false)
+    expect(
+      store.getSnapshot().series.find(item => item.seriesPath === seriesDir)?.customTitle
+    ).toBe('海境物语')
+  })
+
+  it('preserves a custom cover when the new folder has the same page name', () => {
+    const fsRoot = makeTempRoot()
+    const oldDir = makeComicDir(fsRoot, 'Old', ['1.webp', '2.webp', '3.webp'])
+    const newDir = makeComicDir(fsRoot, 'New', ['3.webp', '1.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.sqlite'))
+    store.applyScan(
+      [
+        scanned(oldDir, [
+          join(oldDir, '1.webp'),
+          join(oldDir, '2.webp'),
+          join(oldDir, '3.webp')
+        ])
+      ],
+      [fsRoot]
+    )
+    expect(store.setComicCover(oldDir, join(oldDir, '3.webp'))).toBe(true)
+    rmSync(oldDir, { recursive: true, force: true })
+    store.applyScan([], [fsRoot])
+
+    expect(store.relinkComic(oldDir, scanComicFolder(newDir)!)).toBe('ok')
+    expect(store.getSnapshot().comics[0].coverPath).toBe(join(newDir, '3.webp'))
+  })
+})
+
+describe('v1 migration watched roots', () => {
+  it('does not add the series parent when an existing root already covers it', () => {
+    makeV1Db(
+      dbFile,
+      ['/comics'],
+      [
+        { folderPath: '/comics/SeriesA/Vol1', title: 'Vol1' },
+        { folderPath: '/comics/SeriesA/Vol2', title: 'Vol2' }
+      ]
+    )
+    const snapshot = new LibraryStore(dbFile).getSnapshot()
+    expect(snapshot.watchedFolders).toEqual(['/comics'])
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe('/comics/SeriesA')
   })
 })

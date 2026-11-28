@@ -18,6 +18,7 @@ export function SeriesVolumesDialog({
   series,
   open,
   anchorEl,
+  triggerEl,
   onClose,
   onOpenVolume,
   onRelinkVolume,
@@ -26,6 +27,7 @@ export function SeriesVolumesDialog({
   series: SeriesSummary | null
   open: boolean
   anchorEl: HTMLElement | null
+  triggerEl?: HTMLElement | null
   onClose(): void
   onOpenVolume(volumePath: string): void
   onRelinkVolume?(volumePath: string): void
@@ -35,7 +37,7 @@ export function SeriesVolumesDialog({
   const initialIndex = series ? (continueTarget(series)?.index ?? 0) : 0
   const [selectedIndex, setSelectedIndex] = useState(initialIndex)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (series) setSelectedIndex(initialIndex)
     // reset only when switching series, not when progress metadata updates
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -98,6 +100,12 @@ export function SeriesVolumesDialog({
         <Dialog.Content
           onPointerDown={event => {
             if (event.target === event.currentTarget) onClose()
+          }}
+          onCloseAutoFocus={event => {
+            if (triggerEl?.isConnected) {
+              event.preventDefault()
+              triggerEl.focus({ preventScroll: true })
+            }
           }}
           className="fixed inset-0 z-40 flex items-center justify-center p-6 outline-none"
         >

@@ -173,7 +173,7 @@ export function LibraryView(props: {
   loading: boolean
   settingsOpen: boolean
   onSettings(): void
-  onOpenVolume(volumePath: string): void
+  onOpenVolume(volumePath: string, returnFocus?: HTMLElement): void
   onEditSeries(series: SeriesSummary): void
   onRemoveVolume(volume: ComicSummary): void
   onRelinkVolume?(volumePath: string): Promise<void> | void
@@ -193,7 +193,11 @@ export function LibraryView(props: {
   const [search, setSearch] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [picker, setPicker] = useState<{ seriesPath: string; anchorEl: HTMLElement } | null>(null)
+  const [picker, setPicker] = useState<{
+    seriesPath: string
+    anchorEl: HTMLElement
+    triggerEl: HTMLElement
+  } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -452,8 +456,12 @@ export function LibraryView(props: {
                   series={item}
                   onOpenVolume={onOpenVolume}
                   onEdit={() => onEditSeries(item)}
-                  onOpenVolumes={anchor =>
-                    setPicker({ seriesPath: item.seriesPath, anchorEl: anchor })
+                  onOpenVolumes={(anchor, trigger) =>
+                    setPicker({
+                      seriesPath: item.seriesPath,
+                      anchorEl: anchor,
+                      triggerEl: trigger
+                    })
                   }
                 />
               ))}
@@ -465,10 +473,12 @@ export function LibraryView(props: {
           series={pickerSeries}
           open={pickerSeries !== null}
           anchorEl={picker?.anchorEl ?? null}
+          triggerEl={picker?.triggerEl ?? null}
           onClose={() => setPicker(null)}
           onOpenVolume={volumePath => {
+            const trigger = picker?.triggerEl
             setPicker(null)
-            onOpenVolume(volumePath)
+            onOpenVolume(volumePath, trigger ?? undefined)
           }}
           onRelinkVolume={volumePath => {
             void (onRelinkVolume ? onRelinkVolume(volumePath) : relink(volumePath))
@@ -483,7 +493,7 @@ export function LibraryView(props: {
         {notice && (
           <div
             role="status"
-            className="absolute bottom-6 left-12 z-20 rounded-[3px] border border-line-2 bg-paper-2 px-4 py-2.5 text-[11px] text-ink shadow-menu"
+            className="absolute bottom-6 left-12 z-50 rounded-[3px] border border-line-2 bg-paper-2 px-4 py-2.5 text-[11px] text-ink shadow-menu"
           >
             {notice}
           </div>

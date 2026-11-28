@@ -8,6 +8,7 @@ import {
   getShelfView,
   getVisibleSeries,
   seriesAddedAt,
+  seriesHasMissing,
   seriesIsFinished,
   seriesIsMissing,
   seriesIsReading,
@@ -148,6 +149,17 @@ describe('series summary', () => {
   it('a fully missing series is missing and not reading', () => {
     expect(seriesIsMissing(missing)).toBe(true)
     expect(seriesIsReading(missing)).toBe(false)
+    expect(seriesHasMissing(missing)).toBe(true)
+  })
+
+  it('detects a partially missing series', () => {
+    const partial = series('/lib/partial', 'Partial', [
+      volume('/lib/partial', 'Vol 1', { isMissing: true }),
+      volume('/lib/partial', 'Vol 2')
+    ])
+    expect(seriesIsMissing(partial)).toBe(false)
+    expect(seriesHasMissing(partial)).toBe(true)
+    expect(seriesHasMissing(sea)).toBe(false)
   })
 
   it('an unread series is not reading', () => {
@@ -224,13 +236,13 @@ describe('getShelfView', () => {
     expect(view.visible.map(s => s.seriesPath)).toEqual(['/lib/finished'])
   })
 
-  it('hides the band when the query misses the current series', () => {
+  it('keeps the band when the query matches the current series', () => {
     const view = getShelfView(all, { filter: 'all', query: '海境物语', sort: 'lastRead' })
     expect(view.bandVisible).toBe(true)
     expect(view.visible.map(s => s.seriesPath)).toEqual(['/lib/sea'])
   })
 
-  it('keeps the band when the query matches the current series', () => {
+  it('hides the band when the query misses the current series', () => {
     const view = getShelfView(all, { filter: 'all', query: '远山', sort: 'lastRead' })
     expect(view.bandVisible).toBe(false)
     expect(view.visible.map(s => s.seriesPath)).toEqual(['/lib/mountains'])

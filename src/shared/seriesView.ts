@@ -62,6 +62,10 @@ export function seriesIsMissing(series: SeriesSummary): boolean {
   return series.volumes.length > 0 && series.volumes.every(volume => volume.isMissing)
 }
 
+export function seriesHasMissing(series: SeriesSummary): boolean {
+  return series.volumes.some(volume => volume.isMissing)
+}
+
 export function seriesIsReading(series: SeriesSummary): boolean {
   if (seriesIsFinished(series) || seriesIsMissing(series)) return false
   return series.volumes.some(

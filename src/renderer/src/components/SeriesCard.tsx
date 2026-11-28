@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, ChevronDown, Pencil } from 'lucide-react'
 import type { ComicSummary, SeriesSummary } from '@shared/types'
 import {
   continueTarget,
-  formatRelative,
+  seriesHasMissing,
   seriesIsFinished,
   seriesIsMissing,
   seriesReadCount
@@ -86,18 +86,19 @@ export function SeriesCard({
   series: SeriesSummary
   onOpenVolume(volumePath: string): void
   onEdit?(): void
-  onOpenVolumes?(anchor: HTMLElement): void
+  onOpenVolumes?(anchor: HTMLElement, trigger: HTMLElement): void
 }) {
   const stackRef = useRef<HTMLDivElement>(null)
   const target = continueTarget(series)
   const finished = seriesIsFinished(series)
   const missing = seriesIsMissing(series)
+  const someMissing = seriesHasMissing(series)
   const read = seriesReadCount(series)
   const total = series.volumes.length
   const title = seriesDisplayTitle(series)
   const author = seriesDisplayAuthor(series)
   const percent = target ? Math.round(target.volume.progress * 100) : 0
-  const targetLabel = target ? `第 ${target.index + 1} 卷` : ''
+  const targetLabel = target ? volumeDisplayTitle(target.volume, target.index) : ''
   const stack = series.volumes.slice(0, 3)
 
   let primaryLabel = '全部卷已丢失'
@@ -116,7 +117,7 @@ export function SeriesCard({
           target && target.volume.progress > 0
             ? ` · ${targetLabel} ${percent}%`
             : ''
-        }`
+        }${someMissing ? ' · 部分缺失' : ''}`
   const subtitle = author ? `${author} · ${meta}` : meta
 
   return (
@@ -137,9 +138,9 @@ export function SeriesCard({
               />
             )
           })}
-          {missing && (
+          {someMissing && (
             <span className="absolute right-3 top-3 z-40 rounded-stamp border border-line-2 bg-paper-2 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.04em] text-muted">
-              已丢失
+              {missing ? '已丢失' : '部分缺失'}
             </span>
           )}
           {onEdit && (
@@ -217,13 +218,15 @@ export function SeriesCard({
             <ArrowRight aria-hidden="true" strokeWidth={1.9} className="size-3" />
           )}
         </button>
-        {total > 1 && onOpenVolumes && (
+        {(total > 1 || someMissing) && onOpenVolumes && (
           <button
             type="button"
-            onClick={event => onOpenVolumes(stackRef.current ?? event.currentTarget)}
+            onClick={event =>
+              onOpenVolumes(stackRef.current ?? event.currentTarget, event.currentTarget)
+            }
             className="flex items-center gap-1 px-1 py-0.5 text-[10px] text-muted transition-colors hover:text-tea"
           >
-            全部 {total} 卷
+            {someMissing ? '管理卷' : `全部 ${total} 卷`}
             <ChevronDown aria-hidden="true" strokeWidth={2} className="size-3" />
           </button>
         )}

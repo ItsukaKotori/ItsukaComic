@@ -8,6 +8,7 @@ import {
   nearestVolumeIndex
 } from '@shared/coverflow'
 import { comicUrl } from '../api'
+import { volumeDisplayTitle } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
 
 const FLOW_DURATION = 240
@@ -23,7 +24,7 @@ function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
       {volume.coverPath && !failed ? (
         <img
           src={comicUrl(volume.coverPath)}
-          alt={`第 ${index + 1} 卷封面`}
+          alt={`${volumeDisplayTitle(volume, index)}封面`}
           loading="lazy"
           draggable={false}
           onError={() => setFailed(true)}
@@ -35,7 +36,7 @@ function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
         </div>
       )}
       <span className="absolute bottom-1.5 left-2 z-10 font-mono text-[9px] tracking-[.08em] text-paper/80 [text-shadow:0_1px_4px_rgba(0,0,0,.45)]">
-        第 {index + 1} 卷
+        {volumeDisplayTitle(volume, index)}
       </span>
       {volume.isMissing && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-reader/55">
@@ -60,7 +61,6 @@ export function Coverflow({
   onSelect?(index: number): void
 }) {
   const flowRef = useRef<HTMLDivElement>(null)
-  const trackRef = useRef<HTMLDivElement>(null)
   const animRef = useRef(0)
   const draggingRef = useRef(false)
   const startXRef = useRef(0)
@@ -148,7 +148,7 @@ export function Coverflow({
     setPosition(next)
   }
 
-  function endDrag(event: React.PointerEvent<HTMLDivElement>): void {
+  function endDrag(event: React.PointerEvent<HTMLDivElement>, cancelled = false): void {
     if (!draggingRef.current) return
     draggingRef.current = false
     setDragging(false)
@@ -159,7 +159,7 @@ export function Coverflow({
     }
 
     const nearest = nearestVolumeIndex(position, count)
-    if (movedRef.current < 6 && downIndexRef.current !== null) {
+    if (!cancelled && movedRef.current < 6 && downIndexRef.current !== null) {
       const index = downIndexRef.current
       downIndexRef.current = null
       if (index === nearest) {
@@ -205,7 +205,7 @@ export function Coverflow({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        onPointerCancel={event => endDrag(event, true)}
         onKeyDown={handleKeyDown}
         className={cn(
           'relative h-[270px] select-none overflow-hidden outline-none [perspective:850px] [touch-action:pan-y]',
@@ -213,7 +213,6 @@ export function Coverflow({
         )}
       >
         <div
-          ref={trackRef}
           className="absolute left-0 top-[24px] flex gap-1 [transform-style:preserve-3d] will-change-transform"
           style={{ transform: trackTransform }}
         >

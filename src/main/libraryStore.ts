@@ -298,7 +298,12 @@ export class LibraryStore {
       }
       if (group.length > 1) {
         for (const comic of group) deleteWatched.run(comic.folder_path)
-        insertWatched.run(parent)
+        const remaining = (
+          this.db.prepare('SELECT path FROM watched_folders').all() as unknown as PathRow[]
+        ).map(row => resolve(row.path))
+        const parentPath = resolve(parent)
+        const covered = remaining.some(root => isInside(parentPath, root))
+        if (!covered) insertWatched.run(parent)
       }
     }
   }
@@ -483,7 +488,7 @@ export class LibraryStore {
     `)
     const update = this.db.prepare(`
       UPDATE comics
-      SET title = ?, cover_path = ?, page_count = ?, is_missing = 0, series_path = ?
+      SET title = ?, cover_path = ?, page_count = ?, is_missing = 0
       WHERE folder_path = ?
     `)
     const insert = this.db.prepare(`
@@ -514,7 +519,6 @@ export class LibraryStore {
             scanned.title,
             cover,
             scanned.imagePaths.length,
-            seriesPath,
             scanned.folderPath
           )
         } else {
@@ -640,6 +644,10 @@ export class LibraryStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?').run(oldPath)
+      const oldCoverName = row.cover_path ? basename(row.cover_path) : null
+      const matchedCover = oldCoverName
+        ? scanned.imagePaths.find(path => basename(path) === oldCoverName) ?? null
+        : null
       this.db
         .prepare(
           `UPDATE comics
@@ -650,7 +658,7 @@ export class LibraryStore {
         .run(
           scanned.folderPath,
           scanned.title,
-          scanned.imagePaths[0] ?? null,
+          matchedCover ?? scanned.imagePaths[0] ?? null,
           pageCount,
           lastPageIndex,
           progress,
