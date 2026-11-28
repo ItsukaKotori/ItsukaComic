@@ -70,7 +70,7 @@ function ContinueCard({
     target.volume.coverPath ??
     series.volumes.find(volume => volume.coverPath)?.coverPath ??
     null
-  const cover = useImageFallback(coverPath)
+  const cover = useImageFallback(coverPath, { width: 480 })
 
   const percent = Math.round(target.volume.progress * 100)
   const title = seriesDisplayTitle(series)

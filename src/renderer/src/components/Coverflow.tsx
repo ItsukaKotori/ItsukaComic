@@ -14,7 +14,7 @@ import { cn } from '../lib/cn'
 const FLOW_DURATION = 240
 
 function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
-  const cover = useImageFallback(volume.coverPath)
+  const cover = useImageFallback(volume.coverPath, { width: 480 })
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-cover border border-line-2 bg-paper-3 shadow-cover">

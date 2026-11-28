@@ -17,8 +17,9 @@ import {
   seriesDisplayTitle,
   volumeDisplayTitle
 } from '@shared/comicMeta'
-import { api, comicUrl } from '../api'
+import { api } from '../api'
 import { cn } from '../lib/cn'
+import { useImageFallback } from '../lib/useImageFallback'
 import { Coverflow } from './Coverflow'
 
 function volumeStatus(volume: ComicSummary): string {
@@ -29,20 +30,17 @@ function volumeStatus(volume: ComicSummary): string {
 }
 
 function VolumeThumb({ volume, index }: { volume: ComicSummary; index: number }) {
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    setFailed(false)
-  }, [volume.coverPath])
+  const cover = useImageFallback(volume.coverPath, { width: 480 })
 
   return (
     <div className="h-[54px] w-[40px] flex-none overflow-hidden rounded-[3px] border border-line-2 bg-paper-3">
-      {volume.coverPath && !failed ? (
+      {cover.src && !cover.failed ? (
         <img
-          src={comicUrl(volume.coverPath)}
+          src={cover.src}
           alt={`${volumeDisplayTitle(volume, index)}封面`}
           loading="lazy"
           draggable={false}
-          onError={() => setFailed(true)}
+          onError={cover.onError}
           className="h-full w-full object-cover"
         />
       ) : (

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { PageSize } from '@shared/types'
+import { isDocRef } from '@shared/pageRef'
 import { MAX_TILE_HEIGHT, tileCountForHeight } from '@shared/tiles'
-import { comicUrl } from '../api'
+import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 
 /** 普通页直接显示；超高图按 8192px 纵向切片，由主进程流式裁切 */
@@ -12,6 +13,7 @@ export function ReaderPage({
   className,
   imageClassName,
   loading,
+  onSize,
   onError
 }: {
   path: string
@@ -20,42 +22,95 @@ export function ReaderPage({
   className?: string
   imageClassName?: string
   loading?: 'lazy' | 'eager'
+  onSize?(size: PageSize): void
   onError?(): void
 }) {
   const [failed, setFailed] = useState(false)
+  const [localSize, setLocalSize] = useState<PageSize | null>(null)
+  const [sizeFailed, setSizeFailed] = useState(false)
+  const effectiveSize = size ?? localSize
+  const docRef = isDocRef(path)
+
   useEffect(() => {
     setFailed(false)
-  }, [path, size?.width, size?.height])
+    setLocalSize(null)
+    setSizeFailed(false)
+  }, [path])
 
-  const tall = size !== null && size.height > MAX_TILE_HEIGHT
+  useEffect(() => {
+    if (typeof size?.width === 'number' && typeof size?.height === 'number') {
+      setLocalSize(size)
+      setSizeFailed(false)
+    }
+  }, [size?.width, size?.height])
+
+  useEffect(() => {
+    if (size || !docRef) return
+    let cancelled = false
+    setSizeFailed(false)
+    void api
+      .getPageSize(path)
+      .then(next => {
+        if (cancelled) return
+        if (!next) {
+          setSizeFailed(true)
+          return
+        }
+        setLocalSize(next)
+        onSize?.(next)
+      })
+      .catch(() => {
+        if (!cancelled) setSizeFailed(true)
+      })
+    return () => {
+      cancelled = true
+    }
+    // onSize is intentionally read from the closure; including it would refetch
+    // on every parent render while the page is still waiting for its size.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, docRef, size?.width, size?.height])
 
   function fail(): void {
     setFailed(true)
     onError?.()
   }
 
+  function acceptSize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) return
+    const next = { width, height }
+    setLocalSize(next)
+    onSize?.(next)
+  }
+
+  const tall = effectiveSize !== null && effectiveSize.height > MAX_TILE_HEIGHT
+  const waitingForSize = docRef && effectiveSize === null && !sizeFailed
+
   return (
     <div className={cn('h-full w-full', className)}>
-      {failed ? (
+      {failed || sizeFailed ? (
         <div className="flex h-full w-full items-center justify-center border border-paper/10 bg-paper text-[12px] tracking-[.06em] text-muted">
           这一页无法加载
         </div>
+      ) : waitingForSize ? (
+        <div className="flex h-full w-full items-center justify-center bg-paper text-[11px] tracking-[.06em] text-muted">
+          正在读取…
+        </div>
       ) : tall ? (
         <div className="flex h-full w-full flex-col">
-          {Array.from({ length: tileCountForHeight(size.height) }, (_, tile) => {
+          {Array.from({ length: tileCountForHeight(effectiveSize.height) }, (_, tile) => {
             const height = Math.min(
               MAX_TILE_HEIGHT,
-              size.height - tile * MAX_TILE_HEIGHT
+              effectiveSize.height - tile * MAX_TILE_HEIGHT
             )
             return (
               <div
                 key={tile}
                 className="w-full overflow-hidden"
-                style={{ height: `${(height / size.height) * 100}%` }}
+                style={{ height: `${(height / effectiveSize.height) * 100}%` }}
               >
                 <img
-                  src={comicUrl(path, tile)}
-                  alt={`${alt}（${tile + 1}/${tileCountForHeight(size.height)}）`}
+                  src={comicUrl(path, { tile })}
+                  alt={`${alt}（${tile + 1}/${tileCountForHeight(effectiveSize.height)}）`}
                   loading={loading ?? 'lazy'}
                   draggable={false}
                   onError={fail}
@@ -71,6 +126,10 @@ export function ReaderPage({
           alt={alt}
           loading={loading}
           draggable={false}
+          onLoad={event => {
+            const image = event.currentTarget
+            acceptSize(image.naturalWidth, image.naturalHeight)
+          }}
           onError={fail}
           className={cn('h-full w-full object-contain', imageClassName)}
         />

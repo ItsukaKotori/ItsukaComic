@@ -31,7 +31,7 @@ function SeriesCover({
   position: (typeof STACK_POSITIONS)[number]
   className?: string
 }) {
-  const cover = useImageFallback(volume.coverPath)
+  const cover = useImageFallback(volume.coverPath, { width: 480 })
 
   return (
     <span

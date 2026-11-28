@@ -22,6 +22,7 @@ import {
   spreadIndexForPage
 } from '@shared/readerMath'
 import type { OpenComicResult, PageSize } from '@shared/types'
+import { isDocRef } from '@shared/pageRef'
 import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 import { ReaderPage } from './ReaderPage'
@@ -131,6 +132,29 @@ export function ReaderView(props: {
   const wheelArmedRef = useRef(true)
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const modeRef = useRef(mode)
+
+  const handlePageSize = useCallback(
+    (index: number, size: PageSize) => {
+      if (size.width <= 0 || size.height <= 0) return
+      const aspect = size.width / size.height
+      setAspects(prev => {
+        if (prev[index] === aspect) return prev
+        const next = [...prev]
+        next[index] = aspect
+        return next
+      })
+      setPageSizes(prev => {
+        const current = prev[index]
+        if (current?.width === size.width && current?.height === size.height) {
+          return prev
+        }
+        const next = [...prev]
+        next[index] = size
+        return next
+      })
+    },
+    []
+  )
 
   const spreads = useMemo(() => buildSpreads(total, aspects), [total, aspects])
   const spreadIndex = mode === 'double' ? spreadIndexForPage(spreads, pageIndex) : -1
@@ -246,57 +270,66 @@ export function ReaderView(props: {
     }
   }, [])
 
-  // 尺寸探测:恢复页及双页邻居优先,其余每批 8 张
+  // 尺寸探测:图片卷保持全量分批;文档页只探测初始页和邻近页,其余由 ReaderPage 回填
   useEffect(() => {
     if (detail.imagePaths.length === 0) return
     let cancelled = false
     const target = initialIndex
-    const near = [target - 1, target + 1].filter(
-      index => index >= 0 && index < detail.imagePaths.length && index !== target
-    )
+    const isDocumentVolume = detail.kind !== 'images'
+    const offsets = isDocumentVolume ? [-2, -1, 1, 2] : [-1, 1]
+    const near = offsets
+      .map(offset => target + offset)
+      .filter(
+        index =>
+          index >= 0 && index < detail.imagePaths.length && index !== target
+      )
+
+    const apply = (index: number, width: number, height: number): void => {
+      if (cancelled || width <= 0 || height <= 0) return
+      handlePageSize(index, { width, height })
+    }
 
     const probe = (index: number) =>
       new Promise<void>(resolve => {
-        const img = new Image()
-        const apply = (width: number, height: number): void => {
-          if (cancelled || width <= 0 || height <= 0) return
-          setAspects(prev => {
-            const next = [...prev]
-            next[index] = width / height
-            return next
-          })
-          setPageSizes(prev => {
-            const next = [...prev]
-            next[index] = { width, height }
-            return next
-          })
+        const ref = detail.imagePaths[index]
+        if (isDocRef(ref)) {
+          void api
+            .getPageSize(ref)
+            .then(size => {
+              if (size) apply(index, size.width, size.height)
+            })
+            .catch(() => {})
+            .finally(resolve)
+          return
         }
+
+        const img = new Image()
         const fallback = (): void => {
           void api
-            .getPageSize(detail.imagePaths[index])
+            .getPageSize(ref)
             .then(size => {
-              if (size) apply(size.width, size.height)
+              if (size) apply(index, size.width, size.height)
             })
             .catch(() => {})
             .finally(resolve)
         }
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            apply(img.naturalWidth, img.naturalHeight)
+            apply(index, img.naturalWidth, img.naturalHeight)
             resolve()
           } else {
             fallback()
           }
         }
         img.onerror = fallback
-        img.src = comicUrl(detail.imagePaths[index])
+        img.src = comicUrl(ref)
       })
 
     void (async () => {
       await probe(target)
       if (cancelled) return
       await Promise.all(near.map(probe))
-      if (cancelled) return
+      if (cancelled || isDocumentVolume) return
       const skip = new Set([target, ...near])
       const rest = detail.imagePaths.map((_, i) => i).filter(i => !skip.has(i))
       for (let k = 0; k < rest.length; k += 8) {
@@ -308,7 +341,7 @@ export function ReaderView(props: {
     return () => {
       cancelled = true
     }
-  }, [detail, initialIndex])
+  }, [detail, initialIndex, handlePageSize])
 
   useEffect(() => {
     if (!scrollerEl) return
@@ -717,6 +750,7 @@ export function ReaderView(props: {
                   loading="lazy"
                   className="h-full w-full"
                   imageClassName="h-full w-full object-contain"
+                  onSize={size => handlePageSize(index, size)}
                 />
               </div>
             </div>
@@ -749,6 +783,7 @@ export function ReaderView(props: {
                     alt={`第 ${pageIndex + 1} 页`}
                     className="h-full w-full shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
                     imageClassName="h-full w-full object-contain"
+                    onSize={size => handlePageSize(pageIndex, size)}
                     onError={() =>
                       setFailedPages(current => ({ ...current, [pageIndex]: true }))
                     }
@@ -785,6 +820,7 @@ export function ReaderView(props: {
                           alt={`第 ${page.index + 1} 页`}
                           className="h-full w-full"
                           imageClassName="h-full w-full object-contain"
+                          onSize={size => handlePageSize(page.index, size)}
                           onError={() =>
                             setFailedPages(current => ({
                               ...current,
