@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { dialog } from 'electron'
 import type { ComicSummary, LibrarySnapshot } from '@shared/types'
-import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
+import { makeComicDir, makeDir, makeTempRoot, makeArchive } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
@@ -130,9 +130,47 @@ describe('registerIpc', () => {
     const handler = mocks.handlers.get('comic:relink')!
     expect(await handler({}, '/old/A')).toEqual({ ok: true })
 
+    expect(openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ properties: ['openDirectory'] })
+    )
     expect(store.relinkComic).toHaveBeenCalledWith(
       '/old/A',
       expect.objectContaining({ folderPath: newDir, title: 'New' })
+    )
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
+  })
+
+  it('丢失压缩包用文件选择器重新定位', async () => {
+    const root = makeTempRoot()
+    const cbz = await makeArchive(root, 'New.cbz', { '2.webp': 'x', '1.webp': 'x' })
+    const oldPath = '/old/A.cbz'
+    const snapshot: LibrarySnapshot = {
+      watchedFolders: [],
+      comics: [comicRecord(oldPath, true)]
+    }
+    const { ctx, store } = makeCtx(snapshot)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [cbz] })
+    store.relinkComic.mockReturnValue('ok')
+
+    const handler = mocks.handlers.get('comic:relink')!
+    expect(await handler({}, oldPath)).toEqual({ ok: true })
+
+    expect(openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        properties: ['openFile'],
+        filters: [
+          expect.objectContaining({ extensions: ['cbz', 'zip'] })
+        ]
+      })
+    )
+    expect(store.relinkComic).toHaveBeenCalledWith(
+      oldPath,
+      expect.objectContaining({
+        folderPath: cbz,
+        title: 'New',
+        imagePaths: expect.arrayContaining([expect.stringContaining('zip:')])
+      })
     )
     expect(mocks.send).toHaveBeenCalledWith('library:changed', snapshot)
   })

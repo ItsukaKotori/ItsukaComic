@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
-import { scanComicFolder, type ScannedComic } from '../src/main/scannerService'
-import { makeTempRoot, makeComicDir } from './helpers/fixtures'
+import { parseArchivePagePath } from '@shared/archive'
+import { scanArchive, scanComicFolder, type ScannedComic } from '../src/main/scannerService'
+import { makeTempRoot, makeComicDir, makeArchive } from './helpers/fixtures'
 
 let root: string
 let file: string
@@ -385,6 +386,46 @@ describe('relinkComic', () => {
     expect(comic.lastPageIndex).toBe(1)
     expect(comic.progress).toBe(0.5)
     expect(comic.isFinished).toBe(false)
+  })
+
+  it('压缩包重定位保留进度并替换合成页路径', async () => {
+    const fsRoot = makeTempRoot()
+    const oldCbz = await makeArchive(fsRoot, 'Old.cbz', {
+      '1.webp': 'x',
+      '2.webp': 'x',
+      '3.webp': 'x'
+    })
+    const newCbz = await makeArchive(fsRoot, 'New.cbz', {
+      '10.webp': 'x',
+      '9.webp': 'x'
+    })
+    const store = new LibraryStore(join(fsRoot, 'library.sqlite'))
+    const oldScanned = (await scanArchive(oldCbz))!
+    store.applyScan([oldScanned], [fsRoot])
+    store.updateComic(oldCbz, { customTitle: '压缩包', author: '作者' })
+    store.saveProgress(oldCbz, 2, 1, true)
+    rmSync(oldCbz)
+    store.applyScan([], [fsRoot])
+    expect(store.getSnapshot().comics[0].isMissing).toBe(true)
+
+    const newScanned = (await scanArchive(newCbz))!
+    expect(store.relinkComic(oldCbz, newScanned)).toBe('ok')
+
+    const summary = store.getSnapshot().comics[0]
+    expect(summary.folderPath).toBe(newCbz)
+    expect(summary.title).toBe('New')
+    expect(summary.customTitle).toBe('压缩包')
+    expect(summary.author).toBe('作者')
+    expect(summary.isMissing).toBe(false)
+    expect(summary.isFinished).toBe(true)
+    expect(summary.pageCount).toBe(2)
+
+    const full = store.getComic(newCbz)!
+    expect(
+      full.imagePaths.map(path => parseArchivePagePath(path)?.entryName)
+    ).toEqual(['9.webp', '10.webp'])
+    expect(store.hasImage(full.imagePaths[0])).toBe(true)
+    expect(store.hasImage(oldScanned.imagePaths[0])).toBe(false)
   })
 
   it('目标已是另一本漫画时拒绝', () => {

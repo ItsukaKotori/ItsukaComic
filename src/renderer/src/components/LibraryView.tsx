@@ -43,7 +43,7 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
 
 const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
   canceled: '',
-  'no-images': '所选文件夹里没有支持的图片。',
+  'no-images': '所选位置没有支持的图片。',
   duplicate: '这个文件夹已经在书架里了。',
   'not-missing': '这本漫画已经恢复，无需重新定位。',
   'not-found': '找不到这本漫画的记录。'

@@ -1,10 +1,11 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { dirname } from 'path'
 import type { ComicMetadata, LibrarySnapshot, RelinkResult } from '@shared/types'
+import { isArchivePath } from '@shared/archive'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
-import { scanComicFolder, scanWatchedRoot } from './scannerService'
+import { scanArchive, scanComicFolder, scanWatchedRoot } from './scannerService'
 
 export interface MainContext {
   store: LibraryStore
@@ -74,15 +75,20 @@ export function registerIpc(ctx: MainContext): void {
       if (!comic) return { ok: false, reason: 'not-found' }
       if (!comic.isMissing) return { ok: false, reason: 'not-missing' }
 
+      const archive = isArchivePath(comic.folderPath)
       const result = await dialog.showOpenDialog({
-        title: '选择漫画的新文件夹',
-        properties: ['openDirectory'],
+        title: archive ? '选择漫画的新压缩包' : '选择漫画的新文件夹',
+        properties: [archive ? 'openFile' : 'openDirectory'],
+        filters: archive
+          ? [{ name: '漫画压缩包', extensions: ['cbz', 'zip'] }]
+          : undefined,
         defaultPath: dirname(folderPath)
       })
       if (result.canceled || result.filePaths.length === 0) {
         return { ok: false, reason: 'canceled' }
       }
-      const scanned = scanComicFolder(result.filePaths[0])
+      const selected = result.filePaths[0]
+      const scanned = archive ? await scanArchive(selected) : scanComicFolder(selected)
       if (!scanned) return { ok: false, reason: 'no-images' }
 
       const outcome = ctx.store.relinkComic(folderPath, scanned)

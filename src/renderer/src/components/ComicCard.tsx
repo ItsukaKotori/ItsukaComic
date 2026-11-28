@@ -109,7 +109,7 @@ export function ComicCard({
 
       {missing && (onRelink || onRemove) && (
         <div className="mt-2 flex items-center gap-2">
-          {onRelink && !archive && (
+          {onRelink && (
             <button
               type="button"
               onClick={onRelink}
