@@ -1,6 +1,21 @@
 import { readdirSync, lstatSync, existsSync, type Stats } from 'fs'
-import { join, basename, dirname, resolve, relative, isAbsolute, sep } from 'path'
+import {
+  join,
+  basename,
+  dirname,
+  resolve,
+  relative,
+  isAbsolute,
+  sep,
+  extname
+} from 'path'
+import { open as openZip, type Entry } from 'yauzl'
 import { naturalCompare } from '@shared/naturalSort'
+import {
+  isArchivePath,
+  makeArchivePagePath,
+  MAX_ARCHIVE_ENTRY_BYTES
+} from '@shared/archive'
 
 export const SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
   '.webp',
@@ -31,6 +46,7 @@ export function hasSupportedImages(dir: string): boolean {
 
 interface DirListing {
   images: string[]
+  archives: string[]
   subdirs: string[]
 }
 
@@ -39,9 +55,10 @@ function listDir(dir: string): DirListing {
   try {
     names = readdirSync(dir)
   } catch {
-    return { images: [], subdirs: [] }
+    return { images: [], archives: [], subdirs: [] }
   }
   const images: string[] = []
+  const archives: string[] = []
   const subdirs: string[] = []
   for (const name of names) {
     if (name.startsWith('.')) continue
@@ -55,8 +72,9 @@ function listDir(dir: string): DirListing {
     if (st.isSymbolicLink()) continue
     if (st.isDirectory()) subdirs.push(full)
     else if (st.isFile() && isSupportedImageFile(name)) images.push(full)
+    else if (st.isFile() && isArchivePath(name)) archives.push(full)
   }
-  return { images, subdirs }
+  return { images, archives, subdirs }
 }
 
 function comicForDir(dir: string, images: string[]): ScannedComic {
@@ -66,14 +84,72 @@ function comicForDir(dir: string, images: string[]): ScannedComic {
   return { folderPath: dir, title: basename(dir), imagePaths: sorted }
 }
 
-export function scanWatchedRoot(root: string): ScannedComic[] {
+function isHiddenArchiveEntry(name: string): boolean {
+  if (name.startsWith('__MACOSX/')) return true
+  return name.split('/').some(part => part.startsWith('.'))
+}
+
+function archiveComic(archivePath: string, entryNames: string[]): ScannedComic | null {
+  const images = entryNames
+    .filter(name => !name.endsWith('/'))
+    .filter(name => !isHiddenArchiveEntry(name))
+    .filter(name => isSupportedImageFile(name))
+    .sort((a, b) => naturalCompare(a, b) || (a < b ? -1 : 1))
+  if (images.length === 0) return null
+  return {
+    folderPath: archivePath,
+    title: basename(archivePath, extname(archivePath)),
+    imagePaths: images.map(name => makeArchivePagePath(archivePath, name))
+  }
+}
+
+function listArchiveEntries(archivePath: string): Promise<Entry[]> {
+  return new Promise((resolveEntries, reject) => {
+    openZip(archivePath, { lazyEntries: true, autoClose: true }, (error, zip) => {
+      if (error || !zip) {
+        reject(error ?? new Error('cannot open archive'))
+        return
+      }
+      const entries: Entry[] = []
+      zip.on('entry', entry => {
+        entries.push(entry)
+        zip.readEntry()
+      })
+      zip.on('end', () => resolveEntries(entries))
+      zip.on('error', reject)
+      zip.readEntry()
+    })
+  })
+}
+
+export async function scanArchive(archivePath: string): Promise<ScannedComic | null> {
+  if (!isArchivePath(archivePath)) return null
+  try {
+    const entries = await listArchiveEntries(archivePath)
+    const names = entries
+      .filter(entry => !entry.isEncrypted())
+      .filter(entry => entry.uncompressedSize <= MAX_ARCHIVE_ENTRY_BYTES)
+      .map(entry => entry.fileName)
+    return archiveComic(archivePath, names)
+  } catch {
+    return null
+  }
+}
+
+export async function scanWatchedRoot(root: string): Promise<ScannedComic[]> {
   const out: ScannedComic[] = []
+  const archives: string[] = []
   const stack = [root]
   while (stack.length > 0) {
     const dir = stack.pop()!
-    const { images, subdirs } = listDir(dir)
+    const { images, archives: foundArchives, subdirs } = listDir(dir)
     if (images.length > 0) out.push(comicForDir(dir, images))
+    archives.push(...foundArchives)
     stack.push(...subdirs)
+  }
+  for (const archivePath of archives) {
+    const comic = await scanArchive(archivePath)
+    if (comic) out.push(comic)
   }
   return out
 }
@@ -91,7 +167,10 @@ function isInsideOrEqual(path: string, root: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
-export function rescanDirs(dirs: string[], watchedRoots: string[]): ScannedComic[] {
+export async function rescanDirs(
+  dirs: string[],
+  watchedRoots: string[]
+): Promise<ScannedComic[]> {
   const roots = watchedRoots.map(r => resolve(r))
   if (roots.length === 0) return []
   const toVisit = new Set<string>()
@@ -109,12 +188,20 @@ export function rescanDirs(dirs: string[], watchedRoots: string[]): ScannedComic
   const seen = new Set<string>()
   for (const dir of [...toVisit].sort()) {
     if (!existsSync(dir)) continue
-    const { images } = listDir(dir)
-    if (images.length === 0) continue
-    const comic = comicForDir(dir, images)
-    if (!seen.has(comic.folderPath)) {
-      seen.add(comic.folderPath)
-      out.push(comic)
+    const { images, archives } = listDir(dir)
+    if (images.length > 0) {
+      const comic = comicForDir(dir, images)
+      if (!seen.has(comic.folderPath)) {
+        seen.add(comic.folderPath)
+        out.push(comic)
+      }
+    }
+    for (const archivePath of archives) {
+      const comic = await scanArchive(archivePath)
+      if (comic && !seen.has(comic.folderPath)) {
+        seen.add(comic.folderPath)
+        out.push(comic)
+      }
     }
   }
   return out

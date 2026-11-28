@@ -31,20 +31,30 @@ function installApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
-function refreshAll(): void {
-  for (const root of store.getSnapshot().watchedFolders) {
-    store.applyScan(scanWatchedRoot(root), [root])
-  }
-  broadcastLibraryChanged(store.getSnapshot())
+let scanQueue: Promise<void> = Promise.resolve()
+
+function enqueueScan(task: () => Promise<void>): Promise<void> {
+  const next = scanQueue.then(task, task)
+  scanQueue = next.catch(() => {})
+  return next
+}
+
+function refreshAll(): Promise<void> {
+  return enqueueScan(async () => {
+    for (const root of store.getSnapshot().watchedFolders) {
+      store.applyScan(await scanWatchedRoot(root), [root])
+    }
+    broadcastLibraryChanged(store.getSnapshot())
+  })
 }
 
 /** 开发辅助:ITSUKA_FIXTURE_ROOT 指向的目录自动加入监控(仅当尚未加入) */
-function seedFixtureRoot(): void {
+async function seedFixtureRoot(): Promise<void> {
   const fixture = process.env.ITSUKA_FIXTURE_ROOT
   if (!fixture) return
   if (!store.getSnapshot().watchedFolders.includes(fixture)) {
     store.addWatchedFolder(fixture)
-    refreshAll()
+    await refreshAll()
   }
 }
 
@@ -72,23 +82,25 @@ function createWindow(): BrowserWindow {
   return win
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   installApplicationMenu()
   store = new LibraryStore(join(app.getPath('userData'), 'library.json'))
   installComicProtocol(path => store.hasImage(path))
   watcher = new WatcherService(dirs => {
     const dirList = [...dirs]
-    const results = rescanDirs(dirList, store.getSnapshot().watchedFolders)
-    store.applyScan(results, dirList)
-    broadcastLibraryChanged(store.getSnapshot())
+    void enqueueScan(async () => {
+      const results = await rescanDirs(dirList, store.getSnapshot().watchedFolders)
+      store.applyScan(results, dirList)
+      broadcastLibraryChanged(store.getSnapshot())
+    }).catch(() => {})
   })
   registerIpc({ store, watcher, refreshAll })
-  seedFixtureRoot()
+  await seedFixtureRoot()
   watcher.watch(store.getSnapshot().watchedFolders)
-  refreshAll()
+  await refreshAll()
   const win = createWindow()
   // watcher 异常时的兜底:窗口聚焦即全量重扫
-  win.on('focus', () => refreshAll())
+  win.on('focus', () => void refreshAll().catch(() => {}))
 })
 
 app.on('window-all-closed', () => {

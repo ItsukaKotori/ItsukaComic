@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, FolderSearch, Pencil, Trash2 } from 'lucide-react'
 import type { ComicRecord } from '@shared/types'
+import { isArchivePath } from '@shared/archive'
 import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
 import { comicUrl } from '../api'
 import { formatRelative } from '@shared/libraryView'
@@ -25,10 +26,12 @@ export function ComicCard({
   }, [comic.coverPath])
   const percent = Math.round(comic.progress * 100)
   const missing = comic.isMissing
+  const archive = isArchivePath(comic.folderPath)
+  const missingText = archive ? '文件已移走' : '文件夹已移走'
   const displayTitle = comicDisplayTitle(comic)
   const author = comicDisplayAuthor(comic)
   const meta = missing
-    ? '文件夹已移走'
+    ? missingText
     : comic.isFinished
       ? `读完 · ${formatRelative(comic.lastReadAt)}`
       : comic.progress > 0
@@ -45,7 +48,7 @@ export function ComicCard({
         title={displayTitle}
         aria-label={
           missing
-            ? `${displayTitle}，文件夹已移走`
+            ? `${displayTitle}，${missingText}`
             : `打开《${displayTitle}》${author ? `，${author}` : ''}，${meta}`
         }
         className={cn(
@@ -106,7 +109,7 @@ export function ComicCard({
 
       {missing && (onRelink || onRemove) && (
         <div className="mt-2 flex items-center gap-2">
-          {onRelink && (
+          {onRelink && !archive && (
             <button
               type="button"
               onClick={onRelink}

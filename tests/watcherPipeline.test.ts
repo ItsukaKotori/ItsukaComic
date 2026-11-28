@@ -4,7 +4,7 @@ import { join } from 'path'
 import { WatcherService } from '../src/main/watcherService'
 import { LibraryStore } from '../src/main/libraryStore'
 import { scanWatchedRoot, rescanDirs } from '../src/main/scannerService'
-import { makeTempRoot, makeComicDir } from './helpers/fixtures'
+import { makeTempRoot, makeComicDir, makeArchive } from './helpers/fixtures'
 
 async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -19,11 +19,16 @@ describe('watcher → store 增量管线', () => {
     const comicA = makeComicDir(root, 'ComicA', ['1.webp'])
     const comicB = makeComicDir(root, 'ComicB', ['1.webp'])
     const store = new LibraryStore(join(root, '.library.json'))
-    store.applyScan(scanWatchedRoot(root), [root])
+    store.applyScan(await scanWatchedRoot(root), [root])
 
     const watcher = new WatcherService(dirs => {
       const dirList = [...dirs]
-      store.applyScan(rescanDirs(dirList, store.getSnapshot().watchedFolders), dirList)
+      void (async () => {
+        store.applyScan(
+          await rescanDirs(dirList, store.getSnapshot().watchedFolders),
+          dirList
+        )
+      })().catch(() => {})
     }, 100)
     watcher.watch([root])
     await new Promise(r => setTimeout(r, 1000))
@@ -38,5 +43,43 @@ describe('watcher → store 增量管线', () => {
     const snapshot = store.getSnapshot()
     expect(snapshot.comics.find(c => c.folderPath === comicB)!.isMissing).toBe(true)
     expect(snapshot.comics.find(c => c.folderPath === comicA)!.isMissing).toBe(false)
+  }, 20_000)
+
+  it('删除压缩包只标记该压缩包丢失', async () => {
+    const root = makeTempRoot()
+    const cbz = await makeArchive(root, 'Vol.cbz', {
+      '2.webp': 'x',
+      '1.webp': 'x'
+    })
+    const folder = makeComicDir(root, 'Folder', ['1.webp'])
+    const store = new LibraryStore(join(root, '.library.json'))
+    store.applyScan(await scanWatchedRoot(root), [root])
+
+    const archive = store.getSnapshot().comics.find(c => c.folderPath === cbz)!
+    expect(archive.pageCount).toBe(2)
+    expect(archive.title).toBe('Vol')
+
+    const watcher = new WatcherService(dirs => {
+      const dirList = [...dirs]
+      void (async () => {
+        store.applyScan(
+          await rescanDirs(dirList, store.getSnapshot().watchedFolders),
+          dirList
+        )
+      })().catch(() => {})
+    }, 100)
+    watcher.watch([root])
+    await new Promise(r => setTimeout(r, 1000))
+
+    rmSync(cbz)
+    await waitFor(() => {
+      const record = store.getSnapshot().comics.find(c => c.folderPath === cbz)
+      return record?.isMissing === true
+    })
+    await watcher.close()
+
+    const snapshot = store.getSnapshot()
+    expect(snapshot.comics.find(c => c.folderPath === cbz)!.isMissing).toBe(true)
+    expect(snapshot.comics.find(c => c.folderPath === folder)!.isMissing).toBe(false)
   }, 20_000)
 })

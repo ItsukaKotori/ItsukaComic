@@ -91,7 +91,7 @@ export function SettingsView(props: {
           </div>
 
           <Dialog.Description className="mt-2.5 max-w-[330px] text-[11.5px] leading-[1.75] text-muted">
-            监控下列文件夹。每个直接包含图片的子文件夹，会被识别为一本漫画。
+            监控下列文件夹。每个直接包含图片的子文件夹或 CBZ/ZIP 压缩包，会被识别为一本漫画。
           </Dialog.Description>
 
           {missingCount > 0 && (

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { writeFileSync } from 'fs'
 import { join } from 'path'
-import { makeTempRoot, makeComicDir } from './helpers/fixtures'
+import { makeArchivePagePath } from '@shared/archive'
+import { makeTempRoot, makeComicDir, makeArchive } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
   let handler: ((req: { url: string }) => Promise<Response>) | null = null
@@ -61,5 +63,53 @@ describe('comic protocol', () => {
   it('非法编码返回 400', async () => {
     expect((await request('comic://f/%')).status).toBe(400)
     expect((await request('comic://f/%zz')).status).toBe(400)
+  })
+
+  it('压缩包内条目返回内容和图片类型', async () => {
+    const root = makeTempRoot()
+    const cbz = await makeArchive(root, 'Vol.cbz', { 'dir/1.webp': 'hello' })
+    const page = makeArchivePagePath(cbz, 'dir/1.webp')
+    allowed.add(page)
+
+    const res = await request(`comic://f/${encodeURIComponent(page)}`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/webp')
+    expect(await res.text()).toBe('hello')
+    expect(mocks.fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('库外压缩包页返回 403', async () => {
+    const root = makeTempRoot()
+    const cbz = await makeArchive(root, 'Vol.cbz', { '1.webp': 'x' })
+    const page = makeArchivePagePath(cbz, '1.webp')
+
+    const res = await request(`comic://f/${encodeURIComponent(page)}`)
+    expect(res.status).toBe(403)
+  })
+
+  it('压缩包不存在或条目不存在返回 404', async () => {
+    const missingPage = makeArchivePagePath('/tmp/itsuka-missing.cbz', '1.webp')
+    allowed.add(missingPage)
+    expect(
+      (await request(`comic://f/${encodeURIComponent(missingPage)}`)).status
+    ).toBe(404)
+
+    const root = makeTempRoot()
+    const cbz = await makeArchive(root, 'Vol.cbz', { '1.webp': 'x' })
+    const missingEntry = makeArchivePagePath(cbz, 'nope.webp')
+    allowed.add(missingEntry)
+    expect(
+      (await request(`comic://f/${encodeURIComponent(missingEntry)}`)).status
+    ).toBe(404)
+  })
+
+  it('损坏压缩包返回 404', async () => {
+    const root = makeTempRoot()
+    const cbz = join(root, 'bad.cbz')
+    writeFileSync(cbz, 'not a zip')
+    const page = makeArchivePagePath(cbz, '1.webp')
+    allowed.add(page)
+
+    expect((await request(`comic://f/${encodeURIComponent(page)}`)).status).toBe(404)
   })
 })

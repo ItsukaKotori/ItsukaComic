@@ -9,7 +9,7 @@ import { scanComicFolder, scanWatchedRoot } from './scannerService'
 export interface MainContext {
   store: LibraryStore
   watcher: WatcherService
-  refreshAll(): void
+  refreshAll(): Promise<void>
 }
 
 export function registerIpc(ctx: MainContext): void {
@@ -24,7 +24,7 @@ export function registerIpc(ctx: MainContext): void {
     const path = result.filePaths[0]
     ctx.store.addWatchedFolder(path)
     ctx.watcher.watch(ctx.store.getSnapshot().watchedFolders)
-    ctx.store.applyScan(scanWatchedRoot(path), [path])
+    ctx.store.applyScan(await scanWatchedRoot(path), [path])
     broadcastLibraryChanged(ctx.store.getSnapshot())
     return path
   })

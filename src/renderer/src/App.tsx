@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useLibrary, api } from './api'
 import type { ComicRecord, OpenComicResult } from '@shared/types'
+import { isArchivePath } from '@shared/archive'
 import { comicDisplayTitle } from '@shared/comicMeta'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
@@ -69,11 +70,9 @@ export function App() {
       {removingComic && (
         <ConfirmDialog
           title="移除书架记录"
-          description={
-            <>
-              《{comicDisplayTitle(removingComic)}》的文件夹已丢失。移除后，这本书的阅读进度和自定义书名/作者会一起删除；磁盘文件不会被删除。
-            </>
-          }
+          description={`《${comicDisplayTitle(removingComic)}》的${
+            isArchivePath(removingComic.folderPath) ? '压缩包文件' : '文件夹'
+          }已丢失。移除后，这本书的阅读进度和自定义书名/作者会一起删除；磁盘文件不会被删除。`}
           confirmLabel="移除记录"
           onConfirm={() => api.removeComic(removingComic.folderPath)}
           onClose={() => setRemovingComic(null)}
