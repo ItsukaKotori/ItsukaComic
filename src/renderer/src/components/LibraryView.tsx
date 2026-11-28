@@ -271,12 +271,7 @@ export function LibraryView(props: {
   return (
     <div className="flex h-full animate-enter overflow-hidden bg-paper">
       <aside className="app-drag flex w-[84px] flex-none flex-col items-center bg-ink pb-[22px] pt-[54px] text-paper/60">
-        <div className="flex flex-col items-center gap-4">
-          <BrandMark />
-          <span className="[writing-mode:vertical-rl] font-display text-[14px] tracking-[.3em] text-paper/80">
-            逸卡漫画
-          </span>
-        </div>
+        <BrandMark />
 
         <nav aria-label="书架筛选" className="my-auto flex w-full flex-col items-center gap-[5px]">
           {FILTERS.map(item => (
