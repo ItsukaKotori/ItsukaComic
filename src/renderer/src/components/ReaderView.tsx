@@ -671,7 +671,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
 
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="truncate font-display text-[16px] tracking-[.1em]">
-                {detail.title}
+                {detail.seriesTitle} · {detail.volumeTitle}
               </span>
               <span className="truncate text-[10px] text-[#B7AA96]">
                 {detail.author ? `${detail.author} · ` : ''}

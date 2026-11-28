@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Folder, Plus, X } from 'lucide-react'
 import type { LibrarySnapshot } from '@shared/types'
-import { countComicsByFolder } from '@shared/libraryView'
+import { countSeriesByFolder } from '@shared/seriesView'
 import { api } from '../api'
 import { cn } from '../lib/cn'
 import { CatStamp } from './CatStamp'
@@ -26,7 +26,7 @@ export function SettingsView(props: {
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const counts = useMemo(
-    () => countComicsByFolder(snapshot?.comics ?? [], folders),
+    () => countSeriesByFolder(snapshot?.series ?? [], folders),
     [folders, snapshot]
   )
   const missingCount = useMemo(
@@ -91,7 +91,7 @@ export function SettingsView(props: {
           </div>
 
           <Dialog.Description className="mt-2.5 max-w-[330px] text-[11.5px] leading-[1.75] text-muted">
-            监控下列文件夹。每个直接包含图片的子文件夹或 CBZ/ZIP 压缩包，会被识别为一本漫画。
+            监控下列文件夹。一个系列文件夹下，每个直接包含图片的子文件夹会被识别为一卷；如果文件夹本身直接包含图片，则视为单卷系列。
           </Dialog.Description>
 
           {missingCount > 0 && (
@@ -100,7 +100,7 @@ export function SettingsView(props: {
                 <div className="flex items-center justify-between gap-3">
                   <span>
                     <strong className="font-semibold text-ink-2">
-                      {missingCount} 本漫画
+                      {missingCount} 卷
                     </strong>
                     的文件夹已丢失
                   </span>
@@ -197,7 +197,7 @@ export function SettingsView(props: {
                   </div>
                   {confirmingFolder === folder && (
                     <p className="pb-3 text-[9.5px] leading-5 text-muted">
-                      会同时移除该文件夹下的漫画记录（仍被其他监控文件夹覆盖的除外），不会删除磁盘文件。
+                      会同时移除该文件夹下的系列记录（仍被其他监控文件夹覆盖的除外），不会删除磁盘文件。
                     </p>
                   )}
                 </li>
