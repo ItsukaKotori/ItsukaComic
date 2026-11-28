@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#AD5C53"/>
+      <stop offset="0.5" stop-color="#9F4F48"/>
+      <stop offset="1" stop-color="#7C3934"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.28" cy="0.2" r="0.8">
+      <stop offset="0" stop-color="#D9A096" stop-opacity="0.42"/>
+      <stop offset="0.55" stop-color="#D9A096" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#D9A096" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cat" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FCF7ED"/>
+      <stop offset="0.65" stop-color="#F5EEE2"/>
+      <stop offset="1" stop-color="#EADCC9"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#211C17" flood-opacity="0.34"/>
+    </filter>
+    <filter id="catShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#4A211D" flood-opacity="0.26"/>
+    </filter>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <clipPath id="clip">
+      <path d="M512 100C700 100 770 120 830 180C890 240 924 330 924 512C924 700 890 790 830 850C770 910 700 924 512 924C330 924 240 890 180 850C120 790 100 700 100 512C100 330 120 240 180 180C240 120 330 100 512 100Z"/>
+    </clipPath>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <path d="M512 100C700 100 770 120 830 180C890 240 924 330 924 512C924 700 890 790 830 850C770 910 700 924 512 924C330 924 240 890 180 850C120 790 100 700 100 512C100 330 120 240 180 180C240 120 330 100 512 100Z" fill="url(#bg)"/>
+    <path d="M512 100C700 100 770 120 830 180C890 240 924 330 924 512C924 700 890 790 830 850C770 910 700 924 512 924C330 924 240 890 180 850C120 790 100 700 100 512C100 330 120 240 180 180C240 120 330 100 512 100Z" fill="url(#glow)"/>
+    <rect x="100" y="100" width="824" height="824" fill="#211C17" opacity="0.35" filter="url(#grain)" clip-path="url(#clip)"/>
+  </g>
+
+  <path d="M512 100C700 100 770 120 830 180C890 240 924 330 924 512C924 700 890 790 830 850C770 910 700 924 512 924C330 924 240 890 180 850C120 790 100 700 100 512C100 330 120 240 180 180C240 120 330 100 512 100Z" fill="none" stroke="#FAF5EC" stroke-opacity="0.2" stroke-width="2"/>
+
+  <g transform="translate(104 104) scale(34)" filter="url(#catShadow)">
+    <path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z" fill="url(#cat)"/>
+
+    <rect x="7.45" y="12.95" width="1.1" height="2.2" rx="0.55" fill="#9F4F48"/>
+    <rect x="15.45" y="12.95" width="1.1" height="2.2" rx="0.55" fill="#9F4F48"/>
+    <circle cx="7.78" cy="13.42" r="0.22" fill="#FCF7ED" opacity="0.92"/>
+    <circle cx="15.78" cy="13.42" r="0.22" fill="#FCF7ED" opacity="0.92"/>
+
+    <path d="M11.55 15.95L12.45 15.95L12 16.62Z" fill="#9F4F48" stroke="#9F4F48" stroke-width="0.18" stroke-linejoin="round"/>
+    <path d="M12 16.62C12 17.14 11.53 17.36 11.14 17.24M12 16.62C12 17.14 12.47 17.36 12.86 17.24" fill="none" stroke="#9F4F48" stroke-width="0.28" stroke-linecap="round"/>
+
+    <path d="M9.25 15.55L6.05 15.15M9.25 16.45L6.0 16.55" fill="none" stroke="#9F4F48" stroke-opacity="0.78" stroke-width="0.24" stroke-linecap="round"/>
+    <path d="M14.75 15.55L17.95 15.15M14.75 16.45L18.0 16.55" fill="none" stroke="#9F4F48" stroke-opacity="0.78" stroke-width="0.24" stroke-linecap="round"/>
+  </g>
+</svg>

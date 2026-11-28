@@ -87,6 +87,13 @@ if (process.env.ITSUKA_DATA_DIR) {
 }
 
 app.whenReady().then(async () => {
+  if (!app.isPackaged && process.platform === 'darwin') {
+    try {
+      app.dock?.setIcon(join(app.getAppPath(), 'build/icon.png'))
+    } catch {
+      // 开发模式下图标缺失不影响启动
+    }
+  }
   installApplicationMenu()
   store = new LibraryStore(join(app.getPath('userData'), 'library.sqlite'))
   installComicProtocol(path => store.hasImage(path))
