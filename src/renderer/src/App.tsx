@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react'
 import { useLibrary, api } from './api'
-import type { ComicSummary, OpenComicResult } from '@shared/types'
-import { isArchivePath } from '@shared/archive'
+import type { ComicSummary, OpenComicResult, SeriesSummary } from '@shared/types'
 import { comicDisplayTitle } from '@shared/comicMeta'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
@@ -15,12 +14,12 @@ export function App() {
   const { snapshot } = useLibrary()
   const [route, setRoute] = useState<Route>({ view: 'library' })
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [editingComic, setEditingComic] = useState<ComicSummary | null>(null)
-  const [removingComic, setRemovingComic] = useState<ComicSummary | null>(null)
+  const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
+  const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
 
-  async function openComic(folderPath: string): Promise<void> {
+  async function openVolume(folderPath: string): Promise<void> {
     const active = document.activeElement
     returnFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null
     setSettingsOpen(false)
@@ -33,15 +32,15 @@ export function App() {
     requestAnimationFrame(() => returnFocusRef.current?.focus())
   }
 
-  function editComic(comic: ComicSummary): void {
+  function editSeries(series: SeriesSummary): void {
     const active = document.activeElement
     metadataFocusRef.current =
       active instanceof HTMLElement && active !== document.body ? active : null
-    setEditingComic(comic)
+    setEditingSeries(series)
   }
 
   function closeMetadata(): void {
-    setEditingComic(null)
+    setEditingSeries(null)
     requestAnimationFrame(() => metadataFocusRef.current?.focus())
   }
 
@@ -49,13 +48,13 @@ export function App() {
     <>
       <div className={route.view === 'reader' ? 'hidden' : 'h-full'}>
         <LibraryView
-          comics={snapshot?.comics ?? []}
+          series={snapshot?.series ?? []}
           loading={snapshot === null}
           settingsOpen={settingsOpen}
           onSettings={() => setSettingsOpen(true)}
-          onOpen={folderPath => void openComic(folderPath)}
-          onEdit={editComic}
-          onRemove={setRemovingComic}
+          onOpenVolume={folderPath => void openVolume(folderPath)}
+          onEditSeries={editSeries}
+          onRemoveVolume={setRemovingVolume}
         />
       </div>
       {route.view === 'reader' && (
@@ -64,18 +63,16 @@ export function App() {
       {settingsOpen && (
         <SettingsView snapshot={snapshot} onClose={() => setSettingsOpen(false)} />
       )}
-      {editingComic && (
-        <MetadataDialog comic={editingComic} onClose={closeMetadata} />
+      {editingSeries && (
+        <MetadataDialog series={editingSeries} onClose={closeMetadata} />
       )}
-      {removingComic && (
+      {removingVolume && (
         <ConfirmDialog
-          title="移除书架记录"
-          description={`《${comicDisplayTitle(removingComic)}》的${
-            isArchivePath(removingComic.folderPath) ? '压缩包文件' : '文件夹'
-          }已丢失。移除后，这本书的阅读进度和自定义书名/作者会一起删除；磁盘文件不会被删除。`}
+          title="移除卷记录"
+          description={`《${comicDisplayTitle(removingVolume)}》的文件夹已丢失。移除后，这一卷的阅读进度和自定义信息会一起删除；磁盘文件不会被删除。`}
           confirmLabel="移除记录"
-          onConfirm={() => api.removeComic(removingComic.folderPath)}
-          onClose={() => setRemovingComic(null)}
+          onConfirm={() => api.removeComic(removingVolume.folderPath)}
+          onClose={() => setRemovingVolume(null)}
         />
       )}
     </>

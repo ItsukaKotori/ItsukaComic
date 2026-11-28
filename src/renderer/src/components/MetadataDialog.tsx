@@ -1,17 +1,17 @@
 import { useState, type FormEvent } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { ComicSummary } from '@shared/types'
+import type { SeriesSummary } from '@shared/types'
 import { api } from '../api'
 import { Button } from './ui/Button'
 
 export function MetadataDialog(props: {
-  comic: ComicSummary
+  series: SeriesSummary
   onClose(): void
 }) {
-  const { comic, onClose } = props
-  const [title, setTitle] = useState(comic.customTitle ?? '')
-  const [author, setAuthor] = useState(comic.author ?? '')
+  const { series, onClose } = props
+  const [title, setTitle] = useState(series.customTitle ?? '')
+  const [author, setAuthor] = useState(series.author ?? '')
   const [saving, setSaving] = useState(false)
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -19,7 +19,7 @@ export function MetadataDialog(props: {
     if (saving) return
     setSaving(true)
     try {
-      await api.updateComic(comic.folderPath, {
+      await api.updateSeries(series.seriesPath, {
         customTitle: title.trim() ? title.trim() : null,
         author: author.trim()
       })
@@ -40,7 +40,7 @@ export function MetadataDialog(props: {
                 METADATA
               </div>
               <Dialog.Title className="font-display text-[24px] font-semibold leading-none tracking-[.05em] text-ink">
-                编辑漫画
+                编辑系列
               </Dialog.Title>
             </div>
             <Dialog.Close asChild>
@@ -51,17 +51,17 @@ export function MetadataDialog(props: {
           </div>
 
           <Dialog.Description className="mt-2.5 text-[11.5px] leading-[1.75] text-muted">
-            书名会替换文件夹名显示；作者会参与搜索。
+            系列名会替换文件夹名显示；作者会参与搜索。卷按顺序显示为第 1 卷、第 2 卷…
           </Dialog.Description>
 
           <form onSubmit={event => void save(event)} className="mt-5 space-y-4">
             <label className="block">
-              <span className="mb-1.5 block text-[10px] tracking-[.12em] text-muted">书名</span>
+              <span className="mb-1.5 block text-[10px] tracking-[.12em] text-muted">系列名</span>
               <input
                 autoFocus
                 value={title}
                 onChange={event => setTitle(event.target.value)}
-                placeholder={comic.title}
+                placeholder={series.title}
                 maxLength={120}
                 autoComplete="off"
                 className="h-10 w-full rounded-[3px] border border-line bg-paper px-3 text-[13px] text-ink outline-none transition-colors placeholder:text-muted/70 focus:border-tea"

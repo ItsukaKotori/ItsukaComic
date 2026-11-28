@@ -13,29 +13,35 @@ import {
   Search,
   Settings
 } from 'lucide-react'
-import type { ComicSummary, RelinkFailureReason } from '@shared/types'
-import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
-import { api, comicUrl } from '../api'
+import type { ComicSummary, RelinkFailureReason, SeriesSummary } from '@shared/types'
+import {
+  seriesDisplayAuthor,
+  seriesDisplayTitle,
+  volumeDisplayTitle
+} from '@shared/comicMeta'
 import {
   formatRelative,
-  getComicCounts,
+  getSeriesCounts,
   getShelfView,
-  type ShelfFilter,
-  type SortKey
-} from '@shared/libraryView'
+  seriesReadCount,
+  type ContinueTarget,
+  type SeriesShelfFilter,
+  type SeriesSortKey
+} from '@shared/seriesView'
+import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
-import { ComicCard } from './ComicCard'
+import { SeriesCard } from './SeriesCard'
 import { Button } from './ui/Button'
 
-const FILTERS: { key: ShelfFilter; label: string; icon: typeof Grid2X2 }[] = [
+const FILTERS: { key: SeriesShelfFilter; label: string; icon: typeof Grid2X2 }[] = [
   { key: 'all', label: '书架', icon: Grid2X2 },
   { key: 'reading', label: '在读', icon: Bookmark },
   { key: 'finished', label: '读完', icon: CheckCircle2 }
 ]
 
-const SORT_OPTIONS: { key: SortKey; label: string }[] = [
+const SORT_OPTIONS: { key: SeriesSortKey; label: string }[] = [
   { key: 'lastRead', label: '最近阅读' },
   { key: 'addedAt', label: '添加时间' },
   { key: 'title', label: '标题' }
@@ -45,32 +51,49 @@ const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
   canceled: '',
   'no-images': '所选位置没有支持的图片。',
   duplicate: '这个文件夹已经在书架里了。',
-  'not-missing': '这本漫画已经恢复，无需重新定位。',
-  'not-found': '找不到这本漫画的记录。'
+  'not-missing': '这一卷已经恢复，无需重新定位。',
+  'not-found': '找不到这一卷的记录。'
 }
 
-function ContinueCard({ comic, onOpen }: { comic: ComicSummary; onOpen(): void }) {
+function ContinueCard({
+  series,
+  target,
+  onOpen
+}: {
+  series: SeriesSummary
+  target: ContinueTarget
+  onOpen(): void
+}) {
   const [coverFailed, setCoverFailed] = useState(false)
+  const coverPath =
+    target.volume.coverPath ??
+    series.volumes.find(volume => volume.coverPath)?.coverPath ??
+    null
   useEffect(() => {
     setCoverFailed(false)
-  }, [comic.coverPath])
-  const percent = Math.round(comic.progress * 100)
-  const displayTitle = comicDisplayTitle(comic)
-  const author = comicDisplayAuthor(comic)
-  const meta = `第 ${comic.lastPageIndex + 1} / ${comic.pageCount} 页 · ${formatRelative(comic.lastReadAt)}`
+  }, [coverPath])
+
+  const percent = Math.round(target.volume.progress * 100)
+  const title = seriesDisplayTitle(series)
+  const volume = volumeDisplayTitle(target.volume, target.index)
+  const author = seriesDisplayAuthor(series)
+  const meta = `第 ${target.volume.lastPageIndex + 1} / ${target.volume.pageCount} 页 · ${formatRelative(
+    target.volume.lastReadAt
+  )} · 系列进度 ${seriesReadCount(series)} / ${series.volumes.length} 卷`
   const detail = author ? `${author} · ${meta}` : meta
+
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`继续阅读《${displayTitle}》，${detail}`}
+      aria-label={`继续阅读《${title}》${volume}，${detail}`}
       className="group flex h-[132px] w-full items-center gap-[22px] overflow-hidden rounded-[2px] bg-ink px-6 text-left text-paper shadow-[inset_0_1px_0_rgba(245,238,226,.06)] transition-colors hover:bg-[#2A241C] active:translate-y-px"
     >
       <span className="h-[101px] w-[76px] flex-none overflow-hidden border border-paper/25 bg-reader">
-        {comic.coverPath && !coverFailed ? (
+        {coverPath && !coverFailed ? (
           <img
-            src={comicUrl(comic.coverPath)}
-            alt={`《${displayTitle}》封面`}
+            src={comicUrl(coverPath)}
+            alt={`《${title}》${volume}封面`}
             loading="lazy"
             draggable={false}
             onError={() => setCoverFailed(true)}
@@ -86,7 +109,7 @@ function ContinueCard({ comic, onOpen }: { comic: ComicSummary; onOpen(): void }
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="text-[9.5px] tracking-[.2em] text-tea-soft">最近在读</span>
         <span className="mt-1 truncate font-display text-[25px] leading-tight tracking-[.07em]">
-          {displayTitle}
+          {title} · {volume}
         </span>
         <span className="mt-1.5 truncate text-[10.5px] text-[#B7AA96]">{detail}</span>
         <span className="mt-2.5 block h-0.5 w-[170px] bg-paper/15">
@@ -145,30 +168,43 @@ function RailButton({
 }
 
 export function LibraryView(props: {
-  comics: ComicSummary[]
+  series: SeriesSummary[]
   loading: boolean
   settingsOpen: boolean
   onSettings(): void
-  onOpen(folderPath: string): void
-  onEdit(comic: ComicSummary): void
-  onRemove(comic: ComicSummary): void
+  onOpenVolume(volumePath: string): void
+  onEditSeries(series: SeriesSummary): void
+  onRemoveVolume(volume: ComicSummary): void
+  onRelinkVolume?(volumePath: string): Promise<void> | void
 }) {
-  const { comics, loading, settingsOpen, onSettings, onOpen, onEdit, onRemove } =
-    props
-  const [filter, setFilter] = useState<ShelfFilter>('all')
-  const [sort, setSort] = useState<SortKey>('lastRead')
+  const {
+    series,
+    loading,
+    settingsOpen,
+    onSettings,
+    onOpenVolume,
+    onEditSeries,
+    onRemoveVolume,
+    onRelinkVolume
+  } = props
+  const [filter, setFilter] = useState<SeriesShelfFilter>('all')
+  const [sort, setSort] = useState<SeriesSortKey>('lastRead')
   const [search, setSearch] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  const counts = useMemo(() => getComicCounts(comics), [comics])
-  const { current, bandVisible, visible, visibleCount } = useMemo(
-    () => getShelfView(comics, { filter, query: search, sort }),
-    [comics, filter, search, sort]
+  const counts = useMemo(() => getSeriesCounts(series), [series])
+  const totalVolumes = useMemo(
+    () => series.reduce((sum, item) => sum + item.volumes.length, 0),
+    [series]
   )
-  const hasAny = comics.length > 0
+  const { current, target, bandVisible, visible, visibleCount } = useMemo(
+    () => getShelfView(series, { filter, query: search, sort }),
+    [series, filter, search, sort]
+  )
+  const hasAny = series.length > 0
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -189,13 +225,13 @@ export function LibraryView(props: {
     return () => window.clearTimeout(timer)
   }, [notice])
 
-  function changeFilter(next: ShelfFilter): void {
+  function changeFilter(next: SeriesShelfFilter): void {
     setFilter(next)
     scrollRef.current?.scrollTo({ top: 0 })
   }
 
-  async function relink(comic: ComicSummary): Promise<void> {
-    const result = await api.relinkComic(comic.folderPath)
+  async function relink(volumePath: string): Promise<void> {
+    const result = await api.relinkComic(volumePath)
     if (result.ok || result.reason === 'canceled') return
     setNotice(RELINK_MESSAGES[result.reason])
   }
@@ -214,13 +250,14 @@ export function LibraryView(props: {
   const shelfMeta = loading
     ? '正在整理书架…'
     : !hasAny
-      ? '还没有漫画'
+      ? '还没有系列'
       : filter === 'reading'
-        ? `${counts.reading} 本在读 · 回到上次那页`
+        ? `${counts.reading} 个系列在读 · 回到上次那卷`
         : filter === 'finished'
-          ? `${counts.finished} 本已读完`
-          : `${counts.total} 本漫画 · ${counts.reading} 本在读`
-  const sectionTitle = filter === 'reading' ? '正在读' : filter === 'finished' ? '已读完' : '全部漫画'
+          ? `${counts.finished} 个系列已读完`
+          : `${counts.total} 个系列 · ${totalVolumes} 卷 · ${counts.reading} 个在读`
+  const sectionTitle =
+    filter === 'reading' ? '正在读' : filter === 'finished' ? '已读完' : '全部系列'
 
   return (
     <div className="flex h-full animate-enter overflow-hidden bg-paper">
@@ -280,8 +317,8 @@ export function LibraryView(props: {
                       event.currentTarget.blur()
                     }
                   }}
-                  placeholder="搜索书名或作者"
-                  aria-label="搜索书名或作者"
+                  placeholder="搜索系列或作者"
+                  aria-label="搜索系列或作者"
                   autoComplete="off"
                   className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted"
                 />
@@ -313,7 +350,7 @@ export function LibraryView(props: {
                   >
                     <DropdownMenu.RadioGroup
                       value={sort}
-                      onValueChange={value => setSort(value as SortKey)}
+                      onValueChange={value => setSort(value as SeriesSortKey)}
                     >
                       {SORT_OPTIONS.map(item => (
                         <DropdownMenu.RadioItem
@@ -350,8 +387,12 @@ export function LibraryView(props: {
         </header>
 
         <div ref={scrollRef} className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5">
-          {bandVisible && current && (
-            <ContinueCard comic={current} onOpen={() => onOpen(current.folderPath)} />
+          {bandVisible && current && target && (
+            <ContinueCard
+              series={current}
+              target={target}
+              onOpen={() => onOpenVolume(target.volume.folderPath)}
+            />
           )}
 
           {hasAny && !loading && (
@@ -359,7 +400,7 @@ export function LibraryView(props: {
               <h2 className="font-display text-[19px] font-semibold tracking-[.05em] text-ink">
                 {sectionTitle}
               </h2>
-              <span className="text-[11px] text-muted">{visibleCount} 本</span>
+              <span className="text-[11px] text-muted">{visibleCount} 个系列</span>
             </div>
           )}
 
@@ -383,31 +424,32 @@ export function LibraryView(props: {
                   书架还是空的
                 </h2>
                 <p className="mx-auto mt-3 max-w-[350px] text-[12.5px] leading-[1.8] text-muted">
-                  把存放漫画的文件夹交给它，封面会一本本排在这里。
+                  把系列文件夹交给它。一个系列文件夹就是一部漫画，系列下的每个子文件夹是一卷。
                 </p>
                 <Button variant="ink" className="mt-6" onClick={onSettings}>
                   <Plus aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
-                  添加第一个文件夹
+                  添加第一个系列文件夹
                 </Button>
                 <div className="mt-3.5 text-[10px] text-muted">
-                  每个子文件夹会被识别为一本漫画
+                  系列下的每一卷会按文件夹名自然排序
                 </div>
               </div>
             </div>
           ) : visibleCount === 0 ? (
             <div className="flex min-h-[240px] items-center justify-center font-display text-[14px] tracking-[.06em] text-muted">
-              没有匹配的漫画。
+              没有匹配的系列。
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-x-[22px] gap-y-[26px] pt-[22px]">
-              {visible.map(comic => (
-                <ComicCard
-                  key={comic.folderPath}
-                  comic={comic}
-                  onOpen={() => onOpen(comic.folderPath)}
-                  onEdit={() => onEdit(comic)}
-                  onRelink={() => void relink(comic)}
-                  onRemove={() => onRemove(comic)}
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-x-[26px] gap-y-[32px] pt-[22px]">
+              {visible.map(item => (
+                <SeriesCard
+                  key={item.seriesPath}
+                  series={item}
+                  onOpenVolume={onOpenVolume}
+                  onEdit={() => onEditSeries(item)}
+                  onOpenVolumes={() => {
+                    // 卷选择弹框在 Task 6 接入
+                  }}
                 />
               ))}
             </div>
