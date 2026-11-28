@@ -42,6 +42,13 @@ function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
           </span>
         </div>
       )}
+      {!volume.isMissing && volume.issue && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-reader/45">
+          <span className="rounded-stamp border border-paper/40 bg-paper-2/90 px-2 py-0.5 text-[9px] tracking-[.06em] text-muted">
+            无法打开
+          </span>
+        </div>
+      )}
     </div>
   )
 }
@@ -183,7 +190,8 @@ export function Coverflow({
       step(1)
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      if (volumes[active]) onOpen(active)
+      const volume = volumes[active]
+      if (volume && !volume.isMissing && !volume.issue) onOpen(active)
     }
   }
 

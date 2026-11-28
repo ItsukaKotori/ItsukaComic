@@ -29,3 +29,26 @@ export function volumeDisplayTitle(
   const custom = volume.customTitle?.trim()
   return custom && custom.length > 0 ? custom : `第 ${index + 1} 卷`
 }
+
+export function issueDisplayLabel(issue: string | null): string {
+  switch (issue) {
+    case 'pdf-password':
+      return 'PDF 已加密'
+    case 'pdf-invalid':
+      return 'PDF 无法读取'
+    case 'epub-drm':
+      return 'EPUB 有 DRM 保护'
+    case 'epub-invalid':
+      return 'EPUB 无法解析'
+    case 'epub-empty':
+      return 'EPUB 没有可读页面'
+    default:
+      return '无法打开'
+  }
+}
+
+export function volumeKindLabel(kind: ComicSummary['kind']): string {
+  if (kind === 'pdf') return 'PDF'
+  if (kind === 'epub') return 'EPUB'
+  return ''
+}

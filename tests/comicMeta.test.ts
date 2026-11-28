@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   comicDisplayAuthor,
   comicDisplayTitle,
+  issueDisplayLabel,
   seriesDisplayAuthor,
   seriesDisplayTitle,
   volumeDisplayTitle
@@ -53,5 +54,18 @@ describe('volumeDisplayTitle', () => {
     expect(volumeDisplayTitle({ customTitle: ' 番外 ' }, 0)).toBe('番外')
     expect(volumeDisplayTitle({ customTitle: null }, 0)).toBe('第 1 卷')
     expect(volumeDisplayTitle({}, 6)).toBe('第 7 卷')
+  })
+})
+
+
+describe('issueDisplayLabel', () => {
+  it('maps known issue codes and falls back to a generic label', () => {
+    expect(issueDisplayLabel('pdf-password')).toBe('PDF 已加密')
+    expect(issueDisplayLabel('pdf-invalid')).toBe('PDF 无法读取')
+    expect(issueDisplayLabel('epub-drm')).toBe('EPUB 有 DRM 保护')
+    expect(issueDisplayLabel('epub-invalid')).toBe('EPUB 无法解析')
+    expect(issueDisplayLabel('epub-empty')).toBe('EPUB 没有可读页面')
+    expect(issueDisplayLabel('other')).toBe('无法打开')
+    expect(issueDisplayLabel(null)).toBe('无法打开')
   })
 })

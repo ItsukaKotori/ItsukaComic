@@ -14,8 +14,10 @@ import {
   seriesReadCount
 } from '@shared/seriesView'
 import {
+  issueDisplayLabel,
   seriesDisplayTitle,
-  volumeDisplayTitle
+  volumeDisplayTitle,
+  volumeKindLabel
 } from '@shared/comicMeta'
 import { api } from '../api'
 import { cn } from '../lib/cn'
@@ -24,6 +26,7 @@ import { Coverflow } from './Coverflow'
 
 function volumeStatus(volume: ComicSummary): string {
   if (volume.isMissing) return '已丢失'
+  if (volume.issue) return '无法打开'
   if (volume.isFinished) return '已读完'
   if (volume.progress > 0) return `${Math.round(volume.progress * 100)}% · 在读`
   return '未读'
@@ -123,6 +126,8 @@ export function SeriesVolumesDialog({
   let primaryLabel = `打开${selectedLabel}`
   if (selected.isMissing) {
     primaryLabel = '卷已丢失'
+  } else if (selected.issue) {
+    primaryLabel = '无法打开'
   } else if (isTarget) {
     if (finished) primaryLabel = `重读 · ${selectedLabel}`
     else if (selected.progress > 0) primaryLabel = `接着看 · ${selectedLabel}`
@@ -131,7 +136,7 @@ export function SeriesVolumesDialog({
   }
 
   function handleOpen(): void {
-    if (!selected || selected.isMissing) return
+    if (!selected || selected.isMissing || selected.issue) return
     onOpenVolume(selected.folderPath)
     onClose()
   }
@@ -368,7 +373,7 @@ export function SeriesVolumesDialog({
                   onSelect={setSelectedIndex}
                   onOpen={index => {
                     const volume = series.volumes[index]
-                    if (!volume || volume.isMissing) return
+                    if (!volume || volume.isMissing || volume.issue) return
                     onOpenVolume(volume.folderPath)
                     onClose()
                   }}
@@ -379,7 +384,14 @@ export function SeriesVolumesDialog({
                     <span className="font-display text-[16px] font-semibold leading-tight tracking-[.04em] text-ink">
                       {selectedLabel}
                     </span>
-                    <span className="text-[11px] text-muted">{status}</span>
+                    <span className="text-[11px] text-muted">
+                      {selected.issue ? issueDisplayLabel(selected.issue) : status}
+                    </span>
+                    {volumeKindLabel(selected.kind) && (
+                      <span className="rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] tracking-[.06em] text-muted">
+                        {volumeKindLabel(selected.kind)}
+                      </span>
+                    )}
                     <span className="font-mono text-[9.5px] tracking-[.06em] text-muted">
                       {selectedIndex + 1} / {series.volumes.length}
                     </span>
@@ -409,11 +421,11 @@ export function SeriesVolumesDialog({
                     )}
                     <button
                       type="button"
-                      disabled={selected.isMissing}
+                      disabled={selected.isMissing || selected.issue !== null}
                       onClick={handleOpen}
                       className={cn(
                         'flex h-9 items-center gap-1.5 rounded-button px-4 text-[12px] font-medium transition-colors',
-                        selected.isMissing
+                        selected.isMissing || selected.issue
                           ? 'cursor-default bg-line text-muted'
                           : 'bg-tea text-paper-2 hover:bg-tea-hi'
                       )}

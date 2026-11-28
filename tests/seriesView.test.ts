@@ -13,7 +13,8 @@ import {
   seriesIsMissing,
   seriesIsReading,
   seriesLastReadAt,
-  seriesReadCount
+  seriesReadCount,
+  seriesHasIssue
 } from '@shared/seriesView'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -314,5 +315,32 @@ describe('countSeriesByFolder', () => {
     const counts = countSeriesByFolder(nested, ['/lib', '/lib/A'])
     expect(counts.get('/lib')).toBe(3)
     expect(counts.get('/lib/A')).toBe(2)
+  })
+})
+
+describe('continueTarget with custom order and issues', () => {
+  it('uses the stored volume order instead of title order', () => {
+    const custom = series('/lib/custom', 'Custom', [
+      volume('/lib/custom', 'Vol B', { progress: 0.4, lastReadAt: at(1) }),
+      volume('/lib/custom', 'Vol A', { progress: 0, lastReadAt: null })
+    ])
+    expect(continueTarget(custom)?.volume.folderPath).toBe('/lib/custom/Vol B')
+    expect(continueTarget(custom)?.index).toBe(0)
+  })
+
+  it('skips issue volumes and returns null when none are readable', () => {
+    const withIssue = series('/lib/issues', 'Issues', [
+      volume('/lib/issues', 'Broken', { issue: 'pdf-invalid', progress: 0 }),
+      volume('/lib/issues', 'Readable', { progress: 0.5 })
+    ])
+    expect(continueTarget(withIssue)?.index).toBe(1)
+    expect(continueTarget(withIssue)?.volume.folderPath).toBe('/lib/issues/Readable')
+
+    const allIssue = series('/lib/issues2', 'Issues2', [
+      volume('/lib/issues2', 'A', { issue: 'pdf-invalid' }),
+      volume('/lib/issues2', 'B', { issue: 'epub-drm' })
+    ])
+    expect(continueTarget(allIssue)).toBeNull()
+    expect(seriesHasIssue(allIssue)).toBe(true)
   })
 })

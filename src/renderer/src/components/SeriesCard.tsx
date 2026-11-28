@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, ChevronDown, Pencil } from 'lucide-react'
 import type { ComicSummary, SeriesSummary } from '@shared/types'
 import {
   continueTarget,
+  seriesHasIssue,
   seriesHasMissing,
   seriesIsFinished,
   seriesIsMissing,
@@ -90,6 +91,7 @@ export function SeriesCard({
   const finished = seriesIsFinished(series)
   const missing = seriesIsMissing(series)
   const someMissing = seriesHasMissing(series)
+  const someIssue = seriesHasIssue(series)
   const read = seriesReadCount(series)
   const total = series.volumes.length
   const title = seriesDisplayTitle(series)
@@ -98,7 +100,7 @@ export function SeriesCard({
   const targetLabel = target ? volumeDisplayTitle(target.volume, target.index) : ''
   const stack = series.volumes.slice(0, 3)
 
-  let primaryLabel = '全部卷已丢失'
+  let primaryLabel = missing ? '全部卷已丢失' : '暂无可用卷'
   if (target) {
     if (finished) primaryLabel = `重读 · ${targetLabel}`
     else if (target.volume.progress > 0) primaryLabel = `接着看 · ${targetLabel}`
@@ -114,7 +116,7 @@ export function SeriesCard({
           target && target.volume.progress > 0
             ? ` · ${targetLabel} ${percent}%`
             : ''
-        }${someMissing ? ' · 部分缺失' : ''}`
+        }${someMissing ? ' · 部分缺失' : ''}${someIssue ? ' · 部分无法打开' : ''}`
   const subtitle = author ? `${author} · ${meta}` : meta
 
   return (

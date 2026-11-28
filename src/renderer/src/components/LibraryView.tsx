@@ -51,7 +51,7 @@ const SORT_OPTIONS: { key: SeriesSortKey; label: string }[] = [
 
 const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
   canceled: '',
-  'no-images': '所选位置没有支持的图片。',
+  'no-images': '所选位置没有可读页面。',
   duplicate: '这个文件夹已经在书架里了。',
   'not-missing': '这一卷已经恢复，无需重新定位。',
   'not-found': '找不到这一卷的记录。'
@@ -76,7 +76,12 @@ function ContinueCard({
   const title = seriesDisplayTitle(series)
   const volume = volumeDisplayTitle(target.volume, target.index)
   const author = seriesDisplayAuthor(series)
-  const meta = `第 ${target.volume.lastPageIndex + 1} / ${target.volume.pageCount} 页 · ${formatRelative(
+  const flowEpub =
+    target.volume.kind === 'epub' && target.volume.epubMode !== 'images'
+  const positionMeta = flowEpub
+    ? `已读 ${Math.round(target.volume.progress * 100)}%`
+    : `第 ${target.volume.lastPageIndex + 1} / ${target.volume.pageCount} 页`
+  const meta = `${positionMeta} · ${formatRelative(
     target.volume.lastReadAt
   )} · 系列进度 ${seriesReadCount(series)} / ${series.volumes.length} 卷`
   const detail = author ? `${author} · ${meta}` : meta
@@ -426,14 +431,14 @@ export function LibraryView(props: {
                   书架还是空的
                 </h2>
                 <p className="mx-auto mt-3 max-w-[350px] text-[12.5px] leading-[1.8] text-muted">
-                  把系列文件夹交给它。一个系列文件夹就是一部漫画，系列下的每个子文件夹是一卷。
+                  把系列文件夹交给它。一个系列就是一部作品，系列下的每个图片文件夹、单个 PDF 或单个 EPUB 都是一卷。
                 </p>
                 <Button variant="ink" className="mt-6" onClick={onSettings}>
                   <Plus aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
                   添加第一个系列文件夹
                 </Button>
                 <div className="mt-3.5 text-[10px] text-muted">
-                  系列下的每一卷会按文件夹名自然排序
+                  卷会按名称自然排序，之后可自定义顺序
                 </div>
               </div>
             </div>

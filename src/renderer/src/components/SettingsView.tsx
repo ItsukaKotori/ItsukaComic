@@ -91,7 +91,7 @@ export function SettingsView(props: {
           </div>
 
           <Dialog.Description className="mt-2.5 max-w-[330px] text-[11.5px] leading-[1.75] text-muted">
-            监控下列文件夹。一个系列文件夹下，每个直接包含图片的子文件夹会被识别为一卷；如果文件夹本身直接包含图片，则视为单卷系列。
+            监控下列文件夹。一个系列文件夹下，每个直接包含图片的子文件夹、单个 PDF 或单个 EPUB 都会被识别为一卷；文件夹本身直接包含这些内容时视为单卷系列。
           </Dialog.Description>
 
           {missingCount > 0 && (

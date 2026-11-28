@@ -23,12 +23,6 @@ export interface SeriesShelfView {
   visibleCount: number
 }
 
-function sortedVolumes(series: SeriesSummary): ComicSummary[] {
-  return [...series.volumes].sort(
-    (a, b) => naturalCompare(a.title, b.title) || a.folderPath.localeCompare(b.folderPath)
-  )
-}
-
 function lastReadAt(series: SeriesSummary): string | null {
   let latest: string | null = null
   for (const volume of series.volumes) {
@@ -66,6 +60,10 @@ export function seriesHasMissing(series: SeriesSummary): boolean {
   return series.volumes.some(volume => volume.isMissing)
 }
 
+export function seriesHasIssue(series: SeriesSummary): boolean {
+  return series.volumes.some(volume => volume.issue !== null)
+}
+
 export function seriesIsReading(series: SeriesSummary): boolean {
   if (seriesIsFinished(series) || seriesIsMissing(series)) return false
   return series.volumes.some(
@@ -84,10 +82,11 @@ export function seriesAddedAt(series: SeriesSummary): string {
 }
 
 export function continueTarget(series: SeriesSummary): ContinueTarget | null {
-  const volumes = sortedVolumes(series)
+  // store 已按 sort_order 返回；不要在这里按标题重排，否则自定义顺序失效
+  const volumes = series.volumes
   const available = volumes
     .map((volume, index) => ({ volume, index }))
-    .filter(item => !item.volume.isMissing)
+    .filter(item => !item.volume.isMissing && !item.volume.issue)
   if (available.length === 0) return null
 
   const inProgress = available
