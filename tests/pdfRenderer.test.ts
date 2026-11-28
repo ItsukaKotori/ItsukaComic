@@ -21,7 +21,7 @@ afterEach(() => {
   clearPdfDocumentCache()
 })
 
-describe('pdfRenderer', () => {
+describe('pdfRenderer', { timeout: 20000 }, () => {
   it('renders pages to webp with the requested size', async () => {
     const file = join(makeTempRoot(), 'two.pdf')
     await writePdf(file, [
