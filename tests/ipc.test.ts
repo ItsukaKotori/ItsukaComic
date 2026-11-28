@@ -43,6 +43,9 @@ function comicRecord(
     title: folderPath.split('/').pop() ?? folderPath,
     customTitle: null,
     author: '',
+    kind: 'images',
+    epubMode: null,
+    issue: null,
     coverPath: null,
     pageCount: 0,
     lastPageIndex: 0,
@@ -93,6 +96,9 @@ function makeCtx(lib: LibrarySnapshot) {
     reorderVolumes: vi.fn(() => true),
     getBookmarks: vi.fn((): Bookmark[] => []),
     toggleBookmark: vi.fn((): Bookmark[] => []),
+    hasPage: vi.fn(() => true),
+    hasCover: vi.fn(() => true),
+    hasEpub: vi.fn(() => true),
     hasImage: vi.fn(() => true)
   }
   const watcher = { watch: vi.fn() }
@@ -138,7 +144,8 @@ describe('registerIpc', () => {
     store.getComic.mockReturnValue({
       ...comic,
       imagePaths: ['/r/Vol 1/1.webp', '/r/Vol 1/2.webp'],
-      lastPageIndex: 3
+      lastPageIndex: 3,
+      locator: null
     })
 
     const result = mocks.handlers.get('comic:open')!({}, '/r/Vol 1')
@@ -149,6 +156,13 @@ describe('registerIpc', () => {
       seriesTitle: 'Series',
       volumeTitle: '第 1 卷',
       author: '作者甲',
+      kind: 'images',
+      epubMode: null,
+      reader: 'pages',
+      pageCount: 0,
+      progress: 0,
+      isFinished: false,
+      locator: null,
       imagePaths: ['/r/Vol 1/1.webp', '/r/Vol 1/2.webp'],
       lastPageIndex: 3,
       bookmarks: [],
@@ -328,14 +342,20 @@ describe('bookmarks IPC', () => {
     const lib = snapshot([], [seriesRecord('/r/Series', [])])
     const { ctx, store } = makeCtx(lib)
     registerIpc(ctx)
-    const bookmark: Bookmark = { pageIndex: 2, createdAt: '2026-01-01T00:00:00.000Z' }
+    const bookmark: Bookmark = {
+      id: 1,
+      pageIndex: 2,
+      locator: null,
+      label: null,
+      createdAt: '2026-01-01T00:00:00.000Z'
+    }
     store.getBookmarks.mockReturnValue([bookmark])
     store.toggleBookmark.mockReturnValue([bookmark])
 
     expect(mocks.handlers.get('bookmarks:get')!({}, '/r/Vol 1')).toEqual([bookmark])
     expect(store.getBookmarks).toHaveBeenCalledWith('/r/Vol 1')
     expect(mocks.handlers.get('bookmarks:toggle')!({}, '/r/Vol 1', 2)).toEqual([bookmark])
-    expect(store.toggleBookmark).toHaveBeenCalledWith('/r/Vol 1', 2)
+    expect(store.toggleBookmark).toHaveBeenCalledWith('/r/Vol 1', 2, null, null)
     expect(mocks.handlers.get('bookmarks:toggle')!({}, '/r/Vol 1', 1.5)).toEqual([])
   })
 })

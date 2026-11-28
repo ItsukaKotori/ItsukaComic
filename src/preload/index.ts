@@ -14,16 +14,17 @@ const api: ComicApi = {
   reorderVolumes: (seriesPath, volumePaths) =>
     ipcRenderer.invoke('series:reorderVolumes', seriesPath, volumePaths),
   getBookmarks: folderPath => ipcRenderer.invoke('bookmarks:get', folderPath),
-  toggleBookmark: (folderPath, pageIndex) =>
-    ipcRenderer.invoke('bookmarks:toggle', folderPath, pageIndex),
+  toggleBookmark: (folderPath, pageIndex, locator, label) =>
+    ipcRenderer.invoke('bookmarks:toggle', folderPath, pageIndex, locator, label),
   getPageSize: folderPath => ipcRenderer.invoke('page:size', folderPath),
+  readEpub: folderPath => ipcRenderer.invoke('comic:readEpub', folderPath),
   setComicCover: (folderPath, pagePath) =>
     ipcRenderer.invoke('comic:setCover', folderPath, pagePath),
   relinkComic: folderPath => ipcRenderer.invoke('comic:relink', folderPath),
   removeComic: folderPath => ipcRenderer.invoke('comic:remove', folderPath),
   removeMissingComics: () => ipcRenderer.invoke('comic:removeMissing'),
-  saveProgress: (folderPath, pageIndex, progress, isFinished) =>
-    ipcRenderer.invoke('progress:save', folderPath, pageIndex, progress, isFinished),
+  saveProgress: (folderPath, pageIndex, progress, isFinished, locator) =>
+    ipcRenderer.invoke('progress:save', folderPath, pageIndex, progress, isFinished, locator),
   onLibraryChanged: listener => {
     const handler = (_e: IpcRendererEvent, snapshot: LibrarySnapshot) => listener(snapshot)
     ipcRenderer.on('library:changed', handler)

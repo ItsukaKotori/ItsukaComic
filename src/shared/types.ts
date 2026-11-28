@@ -1,3 +1,7 @@
+export type ComicKind = 'images' | 'pdf' | 'epub'
+export type EpubMode = 'images' | 'fixed' | 'reflowable'
+export type ComicReader = 'pages' | 'epub'
+
 /** 书架快照使用的卷摘要，不携带全部页路径 */
 export interface ComicSummary {
   folderPath: string
@@ -6,6 +10,9 @@ export interface ComicSummary {
   title: string
   customTitle?: string | null
   author?: string
+  kind: ComicKind
+  epubMode: EpubMode | null
+  issue: string | null
   coverPath: string | null
   pageCount: number
   lastPageIndex: number
@@ -19,6 +26,7 @@ export interface ComicSummary {
 /** 打开漫画或迁移旧数据时使用的完整记录 */
 export interface ComicRecord extends ComicSummary {
   imagePaths: string[]
+  locator: string | null
 }
 
 export interface SeriesMeta {
@@ -45,8 +53,15 @@ export interface OpenComicResult {
   seriesTitle: string
   volumeTitle: string
   author: string
+  kind: ComicKind
+  epubMode: EpubMode | null
+  reader: ComicReader
   imagePaths: string[]
+  pageCount: number
   lastPageIndex: number
+  progress: number
+  isFinished: boolean
+  locator: string | null
   bookmarks: Bookmark[]
   nextVolume: { folderPath: string; title: string } | null
 }
@@ -62,7 +77,10 @@ export interface SeriesMetadata {
 }
 
 export interface Bookmark {
+  id: number
   pageIndex: number
+  locator: string | null
+  label: string | null
   createdAt: string
 }
 
@@ -90,12 +108,24 @@ export interface ComicApi {
   updateSeries(seriesPath: string, metadata: SeriesMetadata): Promise<void>
   reorderVolumes(seriesPath: string, volumePaths: string[]): Promise<boolean>
   getBookmarks(folderPath: string): Promise<Bookmark[]>
-  toggleBookmark(folderPath: string, pageIndex: number): Promise<Bookmark[]>
+  toggleBookmark(
+    folderPath: string,
+    pageIndex: number,
+    locator?: string | null,
+    label?: string | null
+  ): Promise<Bookmark[]>
   getPageSize(folderPath: string): Promise<PageSize | null>
+  readEpub(folderPath: string): Promise<ArrayBuffer | null>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>
   removeComic(folderPath: string): Promise<void>
   removeMissingComics(): Promise<number>
-  saveProgress(folderPath: string, pageIndex: number, progress: number, isFinished: boolean): Promise<void>
+  saveProgress(
+    folderPath: string,
+    pageIndex: number,
+    progress: number,
+    isFinished: boolean,
+    locator?: string | null
+  ): Promise<void>
   onLibraryChanged(listener: (snapshot: LibrarySnapshot) => void): () => void
 }

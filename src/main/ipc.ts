@@ -62,6 +62,13 @@ export function registerIpc(ctx: MainContext): void {
       seriesTitle: series ? seriesDisplayTitle(series) : comic.seriesPath,
       volumeTitle: volumeDisplayTitle(comic, Math.max(index, 0)),
       author: series ? seriesDisplayAuthor(series) : '',
+      kind: comic.kind,
+      epubMode: comic.epubMode,
+      reader: 'pages',
+      pageCount: comic.pageCount,
+      progress: comic.progress,
+      isFinished: comic.isFinished,
+      locator: comic.locator,
       imagePaths: comic.imagePaths,
       lastPageIndex: comic.lastPageIndex,
       bookmarks: ctx.store.getBookmarks(comic.folderPath),
@@ -123,9 +130,22 @@ export function registerIpc(ctx: MainContext): void {
 
   ipcMain.handle(
     'bookmarks:toggle',
-    (_e, folderPath: string, pageIndex: number) => {
-      if (typeof folderPath !== 'string' || !Number.isInteger(pageIndex)) return []
-      return ctx.store.toggleBookmark(folderPath, pageIndex)
+    (
+      _e,
+      folderPath: string,
+      pageIndex: number,
+      locator: string | null = null,
+      label: string | null = null
+    ) => {
+      if (
+        typeof folderPath !== 'string' ||
+        !Number.isInteger(pageIndex) ||
+        (locator !== null && typeof locator !== 'string') ||
+        (label !== null && typeof label !== 'string')
+      ) {
+        return []
+      }
+      return ctx.store.toggleBookmark(folderPath, pageIndex, locator, label)
     }
   )
 
@@ -183,8 +203,16 @@ export function registerIpc(ctx: MainContext): void {
 
   ipcMain.handle(
     'progress:save',
-    (_e, folderPath: string, pageIndex: number, progress: number, isFinished: boolean) => {
-      ctx.store.saveProgress(folderPath, pageIndex, progress, isFinished)
+    (
+      _e,
+      folderPath: string,
+      pageIndex: number,
+      progress: number,
+      isFinished: boolean,
+      locator: string | null = null
+    ) => {
+      if (locator !== null && typeof locator !== 'string') return
+      ctx.store.saveProgress(folderPath, pageIndex, progress, isFinished, locator)
       broadcastLibraryChanged(ctx.store.getSnapshot())
     }
   )

@@ -837,6 +837,81 @@ function makeV2Db(
   db.close()
 }
 
+function makeV4Db(
+  dbFile: string,
+  volumePath = '/comics/SeriesA/Vol1',
+  pageCount = 3,
+  bookmarkPage = 2
+): void {
+  const db = new DatabaseSync(dbFile)
+  db.exec(`
+    CREATE TABLE watched_folders (path TEXT PRIMARY KEY);
+    CREATE TABLE series (
+      series_path TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE comics (
+      folder_path TEXT PRIMARY KEY,
+      series_path TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT '',
+      cover_path TEXT,
+      page_count INTEGER NOT NULL DEFAULT 0,
+      last_page_index INTEGER NOT NULL DEFAULT 0,
+      progress REAL NOT NULL DEFAULT 0,
+      last_read_at TEXT,
+      is_finished INTEGER NOT NULL DEFAULT 0,
+      is_missing INTEGER NOT NULL DEFAULT 0,
+      added_at TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE comic_pages (
+      folder_path TEXT NOT NULL,
+      page_index INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (folder_path, page_index)
+    );
+    CREATE TABLE bookmarks (
+      volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+      page_index INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (volume_path, page_index)
+    );
+    PRAGMA user_version = 4;
+  `)
+  db.prepare('INSERT INTO watched_folders(path) VALUES (?)').run('/comics')
+  db.prepare(
+    'INSERT INTO series(series_path, title, custom_title, author) VALUES (?, ?, ?, ?)'
+  ).run('/comics/SeriesA', 'SeriesA', null, '')
+  db.prepare(`
+    INSERT INTO comics (
+      folder_path, series_path, title, custom_title, author, cover_path, page_count,
+      last_page_index, progress, last_read_at, is_finished, is_missing, added_at, sort_order
+    ) VALUES (?, ?, ?, NULL, '', ?, ?, 0, 0, NULL, 0, 0, ?, 0)
+  `).run(
+    volumePath,
+    '/comics/SeriesA',
+    'Vol1',
+    `${volumePath}/1.webp`,
+    pageCount,
+    '2026-01-01T00:00:00.000Z'
+  )
+  for (let index = 0; index < pageCount; index++) {
+    db.prepare('INSERT INTO comic_pages(folder_path, page_index, path) VALUES (?, ?, ?)').run(
+      volumePath,
+      index,
+      `${volumePath}/${index + 1}.webp`
+    )
+  }
+  db.prepare(
+    'INSERT INTO bookmarks(volume_path, page_index, created_at) VALUES (?, ?, ?)'
+  ).run(volumePath, bookmarkPage, '2026-01-02T00:00:00.000Z')
+  db.close()
+}
+
 describe('custom volume order', () => {
   it('assigns natural order when a series is first scanned', () => {
     const store = new LibraryStore(dbFile)
@@ -1015,5 +1090,77 @@ describe('bookmarks', () => {
     const store = new LibraryStore(dbFile)
     expect(store.getBookmarks('/comics/SeriesA/Vol1')).toEqual([])
     expect(store.toggleBookmark('/comics/SeriesA/Vol1', 1)).toHaveLength(1)
+  })
+})
+
+describe('v5 volume sources, locator progress and bookmarks', () => {
+  it('v4 migration rebuilds bookmarks and keeps page indexes', () => {
+    makeV4Db(dbFile)
+    const store = new LibraryStore(dbFile)
+    const [bookmark] = store.getBookmarks('/comics/SeriesA/Vol1')
+    expect(typeof bookmark.id).toBe('number')
+    expect(bookmark.pageIndex).toBe(2)
+    expect(bookmark.locator).toBeNull()
+    expect(bookmark.label).toBeNull()
+    expect(bookmark.createdAt).toBe('2026-01-02T00:00:00.000Z')
+    const [comic] = store.getSnapshot().comics
+    expect(comic.kind).toBe('images')
+    expect(comic.epubMode).toBeNull()
+    expect(comic.issue).toBeNull()
+    expect(store.getComic('/comics/SeriesA/Vol1')?.locator).toBeNull()
+  })
+
+  it('new volumes default to images source and persist a locator', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    const [comic] = store.getSnapshot().comics
+    expect(comic.kind).toBe('images')
+    expect(comic.epubMode).toBeNull()
+    expect(comic.issue).toBeNull()
+    expect(store.getComic('/r/A')?.locator).toBeNull()
+
+    store.saveProgress('/r/A', 1, 0.3, false, 'epubcfi(/6/4)')
+    expect(store.getComic('/r/A')?.locator).toBe('epubcfi(/6/4)')
+
+    store.saveProgress('/r/A', 1, 0.3, false, null)
+    expect(store.getComic('/r/A')?.locator).toBeNull()
+  })
+
+  it('distinguishes page bookmarks from locator bookmarks', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp', '/r/A/3.webp'])],
+      ['/r']
+    )
+    store.toggleBookmark('/r/A', 2)
+    store.toggleBookmark('/r/A', 1, 'epubcfi(/6/2)', '第一章')
+    store.toggleBookmark('/r/A', 1, 'epubcfi(/6/4)', '第二章')
+
+    const all = store.getBookmarks('/r/A')
+    expect(all).toHaveLength(3)
+    expect(all.filter(item => item.locator === null).map(item => item.pageIndex)).toEqual([2])
+    expect(all.filter(item => item.locator !== null).map(item => item.label)).toEqual([
+      '第一章',
+      '第二章'
+    ])
+
+    const afterRemove = store.toggleBookmark('/r/A', 1, 'epubcfi(/6/2)', '第一章')
+    expect(afterRemove).toHaveLength(2)
+    expect(afterRemove.some(item => item.locator === 'epubcfi(/6/2)')).toBe(false)
+    expect(afterRemove.some(item => item.locator === null && item.pageIndex === 2)).toBe(true)
+  })
+
+  it('rejects out-of-range bookmarks and finds pages/covers', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    expect(store.toggleBookmark('/r/A', -1)).toEqual([])
+    expect(store.toggleBookmark('/r/A', 2)).toEqual([])
+    expect(store.toggleBookmark('/r/A', 0)).toHaveLength(1)
+    expect(store.hasPage('/r/A/1.webp')).toBe(true)
+    expect(store.hasPage('/r/A/nope.webp')).toBe(false)
+    expect(store.hasCover('/r/A/1.webp')).toBe(true)
+    expect(store.setComicCover('/r/A', '/r/A/2.webp')).toBe(true)
+    expect(store.hasCover('/r/A/2.webp')).toBe(true)
+    expect(store.hasCover('/r/A/1.webp')).toBe(false)
   })
 })

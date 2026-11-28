@@ -2,10 +2,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from 'fs'
 import { basename, dirname, join, resolve } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
+  ComicKind,
   ComicMetadata,
   Bookmark,
   ComicRecord,
   ComicSummary,
+  EpubMode,
   LibrarySnapshot,
   SeriesMeta,
   SeriesMetadata,
@@ -17,12 +19,28 @@ import { hasSupportedImages, type ScannedComic } from './scannerService'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
+
+interface LegacyComicRecord {
+  folderPath: string
+  title: string
+  customTitle?: string | null
+  author?: string
+  coverPath: string | null
+  imagePaths: string[]
+  pageCount: number
+  lastPageIndex: number
+  progress: number
+  lastReadAt: string | null
+  isFinished: boolean
+  isMissing: boolean
+  addedAt: string
+}
 
 interface LegacyLibraryFile {
   version: 1
   watchedFolders: string[]
-  comics: ComicRecord[]
+  comics: LegacyComicRecord[]
 }
 
 interface ComicRow {
@@ -31,6 +49,9 @@ interface ComicRow {
   title: string
   custom_title: string | null
   author: string
+  kind: ComicKind
+  epub_mode: EpubMode | null
+  issue: string | null
   cover_path: string | null
   page_count: number
   last_page_index: number
@@ -40,6 +61,7 @@ interface ComicRow {
   is_missing: number
   added_at: string
   sort_order: number
+  locator: string | null
 }
 
 interface SeriesRow {
@@ -65,7 +87,7 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(item => typeof item === 'string')
 }
 
-function isComicRecord(value: unknown): value is ComicRecord {
+function isComicRecord(value: unknown): value is LegacyComicRecord {
   if (!value || typeof value !== 'object') return false
   const c = value as Record<string, unknown>
   return (
@@ -112,6 +134,9 @@ function rowToSummary(row: ComicRow): ComicSummary {
     title: row.title,
     customTitle: row.custom_title,
     author: row.author,
+    kind: row.kind,
+    epubMode: row.epub_mode,
+    issue: row.issue,
     coverPath: row.cover_path,
     pageCount: row.page_count,
     lastPageIndex: row.last_page_index,
@@ -135,6 +160,7 @@ function rowToSeriesMeta(row: SeriesRow): SeriesMeta {
 export class LibraryStore {
   private db: DatabaseSync
   private knownImages = new Set<string>()
+  private knownCovers = new Set<string>()
 
   constructor(
     readonly filePath: string,
@@ -189,6 +215,10 @@ export class LibraryStore {
         title TEXT NOT NULL,
         custom_title TEXT,
         author TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'images',
+        epub_mode TEXT,
+        locator TEXT,
+        issue TEXT,
         cover_path TEXT,
         page_count INTEGER NOT NULL DEFAULT 0,
         last_page_index INTEGER NOT NULL DEFAULT 0,
@@ -206,11 +236,18 @@ export class LibraryStore {
         PRIMARY KEY (folder_path, page_index)
       );
       CREATE TABLE IF NOT EXISTS bookmarks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
         page_index INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY (volume_path, page_index)
+        locator TEXT,
+        label TEXT,
+        created_at TEXT NOT NULL
       );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_bookmarks_page
+        ON bookmarks(volume_path, page_index) WHERE locator IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_bookmarks_locator
+        ON bookmarks(volume_path, locator) WHERE locator IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_bookmarks_volume ON bookmarks(volume_path);
       CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
       CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
     `)
@@ -246,11 +283,16 @@ export class LibraryStore {
         this.groupExistingComics()
         this.migrateSortOrder()
         this.migrateBookmarks()
+        this.migrateV5()
       } else if (version === 2) {
         this.migrateSortOrder()
         this.migrateBookmarks()
+        this.migrateV5()
       } else if (version === 3) {
         this.migrateBookmarks()
+        this.migrateV5()
+      } else if (version === 4) {
+        this.migrateV5()
       }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       this.db.exec('COMMIT')
@@ -345,6 +387,33 @@ export class LibraryStore {
     `)
   }
 
+  /** v4 → v5: 卷来源/续读 locator/issue，书签支持 CFI 定位 */
+  private migrateV5(): void {
+    this.db.exec(`
+      ALTER TABLE comics ADD COLUMN kind TEXT NOT NULL DEFAULT 'images';
+      ALTER TABLE comics ADD COLUMN epub_mode TEXT;
+      ALTER TABLE comics ADD COLUMN locator TEXT;
+      ALTER TABLE comics ADD COLUMN issue TEXT;
+      CREATE TABLE bookmarks_v5 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+        page_index INTEGER NOT NULL,
+        locator TEXT,
+        label TEXT,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO bookmarks_v5(volume_path, page_index, locator, label, created_at)
+        SELECT volume_path, page_index, NULL, NULL, created_at FROM bookmarks;
+      DROP TABLE bookmarks;
+      ALTER TABLE bookmarks_v5 RENAME TO bookmarks;
+      CREATE UNIQUE INDEX idx_bookmarks_page
+        ON bookmarks(volume_path, page_index) WHERE locator IS NULL;
+      CREATE UNIQUE INDEX idx_bookmarks_locator
+        ON bookmarks(volume_path, locator) WHERE locator IS NOT NULL;
+      CREATE INDEX idx_bookmarks_volume ON bookmarks(volume_path);
+    `)
+  }
+
   private assignInitialSortOrder(): void {
     const rows = this.db
       .prepare('SELECT folder_path, series_path, title FROM comics')
@@ -430,6 +499,10 @@ export class LibraryStore {
       .prepare('SELECT path FROM comic_pages')
       .all() as unknown as PageRow[]
     this.knownImages = new Set(rows.map(row => row.path))
+    const covers = this.db
+      .prepare('SELECT cover_path AS path FROM comics WHERE cover_path IS NOT NULL')
+      .all() as unknown as PageRow[]
+    this.knownCovers = new Set(covers.map(row => row.path))
   }
 
   private deleteEmptySeries(): void {
@@ -440,8 +513,24 @@ export class LibraryStore {
       .run()
   }
 
-  hasImage(path: string): boolean {
-    return this.knownImages.has(path)
+  hasPage(ref: string): boolean {
+    return this.knownImages.has(ref)
+  }
+
+  /** 兼容旧调用；图片路径也是页面引用 */
+  hasImage(ref: string): boolean {
+    return this.hasPage(ref)
+  }
+
+  hasCover(ref: string): boolean {
+    return this.knownCovers.has(ref)
+  }
+
+  hasEpub(path: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS present FROM comics WHERE folder_path = ? AND kind = 'epub'")
+      .get(path) as unknown as { present: number } | undefined
+    return row !== undefined
   }
 
   getSnapshot(): LibrarySnapshot {
@@ -500,7 +589,8 @@ export class LibraryStore {
       .all(folderPath) as unknown as PageRow[]
     return {
       ...rowToSummary(row),
-      imagePaths: pages.map(page => page.path)
+      imagePaths: pages.map(page => page.path),
+      locator: row.locator
     }
   }
 
@@ -550,14 +640,16 @@ export class LibraryStore {
     `)
     const update = this.db.prepare(`
       UPDATE comics
-      SET title = ?, cover_path = ?, page_count = ?, is_missing = 0
+      SET title = ?, cover_path = ?, page_count = ?, is_missing = 0,
+          kind = 'images', epub_mode = NULL, issue = NULL
       WHERE folder_path = ?
     `)
     const insert = this.db.prepare(`
       INSERT INTO comics (
-        folder_path, series_path, title, custom_title, author, cover_path, page_count,
-        last_page_index, progress, last_read_at, is_finished, is_missing, added_at, sort_order
-      ) VALUES (?, ?, ?, NULL, '', ?, ?, 0, 0, NULL, 0, 0, ?, ?)
+        folder_path, series_path, title, custom_title, author, kind, epub_mode, issue,
+        cover_path, page_count, last_page_index, progress, last_read_at,
+        is_finished, is_missing, added_at, sort_order
+      ) VALUES (?, ?, ?, NULL, '', 'images', NULL, NULL, ?, ?, 0, 0, NULL, 0, 0, ?, ?)
     `)
     const deletePages = this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?')
     const insertPage = this.db.prepare(
@@ -661,12 +753,13 @@ export class LibraryStore {
     folderPath: string,
     pageIndex: number,
     progress: number,
-    isFinished: boolean
+    isFinished: boolean,
+    locator: string | null = null
   ): void {
     this.db
       .prepare(
         `UPDATE comics
-         SET last_page_index = ?, progress = ?, is_finished = ?, last_read_at = ?
+         SET last_page_index = ?, progress = ?, is_finished = ?, last_read_at = ?, locator = ?
          WHERE folder_path = ?`
       )
       .run(
@@ -674,6 +767,7 @@ export class LibraryStore {
         Math.min(Math.max(progress, 0), 1),
         isFinished ? 1 : 0,
         new Date().toISOString(),
+        locator,
         folderPath
       )
   }
@@ -681,13 +775,32 @@ export class LibraryStore {
   getBookmarks(folderPath: string): Bookmark[] {
     const rows = this.db
       .prepare(
-        'SELECT page_index, created_at FROM bookmarks WHERE volume_path = ? ORDER BY page_index'
+        `SELECT id, page_index, locator, label, created_at
+         FROM bookmarks WHERE volume_path = ?
+         ORDER BY CASE WHEN locator IS NULL THEN page_index ELSE 0 END, created_at`
       )
-      .all(folderPath) as unknown as { page_index: number; created_at: string }[]
-    return rows.map(row => ({ pageIndex: row.page_index, createdAt: row.created_at }))
+      .all(folderPath) as unknown as {
+      id: number
+      page_index: number
+      locator: string | null
+      label: string | null
+      created_at: string
+    }[]
+    return rows.map(row => ({
+      id: row.id,
+      pageIndex: row.page_index,
+      locator: row.locator,
+      label: row.label,
+      createdAt: row.created_at
+    }))
   }
 
-  toggleBookmark(folderPath: string, pageIndex: number): Bookmark[] {
+  toggleBookmark(
+    folderPath: string,
+    pageIndex: number,
+    locator: string | null = null,
+    label: string | null = null
+  ): Bookmark[] {
     const volume = this.db
       .prepare('SELECT page_count FROM comics WHERE folder_path = ?')
       .get(folderPath) as unknown as { page_count: number } | undefined
@@ -696,19 +809,41 @@ export class LibraryStore {
     if (!Number.isInteger(index) || index < 0 || index >= volume.page_count) {
       return this.getBookmarks(folderPath)
     }
-    const present = this.db
-      .prepare('SELECT 1 AS present FROM bookmarks WHERE volume_path = ? AND page_index = ?')
-      .get(folderPath, index)
+
+    const key = typeof locator === 'string' && locator.length > 0 ? locator : null
+    const bookmarkLabel =
+      key && typeof label === 'string' && label.trim().length > 0
+        ? label.trim()
+        : null
+    const present = key
+      ? this.db
+          .prepare('SELECT 1 AS present FROM bookmarks WHERE volume_path = ? AND locator = ?')
+          .get(folderPath, key)
+      : this.db
+          .prepare(
+            'SELECT 1 AS present FROM bookmarks WHERE volume_path = ? AND page_index = ? AND locator IS NULL'
+          )
+          .get(folderPath, index)
+
     if (present) {
-      this.db
-        .prepare('DELETE FROM bookmarks WHERE volume_path = ? AND page_index = ?')
-        .run(folderPath, index)
+      if (key) {
+        this.db
+          .prepare('DELETE FROM bookmarks WHERE volume_path = ? AND locator = ?')
+          .run(folderPath, key)
+      } else {
+        this.db
+          .prepare(
+            'DELETE FROM bookmarks WHERE volume_path = ? AND page_index = ? AND locator IS NULL'
+          )
+          .run(folderPath, index)
+      }
     } else {
       this.db
         .prepare(
-          'INSERT INTO bookmarks(volume_path, page_index, created_at) VALUES (?, ?, ?)'
+          `INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
+           VALUES (?, ?, ?, ?, ?)`
         )
-        .run(folderPath, index, new Date().toISOString())
+        .run(folderPath, index, key, bookmarkLabel, new Date().toISOString())
     }
     return this.getBookmarks(folderPath)
   }
@@ -781,6 +916,7 @@ export class LibraryStore {
     const result = this.db
       .prepare('UPDATE comics SET cover_path = ? WHERE folder_path = ?')
       .run(pagePath, folderPath)
+    if (Number(result.changes) > 0) this.rebuildKnownImages()
     return Number(result.changes) > 0
   }
 
