@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLibrary, api } from './api'
 import type { ComicSummary, OpenComicResult, SeriesSummary } from '@shared/types'
 import { comicDisplayTitle } from '@shared/comicMeta'
+import { EpubReaderView } from './components/EpubReaderView'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
 import { SettingsView } from './components/SettingsView'
@@ -16,9 +17,16 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
   const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
+  const [openNotice, setOpenNotice] = useState<string | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (!openNotice) return
+    const timer = window.setTimeout(() => setOpenNotice(null), 3200)
+    return () => window.clearTimeout(timer)
+  }, [openNotice])
 
   async function openVolume(
     folderPath: string,
@@ -29,7 +37,11 @@ export function App() {
       active instanceof HTMLElement && active !== document.body ? active : null
     setSettingsOpen(false)
     const detail = await api.openComic(folderPath)
-    if (detail) setRoute({ view: 'reader', detail })
+    if (detail) {
+      setRoute({ view: 'reader', detail })
+      return
+    }
+    setOpenNotice('这一卷无法打开，可能已损坏或受 DRM 保护。')
   }
 
   function closeReader(): void {
@@ -72,16 +84,26 @@ export function App() {
           onRemoveVolume={setRemovingVolume}
         />
       </div>
-      {route.view === 'reader' && (
-        <ReaderView
-          key={route.detail.folderPath}
-          detail={route.detail}
-          onExit={closeReader}
-          onOpenVolume={folderPath =>
-            void openVolume(folderPath, returnFocusRef.current ?? undefined)
-          }
-        />
-      )}
+      {route.view === 'reader' &&
+        (route.detail.reader === 'epub' ? (
+          <EpubReaderView
+            key={route.detail.folderPath}
+            detail={route.detail}
+            onExit={closeReader}
+            onOpenVolume={folderPath =>
+              void openVolume(folderPath, returnFocusRef.current ?? undefined)
+            }
+          />
+        ) : (
+          <ReaderView
+            key={route.detail.folderPath}
+            detail={route.detail}
+            onExit={closeReader}
+            onOpenVolume={folderPath =>
+              void openVolume(folderPath, returnFocusRef.current ?? undefined)
+            }
+          />
+        ))}
       {settingsOpen && (
         <SettingsView snapshot={snapshot} onClose={() => setSettingsOpen(false)} />
       )}
@@ -96,6 +118,14 @@ export function App() {
           onConfirm={() => api.removeComic(removingVolume.folderPath)}
           onClose={() => setRemovingVolume(null)}
         />
+      )}
+      {openNotice && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 z-[70] -translate-x-1/2 rounded-[3px] border border-line-2 bg-paper-2 px-4 py-2.5 text-[11px] text-ink shadow-menu"
+        >
+          {openNotice}
+        </div>
       )}
     </>
   )

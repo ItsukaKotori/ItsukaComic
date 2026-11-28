@@ -1,0 +1,946 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import ePub from 'epubjs'
+import type { Book, Location, NavItem, Rendition } from 'epubjs'
+import {
+  ArrowLeft,
+  Bookmark as BookmarkIcon,
+  ChevronLeft,
+  ChevronRight,
+  ListTree,
+  Minus,
+  Plus,
+  X
+} from 'lucide-react'
+import type { Bookmark, OpenComicResult } from '@shared/types'
+import { api } from '../api'
+import { cn } from '../lib/cn'
+
+type TextStyle = 'paper' | 'sepia' | 'night'
+type ReadingDirection = 'rtl' | 'ltr'
+
+interface TocEntry {
+  label: string
+  href: string
+  depth: number
+}
+
+const THEMES: Record<TextStyle, Record<string, Record<string, string>>> = {
+  paper: {
+    body: { background: '#F5EEE2', color: '#2A241C' },
+    a: { color: '#9F4F48' }
+  },
+  sepia: {
+    body: { background: '#EADCC4', color: '#3B3024' },
+    a: { color: '#97624F' }
+  },
+  night: {
+    body: { background: '#1C1917', color: '#E7DED0' },
+    a: { color: '#D9A096' }
+  }
+}
+
+function readerPrefKey(volumePath: string, key: string): string {
+  return `itsuka.reader.${encodeURIComponent(volumePath)}.${key}`
+}
+
+function storedPref(volumePath: string, key: string): string | null {
+  try {
+    return localStorage.getItem(readerPrefKey(volumePath, key))
+  } catch {
+    return null
+  }
+}
+
+function initialDirection(
+  volumePath: string,
+  fixed: boolean
+): ReadingDirection {
+  const stored = storedPref(volumePath, 'direction')
+  if (stored === 'rtl' || stored === 'ltr') return stored
+  return fixed ? 'rtl' : 'ltr'
+}
+
+function initialTheme(volumePath: string): TextStyle {
+  const stored = storedPref(volumePath, 'theme')
+  return stored === 'sepia' || stored === 'night' ? stored : 'paper'
+}
+
+function initialFontSize(volumePath: string): number {
+  const value = Number(storedPref(volumePath, 'font'))
+  return Number.isFinite(value) && value >= 80 && value <= 160 ? value : 100
+}
+
+function flattenToc(items: NavItem[], depth = 0): TocEntry[] {
+  const out: TocEntry[] = []
+  for (const item of items) {
+    if (item.href) out.push({ label: item.label || '未命名章节', href: item.href, depth })
+    if (item.subitems?.length) out.push(...flattenToc(item.subitems, depth + 1))
+  }
+  return out
+}
+
+function bookDirection(book: Book): ReadingDirection | null {
+  const metadata = (
+    book as unknown as {
+      packaging?: { metadata?: { direction?: string } }
+    }
+  ).packaging?.metadata
+  return metadata?.direction === 'rtl' || metadata?.direction === 'ltr'
+    ? metadata.direction
+    : null
+}
+
+function readerChromeButton(className?: string): string {
+  return cn(
+    'app-no-drag flex items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper',
+    className
+  )
+}
+
+export function EpubReaderView(props: {
+  detail: OpenComicResult
+  onExit(): void
+  onOpenVolume(volumePath: string): void
+}) {
+  const { detail, onExit, onOpenVolume } = props
+  const fixed = detail.epubMode === 'fixed'
+  const viewerRef = useRef<HTMLDivElement>(null)
+  const bookRef = useRef<Book | null>(null)
+  const renditionRef = useRef<Rendition | null>(null)
+  const cfiRef = useRef<string | null>(detail.locator)
+  const spineIndexRef = useRef(detail.lastPageIndex)
+  const percentageRef = useRef(detail.progress)
+  const finishedRef = useRef(detail.isFinished)
+  const locationsReadyRef = useRef(false)
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {})
+
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [errorText, setErrorText] = useState('这本 EPUB 无法打开。')
+  const [toc, setToc] = useState<TocEntry[]>([])
+  const [tocOpen, setTocOpen] = useState(false)
+  const [bookmarksOpen, setBookmarksOpen] = useState(false)
+  const [jumpOpen, setJumpOpen] = useState(false)
+  const [jumpValue, setJumpValue] = useState('')
+  const [jumpPercent, setJumpPercent] = useState(0)
+  const [percentage, setPercentage] = useState(detail.progress)
+  const [currentCfi, setCurrentCfi] = useState<string | null>(detail.locator)
+  const [chapterLabel, setChapterLabel] = useState('')
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>(detail.bookmarks)
+  const [fontSize, setFontSize] = useState(() => initialFontSize(detail.folderPath))
+  const [theme, setTheme] = useState<TextStyle>(() => initialTheme(detail.folderPath))
+  const [direction, setDirection] = useState<ReadingDirection>(() =>
+    initialDirection(detail.folderPath, fixed)
+  )
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const flushSave = useCallback((): void => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (!cfiRef.current) return
+    void api.saveProgress(
+      detail.folderPath,
+      spineIndexRef.current,
+      percentageRef.current,
+      finishedRef.current,
+      cfiRef.current
+    )
+  }, [detail.folderPath])
+
+  const scheduleSave = useCallback((): void => {
+    if (saveTimerRef.current) return
+    saveTimerRef.current = setTimeout(flushSave, 1000)
+  }, [flushSave])
+
+  const showNotice = useCallback((text: string): void => {
+    setNotice(text)
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 2200)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    let book: Book | null = null
+    let rendition: Rendition | null = null
+
+    const load = async (): Promise<void> => {
+      setStatus('loading')
+      try {
+        const data = await api.readEpub(detail.folderPath)
+        if (!data) throw new Error('missing epub')
+        book = ePub(data)
+        bookRef.current = book
+        await book.ready
+        if (cancelled) return
+
+        const navigation = await book.loaded.navigation.catch(() => null)
+        if (navigation) setToc(flattenToc(navigation.toc))
+
+        const savedDirection = storedPref(detail.folderPath, 'direction')
+        const fromBook = bookDirection(book)
+        const startDirection =
+          savedDirection === 'rtl' || savedDirection === 'ltr'
+            ? savedDirection
+            : fromBook ?? (fixed ? 'rtl' : 'ltr')
+        if (!fixed && startDirection !== 'ltr') {
+          // reflowable text is always left-to-right
+        } else {
+          setDirection(startDirection)
+        }
+
+        rendition = book.renderTo(viewerRef.current!, {
+          width: '100%',
+          height: '100%',
+          flow: 'paginated',
+          spread: fixed ? 'none' : 'auto',
+          layout: fixed ? 'pre-paginated' : 'reflowable',
+          defaultDirection: fixed ? startDirection : 'ltr',
+          allowScriptedContent: false
+        })
+        renditionRef.current = rendition
+        for (const [name, styles] of Object.entries(THEMES)) {
+          rendition.themes.register(`itsuka-${name}`, styles)
+        }
+        if (!fixed) {
+          rendition.themes.select(`itsuka-${theme}`)
+          rendition.themes.fontSize(`${fontSize}%`)
+        } else {
+          rendition.direction(startDirection)
+        }
+
+        const onRelocated = (location: Location): void => {
+          const cfi = location.start.cfi
+          cfiRef.current = cfi
+          setCurrentCfi(cfi)
+          spineIndexRef.current = location.start.index
+          const displayed = location.start.displayed
+          const totalPages = Math.max(displayed?.total ?? 1, 1)
+          const pageInSection = Math.min(
+            Math.max((displayed?.page ?? 1) - 1, 0),
+            totalPages
+          )
+          let value =
+            detail.pageCount > 0
+              ? (location.start.index + pageInSection / totalPages) /
+                detail.pageCount
+              : 0
+          // location.atEnd 只表示当前 spine 项结束；最后一章开头也会为 true
+          if (
+            location.atEnd &&
+            location.start.index === detail.pageCount - 1 &&
+            (displayed?.page ?? 1) >= (displayed?.total ?? 1)
+          ) {
+            value = 1
+          }
+          value = Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 1)
+          const finished = value >= 0.995
+          percentageRef.current = value
+          finishedRef.current = finished
+          setPercentage(value)
+          const navItem = bookRef.current?.navigation?.get(location.start.href)
+          setChapterLabel(navItem?.label ?? '')
+          scheduleSave()
+        }
+
+        rendition.on('relocated', onRelocated)
+        rendition.on('keydown', (event: KeyboardEvent) => {
+          keyHandlerRef.current(event)
+        })
+
+        if (detail.locator) {
+          await rendition.display(detail.locator).catch(() => rendition!.display())
+        } else if (detail.progress > 0) {
+          await book.locations.generate(1600)
+          if (cancelled) return
+          locationsReadyRef.current = true
+          const cfi = book.locations.cfiFromPercentage(detail.progress)
+          await rendition.display(cfi).catch(() => rendition!.display())
+        } else {
+          await rendition.display()
+        }
+
+        if (!fixed && !cancelled && !locationsReadyRef.current) {
+          void book.locations
+            .generate(1600)
+            .then(() => {
+              if (cancelled) return
+              locationsReadyRef.current = true
+            })
+            .catch(() => {})
+        }
+
+        if (!cancelled) setStatus('ready')
+      } catch {
+        if (!cancelled) {
+          setErrorText('这本 EPUB 无法打开。')
+          setStatus('error')
+        }
+      }
+    }
+
+    void load()
+
+    return () => {
+      cancelled = true
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+      rendition?.destroy()
+      book?.destroy()
+      renditionRef.current = null
+      bookRef.current = null
+    }
+  }, [detail.folderPath])
+
+  useEffect(() => {
+    const rendition = renditionRef.current
+    if (!rendition || status !== 'ready' || fixed) return
+    rendition.themes.select(`itsuka-${theme}`)
+    rendition.themes.fontSize(`${fontSize}%`)
+  }, [theme, fontSize, fixed, status])
+
+  useEffect(() => {
+    const rendition = renditionRef.current
+    if (!rendition || status !== 'ready' || !fixed) return
+    rendition.direction(direction)
+  }, [direction, fixed, status])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'theme'), theme)
+    } catch {
+      // ignore unavailable storage
+    }
+  }, [theme, detail.folderPath])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'font'), String(fontSize))
+    } catch {
+      // ignore unavailable storage
+    }
+  }, [fontSize, detail.folderPath])
+
+  useEffect(() => {
+    if (!fixed) return
+    try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
+    } catch {
+      // ignore unavailable storage
+    }
+  }, [direction, fixed, detail.folderPath])
+
+  useEffect(() => {
+    const onHide = (): void => {
+      if (document.visibilityState === 'hidden') flushSave()
+    }
+    const onUnload = (): void => flushSave()
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('beforeunload', onUnload)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('beforeunload', onUnload)
+    }
+  }, [flushSave])
+
+  function exit(): void {
+    flushSave()
+    onExit()
+  }
+
+  async function toggleBookmark(): Promise<void> {
+    const cfi = cfiRef.current
+    if (!cfi) return
+    const label =
+      chapterLabel || `位置 ${Math.round(percentageRef.current * 100)}%`
+    const next = await api.toggleBookmark(
+      detail.folderPath,
+      spineIndexRef.current,
+      cfi,
+      label
+    )
+    const added = next.some(item => item.locator === cfi)
+    setBookmarks(next)
+    showNotice(added ? '已加书签' : '已移除书签')
+  }
+
+  async function removeBookmark(locator: string | null): Promise<void> {
+    if (!locator) return
+    const next = await api.toggleBookmark(
+      detail.folderPath,
+      spineIndexRef.current,
+      locator,
+      null
+    )
+    setBookmarks(next)
+    showNotice('已移除书签')
+  }
+
+  function openToc(): void {
+    setBookmarksOpen(false)
+    setJumpOpen(false)
+    setTocOpen(true)
+  }
+
+  function openBookmarks(): void {
+    setTocOpen(false)
+    setJumpOpen(false)
+    setBookmarksOpen(true)
+  }
+
+  function openJump(): void {
+    if (fixed) {
+      showNotice('固定版式请用目录或翻页')
+      return
+    }
+    if (!locationsReadyRef.current) {
+      showNotice('正在建立位置索引…')
+      return
+    }
+    setTocOpen(false)
+    setBookmarksOpen(false)
+    setJumpOpen(true)
+    const value = Math.round(percentageRef.current * 100)
+    setJumpValue(String(value))
+    setJumpPercent(value)
+  }
+
+  async function jumpToPercent(value: number): Promise<void> {
+    const book = bookRef.current
+    const rendition = renditionRef.current
+    if (!book || !rendition || !locationsReadyRef.current) return
+    const cfi = book.locations.cfiFromPercentage(Math.min(Math.max(value, 0), 100) / 100)
+    await rendition.display(cfi)
+    setJumpOpen(false)
+  }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) {
+        return
+      }
+
+      if (tocOpen || bookmarksOpen || jumpOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          setTocOpen(false)
+          setBookmarksOpen(false)
+          setJumpOpen(false)
+        }
+        return
+      }
+
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+
+      const key = event.key
+      if (key === 'Escape') {
+        event.preventDefault()
+        exit()
+        return
+      }
+      if (key.toLowerCase() === 'b') {
+        event.preventDefault()
+        void toggleBookmark()
+        return
+      }
+      if (key.toLowerCase() === 't') {
+        event.preventDefault()
+        openToc()
+        return
+      }
+      if (key.toLowerCase() === 'g') {
+        event.preventDefault()
+        openJump()
+        return
+      }
+
+      const rendition = renditionRef.current
+      if (!rendition) return
+      let next: (() => Promise<void>) | null = null
+      if (key === 'ArrowRight') {
+        next = direction === 'rtl' ? () => rendition.prev() : () => rendition.next()
+      } else if (key === 'ArrowLeft') {
+        next = direction === 'rtl' ? () => rendition.next() : () => rendition.prev()
+      } else if (key === 'ArrowDown' || key === 'PageDown' || key === ' ') {
+        next = () => rendition.next()
+      } else if (key === 'ArrowUp' || key === 'PageUp') {
+        next = () => rendition.prev()
+      }
+      if (next) {
+        event.preventDefault()
+        void next()
+      }
+    }
+    keyHandlerRef.current = onKey
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      keyHandlerRef.current = () => {}
+    }
+  }, [
+    tocOpen,
+    bookmarksOpen,
+    jumpOpen,
+    direction,
+    chapterLabel,
+    onExit,
+    flushSave
+  ])
+
+  const percent = Math.round(percentage * 100)
+  const typeLabel = fixed ? '固定版式 EPUB' : '文字 EPUB'
+  const ChromeButton = readerChromeButton()
+
+  return (
+    <div className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 bg-paper/10">
+        <div className="h-full bg-tea-soft" style={{ width: `${percentage * 100}%` }} />
+      </div>
+
+      <div className="app-drag absolute inset-x-0 top-0 z-10 flex h-[98px] items-center gap-4 bg-gradient-to-b from-reader/95 via-reader/70 to-transparent pl-24 pr-7 pt-5">
+        <button
+          type="button"
+          className={cn(ChromeButton, 'size-[34px] flex-none rounded-full')}
+          aria-label="返回书架"
+          onClick={exit}
+        >
+          <ArrowLeft aria-hidden="true" strokeWidth={1.7} className="size-4" />
+        </button>
+
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="truncate font-display text-[16px] tracking-[.1em]">
+            {detail.seriesTitle} · {detail.volumeTitle}
+          </span>
+          <span className="truncate text-[10px] text-[#B7AA96]">
+            {detail.author ? `${detail.author} · ` : ''}
+            {typeLabel} · {percent}%
+          </span>
+        </span>
+
+        <span className="ml-auto flex flex-none items-center gap-3.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={openToc}
+            aria-label="目录"
+            title="目录（T）"
+            className={cn(ChromeButton, 'size-[26px]')}
+          >
+            <ListTree aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleBookmark()}
+            aria-label="为当前位置加书签"
+            aria-pressed={bookmarks.some(item => item.locator === currentCfi)}
+            title="书签（B）"
+            className={cn(
+              ChromeButton,
+              'size-[26px]',
+              bookmarks.some(item => item.locator === currentCfi) &&
+                'border-tea-soft/50 bg-tea/25 text-tea-soft'
+            )}
+          >
+            <BookmarkIcon
+              aria-hidden="true"
+              strokeWidth={1.6}
+              fill={
+                bookmarks.some(item => item.locator === currentCfi)
+                  ? 'currentColor'
+                  : 'none'
+              }
+              className="size-3.5"
+            />
+          </button>
+          {fixed && (
+            <span
+              role="group"
+              aria-label="翻页方向"
+              className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={direction === 'rtl'}
+                onClick={() => setDirection('rtl')}
+                className={cn(
+                  'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                  direction === 'rtl'
+                    ? 'bg-paper/15 text-paper'
+                    : 'text-paper/45 hover:text-paper/75'
+                )}
+              >
+                右开
+              </button>
+              <button
+                type="button"
+                aria-pressed={direction === 'ltr'}
+                onClick={() => setDirection('ltr')}
+                className={cn(
+                  'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                  direction === 'ltr'
+                    ? 'bg-paper/15 text-paper'
+                    : 'text-paper/45 hover:text-paper/75'
+                )}
+              >
+                左开
+              </button>
+            </span>
+          )}
+          {detail.nextVolume && (
+            <button
+              type="button"
+              onClick={() => {
+                flushSave()
+                onOpenVolume(detail.nextVolume!.folderPath)
+              }}
+              aria-label={`打开下一卷：${detail.nextVolume.title}`}
+              title={`下一卷：${detail.nextVolume.title}`}
+              className={cn(ChromeButton, 'h-[26px] gap-1 px-2 text-[9.5px]')}
+            >
+              下一卷
+              <ChevronRight aria-hidden="true" strokeWidth={1.8} className="size-3" />
+            </button>
+          )}
+          <span className="tabular-nums text-paper">{percent}%</span>
+          <span className="rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+            ESC
+          </span>
+        </span>
+      </div>
+
+      <div
+        ref={viewerRef}
+        className="absolute inset-x-0 bottom-[84px] top-[98px] overflow-hidden bg-reader"
+      />
+
+      <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 flex h-[84px] items-center justify-between gap-5 bg-gradient-to-t from-reader/95 to-transparent px-7 text-[10px] text-[#C9B9AC]">
+        <div className="pointer-events-auto flex items-center gap-4">
+          <button
+            type="button"
+            onClick={openToc}
+            className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
+          >
+            <ListTree aria-hidden="true" strokeWidth={1.6} className="size-3" />
+            目录
+          </button>
+          <button
+            type="button"
+            onClick={openBookmarks}
+            className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
+          >
+            <BookmarkIcon aria-hidden="true" strokeWidth={1.6} className="size-3" />
+            书签 {bookmarks.length}
+          </button>
+          <span
+            role="group"
+            aria-label="EPUB 翻页"
+            className="flex items-center rounded-[2px] border border-paper/20 p-0.5"
+          >
+            <button
+              type="button"
+              aria-label="上一页"
+              onClick={() => void renditionRef.current?.prev()}
+              className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper"
+            >
+              <ChevronLeft aria-hidden="true" className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="下一页"
+              onClick={() => void renditionRef.current?.next()}
+              className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper"
+            >
+              <ChevronRight aria-hidden="true" className="size-3.5" />
+            </button>
+          </span>
+          {!fixed && (
+            <span
+              role="group"
+              aria-label="字号"
+              className="flex items-center rounded-[2px] border border-paper/20 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => setFontSize(current => Math.max(80, current - 10))}
+                disabled={fontSize <= 80}
+                aria-label="缩小字号"
+                className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30"
+              >
+                <Minus aria-hidden="true" className="size-3" />
+              </button>
+              <span className="min-w-9 px-1 text-center text-[9px] tabular-nums text-paper/80">
+                {fontSize}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setFontSize(current => Math.min(160, current + 10))}
+                disabled={fontSize >= 160}
+                aria-label="放大字号"
+                className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30"
+              >
+                <Plus aria-hidden="true" className="size-3" />
+              </button>
+            </span>
+          )}
+          {!fixed && (
+            <span
+              role="group"
+              aria-label="阅读主题"
+              className="flex items-center rounded-[2px] border border-paper/20 p-0.5"
+            >
+              {(['paper', 'sepia', 'night'] as TextStyle[]).map(item => (
+                <button
+                  key={item}
+                  type="button"
+                  aria-pressed={theme === item}
+                  onClick={() => setTheme(item)}
+                  className={cn(
+                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
+                    theme === item
+                      ? 'bg-paper/15 text-paper'
+                      : 'text-paper/45 hover:text-paper/75'
+                  )}
+                >
+                  {item === 'paper' ? '纸色' : item === 'sepia' ? '护眼' : '夜间'}
+                </button>
+              ))}
+            </span>
+          )}
+        </div>
+        <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
+          <span>
+            <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+              T
+            </kbd>
+            目录
+            <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+              B
+            </kbd>
+            书签
+            <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+              G
+            </kbd>
+            跳转
+          </span>
+          <span>
+            <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+              Esc
+            </kbd>
+            返回
+          </span>
+        </span>
+      </div>
+
+      {tocOpen && (
+        <div
+          className="absolute inset-0 z-30"
+          onClick={() => setTocOpen(false)}
+        >
+          <div
+            className="absolute bottom-[104px] left-1/2 max-h-[420px] w-[380px] -translate-x-1/2 overflow-hidden rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+                目录
+              </div>
+              <button
+                type="button"
+                aria-label="关闭目录"
+                onClick={() => setTocOpen(false)}
+                className="flex size-6 items-center justify-center rounded-[2px] text-paper/40 transition-colors hover:bg-paper/10 hover:text-paper"
+              >
+                <X aria-hidden="true" strokeWidth={1.7} className="size-3" />
+              </button>
+            </div>
+            {toc.length === 0 ? (
+              <p className="mt-3 text-[11px] leading-5 text-[#B7AA96]">
+                这本书没有目录。
+              </p>
+            ) : (
+              <div className="mt-2 max-h-[340px] overflow-y-auto">
+                {toc.map(item => (
+                  <button
+                    key={`${item.href}:${item.label}`}
+                    type="button"
+                    onClick={() => {
+                      setTocOpen(false)
+                      void renditionRef.current?.display(item.href)
+                    }}
+                    className="block w-full py-2 text-left text-[12px] text-paper transition-colors hover:text-tea-soft focus-visible:outline-paper"
+                    style={{ paddingLeft: `${item.depth * 14}px` }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="mt-2 text-[9px] text-[#8C8272]">点击章节跳转 · Esc 关闭</p>
+          </div>
+        </div>
+      )}
+
+      {bookmarksOpen && (
+        <div
+          className="absolute inset-0 z-30"
+          onClick={() => setBookmarksOpen(false)}
+        >
+          <div
+            className="absolute bottom-[104px] left-1/2 max-h-[420px] w-[380px] -translate-x-1/2 overflow-hidden rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+                书签
+              </div>
+              <span className="text-[9.5px] text-[#8C8272]">{bookmarks.length} 个</span>
+            </div>
+            {bookmarks.length === 0 ? (
+              <p className="mt-3 text-[11px] leading-5 text-[#B7AA96]">
+                还没有书签。按 B 或点顶部的书签按钮，把当前位置记下来。
+              </p>
+            ) : (
+              <div className="mt-2 max-h-[340px] overflow-y-auto">
+                {bookmarks.map(bookmark => (
+                  <div
+                    key={bookmark.id}
+                    className="flex items-center gap-2 border-b border-paper/10 last:border-b-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBookmarksOpen(false)
+                        if (bookmark.locator) {
+                          void renditionRef.current?.display(bookmark.locator)
+                        }
+                      }}
+                      className="flex-1 py-2 text-left text-[12px] text-paper transition-colors hover:text-tea-soft focus-visible:outline-paper"
+                    >
+                      {bookmark.label ?? `第 ${bookmark.pageIndex + 1} 章`}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="移除书签"
+                      onClick={() => void removeBookmark(bookmark.locator)}
+                      className="flex size-6 items-center justify-center rounded-[2px] text-paper/40 transition-colors hover:bg-paper/10 hover:text-paper"
+                    >
+                      <X aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="mt-2 text-[9px] text-[#8C8272]">点击书签跳转 · Esc 关闭</p>
+          </div>
+        </div>
+      )}
+
+      {jumpOpen && (
+        <div
+          className="absolute inset-0 z-30"
+          onClick={() => setJumpOpen(false)}
+        >
+          <div
+            className="absolute bottom-[104px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+              跳到位置
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <input
+                autoFocus
+                type="number"
+                min={0}
+                max={100}
+                value={jumpValue}
+                aria-label="阅读百分比"
+                onChange={event => {
+                  const value = event.target.value
+                  setJumpValue(value)
+                  const parsed = Number(value)
+                  if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) {
+                    setJumpPercent(parsed)
+                  }
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void jumpToPercent(jumpPercent)
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setJumpOpen(false)
+                  }
+                }}
+                className="h-9 w-20 rounded-[3px] border border-paper/20 bg-paper/10 px-2 text-[13px] text-paper outline-none transition-colors focus:border-tea-soft"
+              />
+              <span className="text-[11px] text-[#B7AA96]">%</span>
+              <button
+                type="button"
+                onClick={() => void jumpToPercent(jumpPercent)}
+                className="ml-auto h-9 rounded-button bg-tea px-4 text-[11px] font-medium text-paper-2 transition-colors hover:bg-tea-hi focus-visible:outline-paper"
+              >
+                跳转
+              </button>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={jumpPercent}
+              aria-label="阅读百分比滑块"
+              onChange={event => {
+                const next = Number(event.target.value)
+                setJumpPercent(next)
+                setJumpValue(String(next))
+              }}
+              className="mt-4 w-full accent-[#D9A096]"
+            />
+            <div className="mt-1 flex justify-between font-mono text-[8.5px] text-[#8C8272]">
+              <span>0%</span>
+              <span>100%</span>
+            </div>
+            <p className="mt-2 text-[9px] text-[#8C8272]">Enter 跳转 · Esc 关闭</p>
+          </div>
+        </div>
+      )}
+
+      {status === 'loading' && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-reader/90">
+          <span className="font-display text-[13px] tracking-[.1em] text-paper/70">
+            正在打开 EPUB…
+          </span>
+        </div>
+      )}
+
+      {status === 'error' && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-reader/95 text-center">
+          <p className="font-display text-[18px] tracking-[.08em] text-paper">
+            {errorText}
+          </p>
+          <p className="text-[11px] text-[#B7AA96]">
+            如果是可重排 EPUB，请确认文件没有损坏或 DRM。
+          </p>
+          <button
+            type="button"
+            onClick={exit}
+            className="h-9 rounded-button bg-tea px-4 text-[12px] font-medium text-paper-2 transition-colors hover:bg-tea-hi"
+          >
+            返回书架
+          </button>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-[3px] border border-paper/15 bg-paper/95 px-3 py-1.5 text-[10px] tracking-[.06em] text-ink shadow-menu"
+        >
+          {notice}
+        </div>
+      )}
+    </div>
+  )
+}
