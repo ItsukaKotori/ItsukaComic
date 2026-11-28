@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   ComicMetadata,
+  Bookmark,
   ComicRecord,
   ComicSummary,
   LibrarySnapshot,
@@ -16,7 +17,7 @@ import { hasSupportedImages, type ScannedComic } from './scannerService'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
 
 interface LegacyLibraryFile {
   version: 1
@@ -204,6 +205,12 @@ export class LibraryStore {
         path TEXT NOT NULL,
         PRIMARY KEY (folder_path, page_index)
       );
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+        page_index INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (volume_path, page_index)
+      );
       CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
       CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
     `)
@@ -238,8 +245,12 @@ export class LibraryStore {
         `)
         this.groupExistingComics()
         this.migrateSortOrder()
+        this.migrateBookmarks()
       } else if (version === 2) {
         this.migrateSortOrder()
+        this.migrateBookmarks()
+      } else if (version === 3) {
+        this.migrateBookmarks()
       }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       this.db.exec('COMMIT')
@@ -320,6 +331,18 @@ export class LibraryStore {
       'ALTER TABLE comics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;'
     )
     this.assignInitialSortOrder()
+  }
+
+  /** v3 → v4: 书签表 */
+  private migrateBookmarks(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+        page_index INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (volume_path, page_index)
+      );
+    `)
   }
 
   private assignInitialSortOrder(): void {
@@ -653,6 +676,41 @@ export class LibraryStore {
         new Date().toISOString(),
         folderPath
       )
+  }
+
+  getBookmarks(folderPath: string): Bookmark[] {
+    const rows = this.db
+      .prepare(
+        'SELECT page_index, created_at FROM bookmarks WHERE volume_path = ? ORDER BY page_index'
+      )
+      .all(folderPath) as unknown as { page_index: number; created_at: string }[]
+    return rows.map(row => ({ pageIndex: row.page_index, createdAt: row.created_at }))
+  }
+
+  toggleBookmark(folderPath: string, pageIndex: number): Bookmark[] {
+    const volume = this.db
+      .prepare('SELECT page_count FROM comics WHERE folder_path = ?')
+      .get(folderPath) as unknown as { page_count: number } | undefined
+    if (!volume) return []
+    const index = Math.trunc(pageIndex)
+    if (!Number.isInteger(index) || index < 0 || index >= volume.page_count) {
+      return this.getBookmarks(folderPath)
+    }
+    const present = this.db
+      .prepare('SELECT 1 AS present FROM bookmarks WHERE volume_path = ? AND page_index = ?')
+      .get(folderPath, index)
+    if (present) {
+      this.db
+        .prepare('DELETE FROM bookmarks WHERE volume_path = ? AND page_index = ?')
+        .run(folderPath, index)
+    } else {
+      this.db
+        .prepare(
+          'INSERT INTO bookmarks(volume_path, page_index, created_at) VALUES (?, ?, ?)'
+        )
+        .run(folderPath, index, new Date().toISOString())
+    }
+    return this.getBookmarks(folderPath)
   }
 
   /** 自定义系列内卷顺序；必须恰好是当前系列的全部卷 */

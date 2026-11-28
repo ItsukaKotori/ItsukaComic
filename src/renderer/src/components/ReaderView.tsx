@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WheelEvent as ReactWheelEvent } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { ArrowLeft, Image as ImageIcon } from 'lucide-react'
+import {
+  ArrowLeft,
+  Bookmark as BookmarkIcon,
+  ChevronRight,
+  Image as ImageIcon,
+  X
+} from 'lucide-react'
 import {
   buildSpreads,
   clampPageIndex,
@@ -25,21 +31,42 @@ const ZOOM_STEP = 0.25
 type ReadingMode = 'scroll' | 'page' | 'double'
 type ReadingDirection = 'rtl' | 'ltr'
 
-function initialReadingMode(): ReadingMode {
+function readerPrefKey(volumePath: string, key: string): string {
+  return `itsuka.reader.${encodeURIComponent(volumePath)}.${key}`
+}
+
+function storedPref(volumePath: string, key: string): string | null {
   try {
-    const stored = localStorage.getItem(READING_MODE_KEY)
-    return stored === 'page' || stored === 'double' ? stored : 'scroll'
+    return localStorage.getItem(readerPrefKey(volumePath, key))
+  } catch {
+    return null
+  }
+}
+
+function initialReadingMode(volumePath: string): ReadingMode {
+  const stored = storedPref(volumePath, 'mode')
+  if (stored === 'page' || stored === 'double' || stored === 'scroll') return stored
+  try {
+    const global = localStorage.getItem(READING_MODE_KEY)
+    return global === 'page' || global === 'double' ? global : 'scroll'
   } catch {
     return 'scroll'
   }
 }
 
-function initialReadingDirection(): ReadingDirection {
+function initialReadingDirection(volumePath: string): ReadingDirection {
+  const stored = storedPref(volumePath, 'direction')
+  if (stored === 'ltr' || stored === 'rtl') return stored
   try {
     return localStorage.getItem(READING_DIRECTION_KEY) === 'ltr' ? 'ltr' : 'rtl'
   } catch {
     return 'rtl'
   }
+}
+
+function initialZoom(volumePath: string): number {
+  const stored = Number.parseFloat(storedPref(volumePath, 'zoom') ?? '')
+  return Number.isFinite(stored) ? clampZoom(stored) : 1
 }
 
 function ReaderHeader() {
@@ -50,8 +77,12 @@ function motionBehavior(): ScrollBehavior {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
 }
 
-export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
-  const { detail, onExit } = props
+export function ReaderView(props: {
+  detail: OpenComicResult
+  onExit(): void
+  onOpenVolume(volumePath: string): void
+}) {
+  const { detail, onExit, onOpenVolume } = props
   const total = detail.imagePaths.length
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const initialIndex = Math.min(
@@ -61,14 +92,23 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   const [aspects, setAspects] = useState<(number | null)[]>(
     () => detail.imagePaths.map(() => null)
   )
-  const [mode, setMode] = useState<ReadingMode>(initialReadingMode)
-  const [direction, setDirection] = useState<ReadingDirection>(initialReadingDirection)
+  const [mode, setMode] = useState<ReadingMode>(() => initialReadingMode(detail.folderPath))
+  const [direction, setDirection] = useState<ReadingDirection>(() =>
+    initialReadingDirection(detail.folderPath)
+  )
   const [pageIndex, setPageIndex] = useState(initialIndex)
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({})
   const [coverNotice, setCoverNotice] = useState<string | null>(null)
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(0)
-  const [zoom, setZoom] = useState(1)
+  const [zoom, setZoom] = useState(() => initialZoom(detail.folderPath))
+  const [bookmarks, setBookmarks] = useState<number[]>(() =>
+    detail.bookmarks.map(item => item.pageIndex)
+  )
+  const [bookmarksOpen, setBookmarksOpen] = useState(false)
+  const [jumpOpen, setJumpOpen] = useState(false)
+  const [jumpValue, setJumpValue] = useState('')
+  const [jumpPage, setJumpPage] = useState(1)
   const [viewport, setViewport] = useState(() => ({
     w: window.innerWidth,
     h: window.innerHeight
@@ -112,19 +152,29 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
 
   useEffect(() => {
     try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'mode'), mode)
       localStorage.setItem(READING_MODE_KEY, mode)
     } catch {
       // localStorage may be unavailable; the session default still works
     }
-  }, [mode])
+  }, [mode, detail.folderPath])
 
   useEffect(() => {
     try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
       localStorage.setItem(READING_DIRECTION_KEY, direction)
     } catch {
       // localStorage may be unavailable; the session default still works
     }
-  }, [direction])
+  }, [direction, detail.folderPath])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'zoom'), String(zoom))
+    } catch {
+      // localStorage may be unavailable; the session default still works
+    }
+  }, [zoom, detail.folderPath])
 
   useEffect(() => {
     setFailedPages({})
@@ -299,6 +349,46 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     scheduleSave()
   }
 
+  function currentBookmarkIndex(): number {
+    if (mode !== 'double') return pageIndexRef.current
+    const spread = spreads[spreadIndexForPage(spreads, pageIndexRef.current)]
+    return spread?.start ?? pageIndexRef.current
+  }
+
+  function jumpToPage(target: number): void {
+    const index = clampPageIndex(target, total)
+    if (mode === 'scroll') {
+      virtuosoRef.current?.scrollToIndex({ index, align: 'start' })
+      pageIndexRef.current = index
+      endIndexRef.current = index
+      setPageIndex(index)
+      const p = pageStepProgress(index, total)
+      progressRef.current = p
+      setProgress(p)
+      scrolledRef.current = true
+      scheduleSave()
+    } else if (mode === 'double') {
+      goToSpread(spreadIndexForPage(spreads, index))
+    } else {
+      goToPage(index)
+    }
+    setJumpOpen(false)
+    setBookmarksOpen(false)
+  }
+
+  function openJump(): void {
+    setBookmarksOpen(false)
+    setJumpOpen(true)
+    const current = pageIndexRef.current + 1
+    setJumpValue(String(current))
+    setJumpPage(current)
+  }
+
+  function openBookmarks(): void {
+    setJumpOpen(false)
+    setBookmarksOpen(true)
+  }
+
   function switchMode(next: ReadingMode): void {
     if (next === mode) return
 
@@ -338,6 +428,12 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     setZoom(current => clampZoom(current - ZOOM_STEP))
   }
 
+  function showNotice(text: string): void {
+    setCoverNotice(text)
+    if (coverTimerRef.current) clearTimeout(coverTimerRef.current)
+    coverTimerRef.current = setTimeout(() => setCoverNotice(null), 2200)
+  }
+
   async function setCover(): Promise<void> {
     const index =
       mode === 'double'
@@ -346,9 +442,24 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     const pagePath = detail.imagePaths[index]
     if (!pagePath) return
     const ok = await api.setComicCover(detail.folderPath, pagePath)
-    setCoverNotice(ok ? '已设为封面' : '设置封面失败')
-    if (coverTimerRef.current) clearTimeout(coverTimerRef.current)
-    coverTimerRef.current = setTimeout(() => setCoverNotice(null), 2200)
+    showNotice(ok ? '已设为封面' : '设置封面失败')
+  }
+
+  async function toggleCurrentBookmark(): Promise<void> {
+    const index = currentBookmarkIndex()
+    const next = await api.toggleBookmark(detail.folderPath, index)
+    setBookmarks(next.map(item => item.pageIndex))
+    const added = next.some(item => item.pageIndex === index)
+    showNotice(
+      added ? `已为第 ${index + 1} 页加书签` : `已移除第 ${index + 1} 页书签`
+    )
+  }
+
+  async function removeBookmark(index: number): Promise<void> {
+    if (!bookmarks.includes(index)) return
+    const next = await api.toggleBookmark(detail.folderPath, index)
+    setBookmarks(next.map(item => item.pageIndex))
+    showNotice(`已移除第 ${index + 1} 页书签`)
   }
 
   function handlePageWheel(event: ReactWheelEvent<HTMLDivElement>): void {
@@ -381,11 +492,35 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target instanceof HTMLElement ? e.target : null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+
+      if (jumpOpen || bookmarksOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          setJumpOpen(false)
+          setBookmarksOpen(false)
+        }
+        return
+      }
+
       if (
-        target?.closest('button, a, input, textarea, select, [contenteditable="true"]') &&
+        target?.closest('button, a') &&
         (e.key === ' ' || e.key === 'Enter')
       ) {
         return
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key.toLowerCase() === 'g') {
+          e.preventDefault()
+          openJump()
+          return
+        }
+        if (e.key.toLowerCase() === 'b') {
+          e.preventDefault()
+          void toggleCurrentBookmark()
+          return
+        }
       }
 
       if (mode !== 'scroll') {
@@ -477,7 +612,7 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [detail, mode, direction, onExit, total, spreads])
+  }, [detail, mode, direction, onExit, total, spreads, jumpOpen, bookmarksOpen])
 
   // 卸载兜底保存
   useEffect(() => {
@@ -516,6 +651,8 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
         ? `${activeSpread.start + 1}`
         : `${activeSpread.start + 1}–${activeSpread.end + 1}`
       : `${pageIndex + 1}`
+  const nextVolume = detail.nextVolume
+  const bookmarked = bookmarks.includes(currentBookmarkIndex())
 
   return (
     <div
@@ -808,6 +945,41 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
               >
                 <ImageIcon aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
               </button>
+              <button
+                type="button"
+                onClick={() => void toggleCurrentBookmark()}
+                aria-label={bookmarked ? '移除当前页书签' : '为当前页加书签'}
+                aria-pressed={bookmarked}
+                title={bookmarked ? '移除书签（B）' : '加书签（B）'}
+                className={cn(
+                  'app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border transition-colors focus-visible:outline-paper',
+                  bookmarked
+                    ? 'border-tea-soft/50 bg-tea/25 text-tea-soft'
+                    : 'border-paper/20 text-paper/70 hover:bg-paper/10 hover:text-paper'
+                )}
+              >
+                <BookmarkIcon
+                  aria-hidden="true"
+                  strokeWidth={1.6}
+                  fill={bookmarked ? 'currentColor' : 'none'}
+                  className="size-3.5"
+                />
+              </button>
+              {nextVolume && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    flushSave()
+                    onOpenVolume(nextVolume.folderPath)
+                  }}
+                  aria-label={`打开下一卷：${nextVolume.title}`}
+                  title={`下一卷：${nextVolume.title}`}
+                  className="app-no-drag flex h-[26px] flex-none items-center gap-1 rounded-[2px] border border-paper/20 px-2 text-[9.5px] text-paper/75 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+                >
+                  下一卷
+                  <ChevronRight aria-hidden="true" strokeWidth={1.8} className="size-3" />
+                </button>
+              )}
               <span className="tabular-nums text-paper">
                 {pageLabel} <span className="text-[#B7AA96]">/ {total}</span>
               </span>
@@ -818,7 +990,31 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
           </div>
 
           <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 flex h-[84px] items-center justify-between gap-5 bg-gradient-to-t from-reader/95 to-transparent px-7 text-[10px] text-[#C9B9AC]">
-            <span className="tracking-[.12em]">第 {pageLabel} 页</span>
+            <div className="pointer-events-auto flex items-center gap-4">
+              <button
+                type="button"
+                onClick={event => {
+                  event.stopPropagation()
+                  openJump()
+                }}
+                title="跳转到页（G）"
+                className="tracking-[.12em] text-paper/80 transition-colors hover:text-paper focus-visible:outline-paper"
+              >
+                第 {pageLabel} 页
+              </button>
+              <button
+                type="button"
+                onClick={event => {
+                  event.stopPropagation()
+                  openBookmarks()
+                }}
+                title="书签列表（B）"
+                className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
+              >
+                <BookmarkIcon aria-hidden="true" strokeWidth={1.6} className="size-3" />
+                书签 {bookmarks.length}
+              </button>
+            </div>
             <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
               <span>
                 {mode !== 'scroll' && <span>划动 / </span>}
@@ -826,6 +1022,16 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
                   空格
                 </kbd>
                 {mode === 'double' ? '翻屏' : '翻页'}
+              </span>
+              <span>
+                <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                  G
+                </kbd>
+                跳页
+                <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                  B
+                </kbd>
+                书签
               </span>
               <span>
                 <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
@@ -843,6 +1049,134 @@ export function ReaderView(props: { detail: OpenComicResult; onExit(): void }) {
               style={{ top: `${progress * 100}%`, transform: 'translateY(-50%)' }}
             />
           </div>
+
+          {jumpOpen && (
+            <div
+              className="absolute inset-0 z-30"
+              onClick={event => {
+                event.stopPropagation()
+                setJumpOpen(false)
+              }}
+            >
+              <div
+                className="absolute bottom-[104px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+                onClick={event => event.stopPropagation()}
+              >
+                <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+                  跳转到页
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    autoFocus
+                    type="number"
+                    min={1}
+                    max={total}
+                    value={jumpValue}
+                    aria-label="页码"
+                    onChange={event => {
+                      const value = event.target.value
+                      setJumpValue(value)
+                      const parsed = Number(value)
+                      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= total) {
+                        setJumpPage(parsed)
+                      }
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        jumpToPage(jumpPage - 1)
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setJumpOpen(false)
+                      }
+                    }}
+                    className="h-9 w-20 rounded-[3px] border border-paper/20 bg-paper/10 px-2 text-[13px] text-paper outline-none transition-colors focus:border-tea-soft"
+                  />
+                  <span className="text-[11px] text-[#B7AA96]">/ {total}</span>
+                  <button
+                    type="button"
+                    onClick={() => jumpToPage(jumpPage - 1)}
+                    className="ml-auto h-9 rounded-button bg-tea px-4 text-[11px] font-medium text-paper-2 transition-colors hover:bg-tea-hi focus-visible:outline-paper"
+                  >
+                    跳转
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={total}
+                  value={jumpPage}
+                  aria-label="页码滑块"
+                  onChange={event => {
+                    const next = Number(event.target.value)
+                    setJumpPage(next)
+                    setJumpValue(String(next))
+                  }}
+                  className="mt-4 w-full accent-[#D9A096]"
+                />
+                <div className="mt-1 flex justify-between font-mono text-[8.5px] text-[#8C8272]">
+                  <span>1</span>
+                  <span>{total}</span>
+                </div>
+                <p className="mt-2 text-[9px] text-[#8C8272]">Enter 跳转 · Esc 关闭</p>
+              </div>
+            </div>
+          )}
+
+          {bookmarksOpen && (
+            <div
+              className="absolute inset-0 z-30"
+              onClick={event => {
+                event.stopPropagation()
+                setBookmarksOpen(false)
+              }}
+            >
+              <div
+                className="absolute bottom-[104px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+                onClick={event => event.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+                    书签
+                  </div>
+                  <span className="text-[9.5px] text-[#8C8272]">
+                    {bookmarks.length} 个
+                  </span>
+                </div>
+                {bookmarks.length === 0 ? (
+                  <p className="mt-3 text-[11px] leading-5 text-[#B7AA96]">
+                    还没有书签。按 B 或点顶部的书签按钮，把当前页记下来。
+                  </p>
+                ) : (
+                  <div className="mt-2 max-h-[260px] overflow-y-auto">
+                    {bookmarks.map(page => (
+                      <div
+                        key={page}
+                        className="flex items-center gap-2 border-b border-paper/10 last:border-b-0"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => jumpToPage(page)}
+                          className="flex-1 py-2 text-left text-[12px] text-paper transition-colors hover:text-tea-soft focus-visible:outline-paper"
+                        >
+                          第 {page + 1} 页
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`移除第 ${page + 1} 页书签`}
+                          onClick={() => void removeBookmark(page)}
+                          className="flex size-6 items-center justify-center rounded-[2px] text-paper/40 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+                        >
+                          <X aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="mt-2 text-[9px] text-[#8C8272]">点击书签跳转 · Esc 关闭</p>
+              </div>
+            </div>
+          )}
         </>
       )}
 

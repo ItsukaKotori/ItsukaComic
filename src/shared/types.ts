@@ -47,6 +47,8 @@ export interface OpenComicResult {
   author: string
   imagePaths: string[]
   lastPageIndex: number
+  bookmarks: Bookmark[]
+  nextVolume: { folderPath: string; title: string } | null
 }
 
 export interface ComicMetadata {
@@ -57,6 +59,11 @@ export interface ComicMetadata {
 export interface SeriesMetadata {
   customTitle: string | null
   author: string
+}
+
+export interface Bookmark {
+  pageIndex: number
+  createdAt: string
 }
 
 export type RelinkFailureReason =
@@ -77,6 +84,8 @@ export interface ComicApi {
   updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
   updateSeries(seriesPath: string, metadata: SeriesMetadata): Promise<void>
   reorderVolumes(seriesPath: string, volumePaths: string[]): Promise<boolean>
+  getBookmarks(folderPath: string): Promise<Bookmark[]>
+  toggleBookmark(folderPath: string, pageIndex: number): Promise<Bookmark[]>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>
   removeComic(folderPath: string): Promise<void>

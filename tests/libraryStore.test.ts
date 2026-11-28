@@ -937,3 +937,83 @@ describe('custom volume order', () => {
     expect(snapshot.series[0].volumes.map(v => v.title)).toEqual(['Vol 1', 'Vol 2'])
   })
 })
+
+
+describe('bookmarks', () => {
+  it('adds and removes bookmarks and persists them', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', [
+          '/r/Series/Vol1/1.webp',
+          '/r/Series/Vol1/2.webp',
+          '/r/Series/Vol1/3.webp'
+        ])
+      ],
+      ['/r']
+    )
+    expect(store.getBookmarks('/r/Series/Vol1')).toEqual([])
+    const added = store.toggleBookmark('/r/Series/Vol1', 2)
+    expect(added.map(item => item.pageIndex)).toEqual([2])
+    expect(added[0].createdAt).toBeTruthy()
+    expect(store.getBookmarks('/r/Series/Vol1').map(item => item.pageIndex)).toEqual([2])
+    expect(store.toggleBookmark('/r/Series/Vol1', 0).map(item => item.pageIndex)).toEqual([
+      0,
+      2
+    ])
+
+    const reloaded = new LibraryStore(dbFile)
+    expect(reloaded.getBookmarks('/r/Series/Vol1').map(item => item.pageIndex)).toEqual([
+      0,
+      2
+    ])
+    expect(reloaded.toggleBookmark('/r/Series/Vol1', 2)).toEqual([
+      expect.objectContaining({ pageIndex: 0 })
+    ])
+  })
+
+  it('ignores unknown volumes and out-of-range pages', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    expect(store.toggleBookmark('/r/nope', 0)).toEqual([])
+    expect(store.toggleBookmark('/r/A', 1)).toEqual([])
+    expect(store.toggleBookmark('/r/A', -1)).toEqual([])
+    expect(store.toggleBookmark('/r/A', 0)).toHaveLength(1)
+  })
+
+  it('keeps bookmarks when a volume is relinked', () => {
+    const fsRoot = makeTempRoot()
+    const oldDir = makeComicDir(fsRoot, 'Old', ['1.webp', '2.webp', '3.webp'])
+    const newDir = makeComicDir(fsRoot, 'New', ['1.webp', '2.webp', '3.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.sqlite'))
+    store.applyScan(
+      [
+        scanned(oldDir, [
+          join(oldDir, '1.webp'),
+          join(oldDir, '2.webp'),
+          join(oldDir, '3.webp')
+        ])
+      ],
+      [fsRoot]
+    )
+    store.toggleBookmark(oldDir, 2)
+    rmSync(oldDir, { recursive: true, force: true })
+    store.applyScan([], [fsRoot])
+    expect(store.relinkComic(oldDir, scanComicFolder(newDir)!)).toBe('ok')
+    expect(store.getBookmarks(newDir).map(item => item.pageIndex)).toEqual([2])
+  })
+
+  it('v3 migration creates the bookmarks table', () => {
+    makeV2Db(dbFile, '/comics/SeriesA', [
+      { folderPath: '/comics/SeriesA/Vol1', title: 'Vol1', pageCount: 3 }
+    ])
+    const db = new DatabaseSync(dbFile)
+    db.exec('ALTER TABLE comics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;')
+    db.exec('PRAGMA user_version = 3;')
+    db.close()
+
+    const store = new LibraryStore(dbFile)
+    expect(store.getBookmarks('/comics/SeriesA/Vol1')).toEqual([])
+    expect(store.toggleBookmark('/comics/SeriesA/Vol1', 1)).toHaveLength(1)
+  })
+})

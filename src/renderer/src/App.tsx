@@ -73,7 +73,14 @@ export function App() {
         />
       </div>
       {route.view === 'reader' && (
-        <ReaderView detail={route.detail} onExit={closeReader} />
+        <ReaderView
+          key={route.detail.folderPath}
+          detail={route.detail}
+          onExit={closeReader}
+          onOpenVolume={folderPath =>
+            void openVolume(folderPath, returnFocusRef.current ?? undefined)
+          }
+        />
       )}
       {settingsOpen && (
         <SettingsView snapshot={snapshot} onClose={() => setSettingsOpen(false)} />

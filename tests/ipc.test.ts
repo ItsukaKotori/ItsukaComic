@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { dialog } from 'electron'
-import type { ComicSummary, LibrarySnapshot, SeriesSummary } from '@shared/types'
+import type { Bookmark, ComicSummary, LibrarySnapshot, SeriesSummary } from '@shared/types'
 import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
@@ -88,7 +88,9 @@ function makeCtx(lib: LibrarySnapshot) {
     removeMissingComics: vi.fn(() => 1),
     updateComic: vi.fn(),
     updateSeries: vi.fn(),
-    reorderVolumes: vi.fn(() => true)
+    reorderVolumes: vi.fn(() => true),
+    getBookmarks: vi.fn((): Bookmark[] => []),
+    toggleBookmark: vi.fn((): Bookmark[] => [])
   }
   const watcher = { watch: vi.fn() }
   return {
@@ -145,9 +147,11 @@ describe('registerIpc', () => {
       volumeTitle: '第 1 卷',
       author: '作者甲',
       imagePaths: ['/r/Vol 1/1.webp', '/r/Vol 1/2.webp'],
-      lastPageIndex: 3
+      lastPageIndex: 3,
+      bookmarks: [],
+      nextVolume: null
     })
-    expect(store.getComic).toHaveBeenCalledWith('/r/Vol 1')
+    expect(store.getBookmarks).toHaveBeenCalledWith('/r/Vol 1')
   })
 
   it('更新系列元数据后推送', () => {
@@ -312,5 +316,23 @@ describe('series reorder', () => {
 
     expect(handler({}, '/r/Series', ['/r/Series/Vol 1', 1])).toBe(false)
     expect(store.reorderVolumes).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('bookmarks IPC', () => {
+  it('lists and toggles bookmarks', () => {
+    const lib = snapshot([], [seriesRecord('/r/Series', [])])
+    const { ctx, store } = makeCtx(lib)
+    registerIpc(ctx)
+    const bookmark: Bookmark = { pageIndex: 2, createdAt: '2026-01-01T00:00:00.000Z' }
+    store.getBookmarks.mockReturnValue([bookmark])
+    store.toggleBookmark.mockReturnValue([bookmark])
+
+    expect(mocks.handlers.get('bookmarks:get')!({}, '/r/Vol 1')).toEqual([bookmark])
+    expect(store.getBookmarks).toHaveBeenCalledWith('/r/Vol 1')
+    expect(mocks.handlers.get('bookmarks:toggle')!({}, '/r/Vol 1', 2)).toEqual([bookmark])
+    expect(store.toggleBookmark).toHaveBeenCalledWith('/r/Vol 1', 2)
+    expect(mocks.handlers.get('bookmarks:toggle')!({}, '/r/Vol 1', 1.5)).toEqual([])
   })
 })

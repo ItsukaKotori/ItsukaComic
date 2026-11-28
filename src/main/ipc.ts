@@ -48,6 +48,12 @@ export function registerIpc(ctx: MainContext): void {
     const index = series
       ? series.volumes.findIndex(volume => volume.folderPath === comic.folderPath)
       : 0
+    const next = series && index >= 0
+      ? series.volumes.slice(index + 1).find(volume => !volume.isMissing) ?? null
+      : null
+    const nextIndex = next && series
+      ? series.volumes.findIndex(volume => volume.folderPath === next.folderPath)
+      : -1
     return {
       folderPath: comic.folderPath,
       seriesPath: comic.seriesPath,
@@ -56,7 +62,14 @@ export function registerIpc(ctx: MainContext): void {
       volumeTitle: volumeDisplayTitle(comic, Math.max(index, 0)),
       author: series ? seriesDisplayAuthor(series) : '',
       imagePaths: comic.imagePaths,
-      lastPageIndex: comic.lastPageIndex
+      lastPageIndex: comic.lastPageIndex,
+      bookmarks: ctx.store.getBookmarks(comic.folderPath),
+      nextVolume: next
+        ? {
+            folderPath: next.folderPath,
+            title: volumeDisplayTitle(next, Math.max(nextIndex, 0))
+          }
+        : null
     }
   })
 
@@ -99,6 +112,19 @@ export function registerIpc(ctx: MainContext): void {
       const ok = ctx.store.reorderVolumes(seriesPath, volumePaths)
       if (ok) broadcastLibraryChanged(ctx.store.getSnapshot())
       return ok
+    }
+  )
+
+  ipcMain.handle('bookmarks:get', (_e, folderPath: string) => {
+    if (typeof folderPath !== 'string') return []
+    return ctx.store.getBookmarks(folderPath)
+  })
+
+  ipcMain.handle(
+    'bookmarks:toggle',
+    (_e, folderPath: string, pageIndex: number) => {
+      if (typeof folderPath !== 'string' || !Number.isInteger(pageIndex)) return []
+      return ctx.store.toggleBookmark(folderPath, pageIndex)
     }
   )
 
