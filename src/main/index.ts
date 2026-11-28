@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'path'
 import { registerComicScheme, installComicProtocol } from './comicProtocol'
+import { configureAssetCache } from './assetCache'
 import { LibraryStore } from './libraryStore'
 import { WatcherService } from './watcherService'
 import { scanWatchedRoot, rescanDirs } from './scannerService'
@@ -96,7 +97,11 @@ app.whenReady().then(async () => {
   }
   installApplicationMenu()
   store = new LibraryStore(join(app.getPath('userData'), 'library.sqlite'))
-  installComicProtocol(path => store.hasImage(path))
+  configureAssetCache(join(app.getPath('userData'), 'page-cache'))
+  installComicProtocol({
+    hasPage: ref => store.hasPage(ref),
+    hasCover: ref => store.hasCover(ref)
+  })
   watcher = new WatcherService(dirs => {
     const dirList = [...dirs]
     void enqueueScan(async () => {

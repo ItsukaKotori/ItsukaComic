@@ -1,17 +1,28 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { join } from 'path'
 import sharp from 'sharp'
+import { pdfPageRef } from '@shared/pageRef'
 import { makeTempRoot, makeComicDir } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
   let handler: ((req: { url: string }) => Promise<Response>) | null = null
-  const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }))
+  const fetchMock = vi.fn(
+    async () =>
+      new Response('ok', {
+        status: 200,
+        headers: { 'content-type': 'image/webp' }
+      })
+  )
+  const resolveAsset = vi.fn()
+  const getAssetSlice = vi.fn()
   return {
     setHandler: (h: (req: { url: string }) => Promise<Response>) => {
       handler = h
     },
     getHandler: () => handler!,
-    fetchMock
+    fetchMock,
+    resolveAsset,
+    getAssetSlice
   }
 })
 
@@ -23,18 +34,47 @@ vi.mock('electron', () => ({
   net: { fetch: mocks.fetchMock }
 }))
 
+vi.mock('../src/main/pageSource', () => ({
+  resolveAsset: mocks.resolveAsset,
+  getAssetSlice: mocks.getAssetSlice
+}))
+
 import { installComicProtocol } from '../src/main/comicProtocol'
 
 let imagePath: string
+let cachedPage: string
 let allowed: Set<string>
+let covers: Set<string>
 
-beforeEach(() => {
+beforeEach(async () => {
   const root = makeTempRoot()
   const dir = makeComicDir(root, 'Comic', ['1.webp'])
   imagePath = join(dir, '1.webp')
+  cachedPage = join(root, 'page.webp')
+  await sharp({
+    create: { width: 8, height: 12, channels: 3, background: '#9F4F48' }
+  })
+    .webp()
+    .toFile(cachedPage)
   allowed = new Set([imagePath])
-  installComicProtocol(p => allowed.has(p))
+  covers = new Set()
+  mocks.resolveAsset.mockReset()
+  mocks.getAssetSlice.mockReset()
   mocks.fetchMock.mockClear()
+  mocks.resolveAsset.mockResolvedValue({
+    filePath: cachedPage,
+    width: 8,
+    height: 12
+  })
+  mocks.getAssetSlice.mockImplementation(async (_ref: string, tile: number) =>
+    tile === 0
+      ? { data: Buffer.from('slice'), contentType: 'image/webp' }
+      : null
+  )
+  installComicProtocol({
+    hasPage: ref => allowed.has(ref),
+    hasCover: ref => covers.has(ref)
+  })
 })
 
 function request(rawUrl: string): Promise<Response> {
@@ -42,24 +82,27 @@ function request(rawUrl: string): Promise<Response> {
 }
 
 describe('comic protocol', () => {
-  it('库内图片返回 200', async () => {
+  it('serves library images', async () => {
     const res = await request(`comic://f/${encodeURIComponent(imagePath)}`)
     expect(res.status).toBe(200)
     expect(mocks.fetchMock).toHaveBeenCalledTimes(1)
   })
-  it('库外路径返回 403,即使文件存在', async () => {
+
+  it('rejects paths outside the library', async () => {
     const res = await request(`comic://f/${encodeURIComponent('/etc/passwd')}`)
     expect(res.status).toBe(403)
     expect(mocks.fetchMock).not.toHaveBeenCalled()
   })
-  it('库内但已不存在的文件返回 404', async () => {
-    const res = await request(`comic://f/${encodeURIComponent('/tmp/itsuka-missing-xyz.png')}`)
-    expect(res.status).toBe(403)
+
+  it('returns 404 for an allowed but missing file', async () => {
     allowed.add('/tmp/itsuka-missing-xyz.png')
-    const res2 = await request(`comic://f/${encodeURIComponent('/tmp/itsuka-missing-xyz.png')}`)
-    expect(res2.status).toBe(404)
+    const res = await request(
+      `comic://f/${encodeURIComponent('/tmp/itsuka-missing-xyz.png')}`
+    )
+    expect(res.status).toBe(404)
   })
-  it('超高图切片返回 WebP 且不走文件直传', async () => {
+
+  it('serves sliced images for tall pages', async () => {
     const root = makeTempRoot()
     const tall = join(root, 'tall.png')
     await sharp({
@@ -79,8 +122,43 @@ describe('comic protocol', () => {
     expect(missingTile.status).toBe(404)
   })
 
-  it('非法编码返回 400', async () => {
+  it('serves authorized document assets and cover thumbnails', async () => {
+    const ref = pdfPageRef('/tmp/book.pdf', 0)
+    allowed.add(ref)
+    const res = await request(`comic://d/${encodeURIComponent(ref)}?w=480`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/webp')
+    expect(mocks.resolveAsset).toHaveBeenCalledWith(ref, { width: 480 })
+    expect(mocks.fetchMock).toHaveBeenCalledTimes(1)
+
+    covers.add(ref)
+    const cover = await request(`comic://d/${encodeURIComponent(ref)}`)
+    expect(cover.status).toBe(200)
+  })
+
+  it('rejects unauthorized document refs', async () => {
+    const ref = pdfPageRef('/tmp/book.pdf', 0)
+    const res = await request(`comic://d/${encodeURIComponent(ref)}`)
+    expect(res.status).toBe(403)
+    expect(mocks.resolveAsset).not.toHaveBeenCalled()
+  })
+
+  it('serves document slices without file passthrough', async () => {
+    const ref = pdfPageRef('/tmp/book.pdf', 0)
+    allowed.add(ref)
+    const res = await request(`comic://d/${encodeURIComponent(ref)}?tile=0`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/webp')
+    expect(mocks.getAssetSlice).toHaveBeenCalledWith(ref, 0)
+    expect(mocks.fetchMock).not.toHaveBeenCalled()
+
+    const missing = await request(`comic://d/${encodeURIComponent(ref)}?tile=9`)
+    expect(missing.status).toBe(404)
+  })
+
+  it('returns 400 for malformed urls', async () => {
     expect((await request('comic://f/%')).status).toBe(400)
     expect((await request('comic://f/%zz')).status).toBe(400)
+    expect((await request('comic://other/%2Ftmp%2Fa.png')).status).toBe(400)
   })
 })
