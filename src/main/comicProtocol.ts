@@ -2,6 +2,7 @@ import { statSync } from 'fs'
 import { protocol, net } from 'electron'
 import { pathToFileURL } from 'url'
 import { parseComicRequest } from './comicRequest'
+import { sliceImage } from './imageSlicer'
 
 const SCHEME = 'comic'
 
@@ -25,6 +26,18 @@ export function installComicProtocol(isAllowed: (filePath: string) => boolean): 
     } catch {
       return new Response('not found', { status: 404 })
     }
+
+    if (parsed.tile !== undefined) {
+      const slice = await sliceImage(parsed.filePath, parsed.tile)
+      if (!slice) return new Response('not found', { status: 404 })
+      return new Response(new Uint8Array(slice.data), {
+        headers: {
+          'content-type': slice.contentType,
+          'cache-control': 'public, max-age=3600'
+        }
+      })
+    }
+
     return net.fetch(pathToFileURL(parsed.filePath).toString())
   })
 }

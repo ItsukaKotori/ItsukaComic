@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { dialog } from 'electron'
 import type { Bookmark, ComicSummary, LibrarySnapshot, SeriesSummary } from '@shared/types'
+import { join } from 'path'
+import sharp from 'sharp'
 import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
@@ -90,7 +92,8 @@ function makeCtx(lib: LibrarySnapshot) {
     updateSeries: vi.fn(),
     reorderVolumes: vi.fn(() => true),
     getBookmarks: vi.fn((): Bookmark[] => []),
-    toggleBookmark: vi.fn((): Bookmark[] => [])
+    toggleBookmark: vi.fn((): Bookmark[] => []),
+    hasImage: vi.fn(() => true)
   }
   const watcher = { watch: vi.fn() }
   return {
@@ -334,5 +337,23 @@ describe('bookmarks IPC', () => {
     expect(mocks.handlers.get('bookmarks:toggle')!({}, '/r/Vol 1', 2)).toEqual([bookmark])
     expect(store.toggleBookmark).toHaveBeenCalledWith('/r/Vol 1', 2)
     expect(mocks.handlers.get('bookmarks:toggle')!({}, '/r/Vol 1', 1.5)).toEqual([])
+  })
+})
+
+
+describe('page size IPC', () => {
+  it('returns dimensions for an allowed page', async () => {
+    const root = makeTempRoot()
+    const file = join(root, 'page.png')
+    await sharp({
+      create: { width: 12, height: 34, channels: 3, background: '#9F4F48' }
+    })
+      .png()
+      .toFile(file)
+    const { ctx } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const handler = mocks.handlers.get('page:size')!
+    expect(await handler({}, file)).toEqual({ width: 12, height: 34 })
+    expect(await handler({}, '/tmp/itsuka-missing-page.png')).toBeNull()
   })
 })

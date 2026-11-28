@@ -16,6 +16,7 @@ const api: ComicApi = {
   getBookmarks: folderPath => ipcRenderer.invoke('bookmarks:get', folderPath),
   toggleBookmark: (folderPath, pageIndex) =>
     ipcRenderer.invoke('bookmarks:toggle', folderPath, pageIndex),
+  getPageSize: folderPath => ipcRenderer.invoke('page:size', folderPath),
   setComicCover: (folderPath, pagePath) =>
     ipcRenderer.invoke('comic:setCover', folderPath, pagePath),
   relinkComic: folderPath => ipcRenderer.invoke('comic:relink', folderPath),

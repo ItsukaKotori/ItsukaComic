@@ -66,6 +66,11 @@ export interface Bookmark {
   createdAt: string
 }
 
+export interface PageSize {
+  width: number
+  height: number
+}
+
 export type RelinkFailureReason =
   | 'canceled'
   | 'no-images'
@@ -86,6 +91,7 @@ export interface ComicApi {
   reorderVolumes(seriesPath: string, volumePaths: string[]): Promise<boolean>
   getBookmarks(folderPath: string): Promise<Bookmark[]>
   toggleBookmark(folderPath: string, pageIndex: number): Promise<Bookmark[]>
+  getPageSize(folderPath: string): Promise<PageSize | null>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>
   removeComic(folderPath: string): Promise<void>

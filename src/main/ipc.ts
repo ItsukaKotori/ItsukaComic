@@ -5,6 +5,7 @@ import { seriesDisplayAuthor, seriesDisplayTitle, volumeDisplayTitle } from '@sh
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
 import { scanComicFolder, scanWatchedRoot } from './scannerService'
+import { getImageSize } from './imageSlicer'
 
 export interface MainContext {
   store: LibraryStore
@@ -127,6 +128,11 @@ export function registerIpc(ctx: MainContext): void {
       return ctx.store.toggleBookmark(folderPath, pageIndex)
     }
   )
+
+  ipcMain.handle('page:size', async (_e, filePath: string) => {
+    if (typeof filePath !== 'string' || !ctx.store.hasImage(filePath)) return null
+    return getImageSize(filePath)
+  })
 
   ipcMain.handle('comic:setCover', (_e, folderPath: string, pagePath: string) => {
     if (typeof folderPath !== 'string' || typeof pagePath !== 'string') return false

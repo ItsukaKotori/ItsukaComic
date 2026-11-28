@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { join } from 'path'
+import sharp from 'sharp'
 import { makeTempRoot, makeComicDir } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
@@ -58,6 +59,26 @@ describe('comic protocol', () => {
     const res2 = await request(`comic://f/${encodeURIComponent('/tmp/itsuka-missing-xyz.png')}`)
     expect(res2.status).toBe(404)
   })
+  it('超高图切片返回 WebP 且不走文件直传', async () => {
+    const root = makeTempRoot()
+    const tall = join(root, 'tall.png')
+    await sharp({
+      create: { width: 300, height: 18000, channels: 3, background: '#9F4F48' }
+    })
+      .png()
+      .toFile(tall)
+    allowed.add(tall)
+
+    const res = await request(`comic://f/${encodeURIComponent(tall)}?tile=0`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/webp')
+    expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(0)
+    expect(mocks.fetchMock).not.toHaveBeenCalled()
+
+    const missingTile = await request(`comic://f/${encodeURIComponent(tall)}?tile=9`)
+    expect(missingTile.status).toBe(404)
+  })
+
   it('非法编码返回 400', async () => {
     expect((await request('comic://f/%')).status).toBe(400)
     expect((await request('comic://f/%zz')).status).toBe(400)

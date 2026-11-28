@@ -5,6 +5,15 @@ describe('parseComicRequest', () => {
   it('解析 comic://f/ 下的绝对路径', () => {
     expect(parseComicRequest('comic://f/%2Ftmp%2Fa.png')).toEqual({ filePath: '/tmp/a.png' })
   })
+  it('解析切片查询', () => {
+    expect(parseComicRequest('comic://f/%2Ftmp%2Fa.png?tile=2')).toEqual({
+      filePath: '/tmp/a.png',
+      tile: 2
+    })
+    expect(parseComicRequest('comic://f/%2Ftmp%2Fa.png?tile=-1')).toEqual({ status: 400 })
+    expect(parseComicRequest('comic://f/%2Ftmp%2Fa.png?tile=1.5')).toEqual({ status: 400 })
+    expect(parseComicRequest('comic://f/%2Ftmp%2Fa.png?tile=nope')).toEqual({ status: 400 })
+  })
   it('host 非 f 拒绝', () => {
     expect(parseComicRequest('comic://other/%2Ftmp%2Fa.png')).toEqual({ status: 400 })
   })

@@ -6,6 +6,9 @@ directories:
 files:
   - out/**
   - package.json
+asarUnpack:
+  - node_modules/sharp/**
+  - node_modules/@img/**
 mac:
   icon: build/icon.icns
   category: public.app-category.books

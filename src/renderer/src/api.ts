@@ -9,8 +9,9 @@ declare global {
 
 export const api: ComicApi = window.comic
 
-export function comicUrl(path: string): string {
-  return `comic://f/${encodeURIComponent(path)}`
+export function comicUrl(path: string, tile?: number): string {
+  const base = `comic://f/${encodeURIComponent(path)}`
+  return tile === undefined ? base : `${base}?tile=${tile}`
 }
 
 export function useLibrary(): { snapshot: LibrarySnapshot | null } {

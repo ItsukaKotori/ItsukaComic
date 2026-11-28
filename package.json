@@ -18,6 +18,7 @@
     "chokidar": "^5.0.0",
     "clsx": "^2.1.1",
     "lucide-react": "^1.78.0",
+    "sharp": "^0.34.5",
     "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {

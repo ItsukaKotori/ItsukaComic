@@ -21,9 +21,10 @@ import {
   pageStepProgress,
   spreadIndexForPage
 } from '@shared/readerMath'
-import type { OpenComicResult } from '@shared/types'
+import type { OpenComicResult, PageSize } from '@shared/types'
 import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
+import { ReaderPage } from './ReaderPage'
 
 const READING_MODE_KEY = 'itsuka.reading-mode'
 const READING_DIRECTION_KEY = 'itsuka.reading-direction'
@@ -91,6 +92,9 @@ export function ReaderView(props: {
   )
   const [aspects, setAspects] = useState<(number | null)[]>(
     () => detail.imagePaths.map(() => null)
+  )
+  const [pageSizes, setPageSizes] = useState<(PageSize | null)[]>(() =>
+    detail.imagePaths.map(() => null)
   )
   const [mode, setMode] = useState<ReadingMode>(() => initialReadingMode(detail.folderPath))
   const [direction, setDirection] = useState<ReadingDirection>(() =>
@@ -254,17 +258,37 @@ export function ReaderView(props: {
     const probe = (index: number) =>
       new Promise<void>(resolve => {
         const img = new Image()
-        img.onload = () => {
-          if (!cancelled && img.naturalWidth > 0 && img.naturalHeight > 0) {
-            setAspects(prev => {
-              const next = [...prev]
-              next[index] = img.naturalWidth / img.naturalHeight
-              return next
-            })
-          }
-          resolve()
+        const apply = (width: number, height: number): void => {
+          if (cancelled || width <= 0 || height <= 0) return
+          setAspects(prev => {
+            const next = [...prev]
+            next[index] = width / height
+            return next
+          })
+          setPageSizes(prev => {
+            const next = [...prev]
+            next[index] = { width, height }
+            return next
+          })
         }
-        img.onerror = () => resolve()
+        const fallback = (): void => {
+          void api
+            .getPageSize(detail.imagePaths[index])
+            .then(size => {
+              if (size) apply(size.width, size.height)
+            })
+            .catch(() => {})
+            .finally(resolve)
+        }
+        img.onload = () => {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            apply(img.naturalWidth, img.naturalHeight)
+            resolve()
+          } else {
+            fallback()
+          }
+        }
+        img.onerror = fallback
         img.src = comicUrl(detail.imagePaths[index])
       })
 
@@ -686,17 +710,13 @@ export function ReaderView(props: {
                 className="page relative w-[min(680px,100%)] overflow-hidden bg-paper shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
                 style={{ aspectRatio: String(aspects[index] ?? FALLBACK_PAGE_ASPECT) }}
               >
-                <img
-                  src={comicUrl(path)}
-                  loading="lazy"
+                <ReaderPage
+                  path={path}
+                  size={pageSizes[index] ?? null}
                   alt={`第 ${index + 1} 页`}
-                  draggable={false}
-                  className="h-full w-full object-contain"
-                  onError={event => {
-                    const img = event.currentTarget
-                    img.style.display = 'none'
-                    img.parentElement?.classList.add('page-error')
-                  }}
+                  loading="lazy"
+                  className="h-full w-full"
+                  imageClassName="h-full w-full object-contain"
                 />
               </div>
             </div>
@@ -723,14 +743,15 @@ export function ReaderView(props: {
                     这一页无法加载
                   </div>
                 ) : (
-                  <img
-                    src={comicUrl(detail.imagePaths[pageIndex])}
+                  <ReaderPage
+                    path={detail.imagePaths[pageIndex]}
+                    size={pageSizes[pageIndex] ?? null}
                     alt={`第 ${pageIndex + 1} 页`}
-                    draggable={false}
+                    className="h-full w-full shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
+                    imageClassName="h-full w-full object-contain"
                     onError={() =>
                       setFailedPages(current => ({ ...current, [pageIndex]: true }))
                     }
-                    className="h-full w-full object-contain shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
                   />
                 )}
               </div>
@@ -758,17 +779,18 @@ export function ReaderView(props: {
                           这一页无法加载
                         </div>
                       ) : (
-                        <img
-                          src={comicUrl(detail.imagePaths[page.index])}
+                        <ReaderPage
+                          path={detail.imagePaths[page.index]}
+                          size={pageSizes[page.index] ?? null}
                           alt={`第 ${page.index + 1} 页`}
-                          draggable={false}
+                          className="h-full w-full"
+                          imageClassName="h-full w-full object-contain"
                           onError={() =>
                             setFailedPages(current => ({
                               ...current,
                               [page.index]: true
                             }))
                           }
-                          className="h-full w-full object-contain"
                         />
                       )}
                     </div>
