@@ -26,14 +26,20 @@ export async function resolveAsset(
   }
 
   if (parsed.kind === 'epub') {
-    const image = await extractEpubPage(parsed.path, parsed.page)
-    if (!image) return null
-    return cacheImage(ref, parsed.path, image, opts.width)
+    return cacheImage(
+      ref,
+      parsed.path,
+      () => extractEpubPage(parsed.path, parsed.page),
+      opts.width
+    )
   }
 
-  const image = await extractEpubCover(parsed.path)
-  if (!image) return null
-  return cacheImage(ref, parsed.path, image, opts.width)
+  return cacheImage(
+    ref,
+    parsed.path,
+    () => extractEpubCover(parsed.path),
+    opts.width
+  )
 }
 
 export async function getAssetSize(ref: string): Promise<PageSize | null> {
@@ -44,11 +50,8 @@ export async function getAssetSize(ref: string): Promise<PageSize | null> {
     return getPdfPageSize(parsed.path, parsed.page)
   }
 
-  const image =
-    parsed.kind === 'epub'
-      ? await extractEpubPage(parsed.path, parsed.page)
-      : await extractEpubCover(parsed.path)
-  return image ? { width: image.width, height: image.height } : null
+  const resolved = await resolveAsset(ref)
+  return resolved ? { width: resolved.width, height: resolved.height } : null
 }
 
 export async function getAssetSlice(
@@ -63,25 +66,27 @@ export async function getAssetSlice(
 async function cacheImage(
   ref: string,
   sourcePath: string,
-  image: { data: Buffer; width: number; height: number },
+  produce: () => Promise<{ data: Buffer; width: number; height: number } | null>,
   width?: number
 ): Promise<ResolvedAsset | null> {
   try {
-    const resized =
-      width !== undefined && width !== image.width
-        ? await sharp(image.data)
-            .resize({ width, withoutEnlargement: true })
-            .webp({ quality: 88 })
-            .toBuffer()
-        : image.data
-    const meta = await sharp(resized).metadata()
-    if (!meta.width || !meta.height) return null
-
     const stat = statStamp(sourcePath)
     const cachePath = await cachedWebp(
       ['epub', ref, sourcePath, stat.mtimeMs, stat.size, width ?? 0],
-      async () => resized
+      async () => {
+        const image = await produce()
+        if (!image) throw new Error('missing epub image')
+        if (width !== undefined && width !== image.width) {
+          return sharp(image.data)
+            .resize({ width, withoutEnlargement: true })
+            .webp({ quality: 88 })
+            .toBuffer()
+        }
+        return image.data
+      }
     )
+    const meta = await sharp(cachePath).metadata()
+    if (!meta.width || !meta.height) return null
     return { filePath: cachePath, width: meta.width, height: meta.height }
   } catch {
     return null

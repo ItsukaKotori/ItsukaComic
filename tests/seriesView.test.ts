@@ -343,4 +343,22 @@ describe('continueTarget with custom order and issues', () => {
     expect(continueTarget(allIssue)).toBeNull()
     expect(seriesHasIssue(allIssue)).toBe(true)
   })
+
+  it('skips issue volumes in the post-finished fallback loop', () => {
+    const finishedThenIssue = series('/lib/fallback', 'Fallback', [
+      volume('/lib/fallback', 'Done', { isFinished: true, progress: 1 }),
+      volume('/lib/fallback', 'Broken', { issue: 'pdf-invalid' }),
+      volume('/lib/fallback', 'Next', { progress: 0, lastReadAt: null })
+    ])
+    expect(continueTarget(finishedThenIssue)?.index).toBe(2)
+    expect(continueTarget(finishedThenIssue)?.volume.folderPath).toBe(
+      '/lib/fallback/Next'
+    )
+
+    const issueFirst = series('/lib/issue-first', 'IssueFirst', [
+      volume('/lib/issue-first', 'Broken', { issue: 'epub-drm' }),
+      volume('/lib/issue-first', 'Next', { progress: 0, lastReadAt: null })
+    ])
+    expect(continueTarget(issueFirst)?.index).toBe(1)
+  })
 })

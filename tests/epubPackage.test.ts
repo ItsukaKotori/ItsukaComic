@@ -161,7 +161,7 @@ describe('path helpers', () => {
   it('strips markup, scripts and entities for visible text', () => {
     expect(
       visibleText(
-        '<html><head><style>.x{}</style></head><body><p>Hello &amp; 世界</p><script>x()</script></body></html>'
+        '<html><head><style>.x{}</style><title>标题不算正文</title></head><body><p>Hello &amp; 世界</p><script>x()</script></body></html>'
       )
     ).toBe('Hello & 世界')
   })

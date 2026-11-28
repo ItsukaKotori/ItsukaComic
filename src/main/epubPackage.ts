@@ -200,6 +200,7 @@ export function extractImageHrefs(markup: string): string[] {
 
 export function visibleText(markup: string): string {
   const withoutHidden = markup
+    .replace(/<head\b[\s\S]*?<\/head>/gi, ' ')
     .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')

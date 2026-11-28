@@ -69,17 +69,22 @@ async function convertImage(
   try {
     let pipeline = sharp(input).rotate()
     if (cover) {
-      pipeline = pipeline.resize({ width: 480, withoutEnlargement: true })
+      pipeline = pipeline.resize({
+        width: 480,
+        height: MAX_IMAGE_DIMENSION,
+        fit: 'inside',
+        withoutEnlargement: true
+      })
     } else {
       const meta = await pipeline.metadata()
-      if (meta.width && meta.width > MAX_IMAGE_DIMENSION) {
+      if (
+        (meta.width ?? 0) > MAX_IMAGE_DIMENSION ||
+        (meta.height ?? 0) > MAX_IMAGE_DIMENSION
+      ) {
         pipeline = pipeline.resize({
           width: MAX_IMAGE_DIMENSION,
-          withoutEnlargement: true
-        })
-      } else if (meta.height && meta.height > MAX_IMAGE_DIMENSION) {
-        pipeline = pipeline.resize({
           height: MAX_IMAGE_DIMENSION,
+          fit: 'inside',
           withoutEnlargement: true
         })
       }

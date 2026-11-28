@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'elect
 import { join } from 'path'
 import { registerComicScheme, installComicProtocol } from './comicProtocol'
 import { configureAssetCache } from './assetCache'
+import { configurePdfjsAssets } from './pdfDocument'
 import { LibraryStore } from './libraryStore'
 import { WatcherService } from './watcherService'
 import { scanWatchedRoot, rescanDirs } from './scannerService'
@@ -11,6 +12,16 @@ registerComicScheme()
 
 let store: LibraryStore
 let watcher: WatcherService
+
+function configurePdfjs(): void {
+  const root = app.isPackaged
+    ? join(process.resourcesPath, 'app.asar.unpacked/node_modules/pdfjs-dist')
+    : join(app.getAppPath(), 'node_modules/pdfjs-dist')
+  configurePdfjsAssets({
+    cMapUrl: `${join(root, 'cmaps')}/`,
+    standardFontDataUrl: `${join(root, 'standard_fonts')}/`
+  })
+}
 
 function installApplicationMenu(): void {
   // Remove the default webContents zoom accelerators: Cmd+/- belong to the
@@ -96,6 +107,7 @@ app.whenReady().then(async () => {
     }
   }
   installApplicationMenu()
+  configurePdfjs()
   store = new LibraryStore(join(app.getPath('userData'), 'library.sqlite'))
   configureAssetCache(join(app.getPath('userData'), 'page-cache'))
   installComicProtocol({

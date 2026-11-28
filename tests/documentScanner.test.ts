@@ -197,3 +197,55 @@ describe('inspectDocument EPUB', () => {
     expect(third.pageCount).toBe(1)
   })
 })
+
+describe('inspectDocument EPUB classification guards', () => {
+  it('does not reduce a cover plus text chapters to a one-page comic', async () => {
+    const file = await imageEpub({
+      spine: ['cover.xhtml', 'ch1.xhtml', 'ch2.xhtml'],
+      cover: 'cover.jpg',
+      pages: {
+        'OEBPS/cover.xhtml':
+          '<html><body><img src="images/1.png"/></body></html>',
+        'OEBPS/ch1.xhtml': `<html><body><p>${'长文本'.repeat(80)}</p></body></html>`,
+        'OEBPS/ch2.xhtml': `<html><body><p>${'更多文字'.repeat(80)}</p></body></html>`
+      }
+    })
+    const scan = await inspectDocument(file)
+    expect(scan.epubMode).toBe('reflowable')
+    expect(scan.pageCount).toBe(3)
+    expect(scan.pageRefs).toEqual([])
+  })
+
+  it('ignores titles in head when deciding image pages', async () => {
+    const file = await imageEpub({
+      spine: ['p1.xhtml', 'p2.xhtml'],
+      pages: {
+        'OEBPS/p1.xhtml':
+          '<html><head><title>这是一个很长很长的标题，不应该被当成正文文字</title></head><body><img src="images/1.png"/></body></html>',
+        'OEBPS/p2.xhtml':
+          '<html><body><img src="images/2.png"/></body></html>'
+      }
+    })
+    const scan = await inspectDocument(file)
+    expect(scan.epubMode).toBe('images')
+    expect(scan.pageCount).toBe(2)
+  })
+
+  it('uses fixed layout when a title page sits inside the image range', async () => {
+    const file = await imageEpub({
+      spine: ['cover.xhtml', 'title.xhtml', 'p1.xhtml'],
+      layout: 'pre-paginated',
+      cover: 'cover.jpg',
+      pages: {
+        'OEBPS/cover.xhtml':
+          '<html><body><img src="images/1.png"/></body></html>',
+        'OEBPS/title.xhtml': `<html><body><p>${'标题页文字'.repeat(20)}</p></body></html>`,
+        'OEBPS/p1.xhtml':
+          '<html><body><img src="images/2.png"/></body></html>'
+      }
+    })
+    const scan = await inspectDocument(file)
+    expect(scan.epubMode).toBe('fixed')
+    expect(scan.pageRefs).toEqual([])
+  })
+})

@@ -55,7 +55,7 @@
 - 引用格式：`pdf:<encodeURIComponent(path)>#<page>`、`epub:<encodeURIComponent(path)>#<index>`、`epubcover:<encodeURIComponent(path)>`。
 - 图片引用是绝对路径（以 `/` 开头），不加前缀。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/pageRef.test.ts` 覆盖：
 
@@ -91,19 +91,19 @@ expect(comicUrl(epubCoverRef('/a.epub'), { width: 480 })).toBe(
 
 Run: `npm test -- tests/pageRef.test.ts` → FAIL（模块不存在）。
 
-- [ ] **Step 2: 实现 `src/shared/pageRef.ts`**
+- [x] **Step 2: 实现 `src/shared/pageRef.ts`**
 
 用 `encodeURIComponent` / `decodeURIComponent` 编解码路径；`parseAssetRef` 先按第一个 `:` 分 kind，再按最后一个 `#` 取 page。页码必须是大于等于 0 的整数。非法输入返回 null，不抛错。
 
-- [ ] **Step 3: 修改 `comicUrl`**
+- [x] **Step 3: 修改 `comicUrl`**
 
 保持旧的 `comicUrl(path, tileNumber)` 可用；新签名把数字归一化为 `{ tile }`。图片路径走 `comic://f`，文档/封面引用走 `comic://d`；只有文档/封面加 `w`。
 
-- [ ] **Step 4: 运行测试**
+- [x] **Step 4: 运行测试**
 
 Run: `npm test -- tests/pageRef.test.ts` → PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/shared/pageRef.ts src/renderer/src/api.ts tests/pageRef.test.ts
@@ -142,7 +142,7 @@ git commit -m "feat: add page refs for pdf and epub"
 - SQL v5：`comics.kind TEXT NOT NULL DEFAULT 'images'`、`comics.epub_mode TEXT`、`comics.locator TEXT`、`comics.issue TEXT`；`bookmarks` 重建为含 `id/page_index/locator/label/created_at` 的表和两个部分唯一索引。
 - `SCHEMA_VERSION = 5`；v4→v5 复制旧书签（locator/label 为 null），v1/v2/v3 先走已有迁移链。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/libraryStore.test.ts` 增加：
 
@@ -155,11 +155,11 @@ git commit -m "feat: add page refs for pdf and epub"
 
 Run: `npm test -- tests/libraryStore.test.ts` → FAIL。
 
-- [ ] **Step 2: 改 `src/shared/types.ts`**
+- [x] **Step 2: 改 `src/shared/types.ts`**
 
 按 Interfaces 增加类型和字段。`ComicSummary` 的新字段设为必填；同步更新所有构造 `ComicSummary` 的测试工厂和 `ipc.test.ts` 的 `comicRecord`，默认 `kind:'images'`、`epubMode:null`、`issue:null`。旧 `library.json` 的记录没有这些字段：给 `LegacyLibraryFile` 定义独立的旧记录类型（或让导入路径使用 `Omit<ComicRecord, 'locator' | 'kind' | 'epubMode' | 'issue'>`），不要让旧 JSON 的类型和 v5 记录混在一起。
 
-- [ ] **Step 3: 改 `libraryStore.ts` 的 schema 与迁移**
+- [x] **Step 3: 改 `libraryStore.ts` 的 schema 与迁移**
 
 `createSchema` 直接创建 v5 表；新增 `migrateV5()`：
 
@@ -181,7 +181,7 @@ CREATE UNIQUE INDEX idx_bookmarks_locator
 
 `initSchema` 对所有版本在最后调用 `migrateV5`（version 0 走 `createSchema`，不重复）。
 
-- [ ] **Step 4: 实现 store 读写**
+- [x] **Step 4: 实现 store 读写**
 
 - `ComicRow`、`rowToSummary`、`getSnapshot`、`getComic` 增加新字段。
 - `saveProgress` 增加 `locator: string | null = null`，SQL 同时更新 `locator`。
@@ -190,7 +190,7 @@ CREATE UNIQUE INDEX idx_bookmarks_locator
 - `rebuildKnownImages` 同时收集 `cover_path` 为非空的 cover 集合；`hasPage` 查页面集合，`hasCover` 查封面集合，`hasEpub` 查 `kind='epub'` 且路径匹配。
 - `applyScan` 的新增字段可以先写默认值（`kind='images'`、`epub_mode=NULL`、`issue=NULL`），Task 5 再接入 `ScannedComic`。
 
-- [ ] **Step 5: 更新调用点让 typecheck 通过**
+- [x] **Step 5: 更新调用点让 typecheck 通过**
 
 - `preload`：`toggleBookmark` 传 4 个参数，`saveProgress` 传 5 个参数，新增 `readEpub` invoke。
 - `ipc`：`bookmarks:toggle` 接收 locator/label，`progress:save` 接收 locator。
@@ -198,12 +198,12 @@ CREATE UNIQUE INDEX idx_bookmarks_locator
 - `ReaderView` 的 `api.toggleBookmark`/`saveProgress` 调用可保持原参数（可选参数）。
 - `ipc.test.ts` 的 store mock 增加 `hasPage`/`hasCover`/`hasEpub`，保留 `hasImage`。
 
-- [ ] **Step 6: 运行测试与类型检查**
+- [x] **Step 6: 运行测试与类型检查**
 
 Run: `npm test -- tests/libraryStore.test.ts tests/ipc.test.ts tests/seriesView.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add src/shared/types.ts src/main/libraryStore.ts src/preload/index.ts src/main/ipc.ts src/renderer/src/components/ReaderView.tsx tests
@@ -232,12 +232,12 @@ git commit -m "feat: add sqlite v5 volume sources and locator bookmarks"
   - `clearEpubPackageCache(): void`
 - 依赖：`yauzl`、`fast-xml-parser`；dev：`yazl`、`@types/yauzl`、`@types/yazl`。
 
-- [ ] **Step 1: 安装依赖**
+- [x] **Step 1: 安装依赖**
 
 Run: `npm install yauzl fast-xml-parser && npm install -D yazl @types/yauzl @types/yazl`
 Expected: install succeeds.
 
-- [ ] **Step 2: 写失败测试**
+- [x] **Step 2: 写失败测试**
 
 `tests/helpers/epub.ts` 用 `yazl` 生成最小 EPUB：
 
@@ -265,15 +265,15 @@ writeEpub(filePath, {
 
 Run: `npm test -- tests/epubPackage.test.ts` → FAIL。
 
-- [ ] **Step 3: 实现 `epubPackage.ts`**
+- [x] **Step 3: 实现 `epubPackage.ts`**
 
 `yauzl.open` 用 Promise 包装；`readEpubEntry` 每次打开 zip、找到 entry、读流、关闭。`readEpubPackage` 缓存 `path + mtimeMs + size`。`fast-xml-parser` 配置 `ignoreAttributes: false`、`attributeNamePrefix: ''`，兼容 `@_href`/`href` 两种读法。OPF 路径相对 zip 根，manifest href 相对 OPF 目录；`resolveEpubPath` 用 `posix.normalize` 并拒绝 `..` 越界。
 
-- [ ] **Step 4: 运行测试**
+- [x] **Step 4: 运行测试**
 
 Run: `npm test -- tests/epubPackage.test.ts` → PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/main/epubPackage.ts tests/helpers/epub.ts tests/epubPackage.test.ts package.json package-lock.json
@@ -304,12 +304,12 @@ git commit -m "feat: parse epub packages"
 - EPUB `images` 模式：去掉首尾连续非图片/纯文字项，剩余每项恰好 1 张图且可见文字 ≤ 20 字符；页引用只包含保留页。`fixed`/`reflowable` 的 `pageRefs` 为空，`pageCount` 为完整 spine 长度。
 - issue 代码：`pdf-password`、`pdf-invalid`、`epub-drm`、`epub-invalid`、`epub-empty`。
 
-- [ ] **Step 1: 安装依赖**
+- [x] **Step 1: 安装依赖**
 
 Run: `npm install pdfjs-dist @napi-rs/canvas && npm install -D pdf-lib`
 Expected: install succeeds.
 
-- [ ] **Step 2: 写失败 PDF 元数据测试**
+- [x] **Step 2: 写失败 PDF 元数据测试**
 
 `tests/helpers/pdf.ts`：
 
@@ -332,11 +332,11 @@ export async function writePdf(
 
 Run: `npm test -- tests/pdfDocument.test.ts` → FAIL。
 
-- [ ] **Step 3: 实现 `pdfGlobals.ts` 与 `pdfDocument.ts`**
+- [x] **Step 3: 实现 `pdfGlobals.ts` 与 `pdfDocument.ts`**
 
 `pdfGlobals.ts` 在导入 pdfjs 前把 `@napi-rs/canvas` 的 `DOMMatrix`、`ImageData`、`Path2D` 挂到 `globalThis`（只在缺失时）。`pdfDocument.ts` 用 `import('pdfjs-dist/legacy/build/pdf.mjs')`，`getDocument({ data, isEvalSupported: false, useSystemFonts: true })`；按 `path + mtimeMs + size` 缓存 document，重新打开前 `destroy()` 旧文档。捕获 `PasswordException` 映射 issue。
 
-- [ ] **Step 4: 写失败 documentScanner 测试**
+- [x] **Step 4: 写失败 documentScanner 测试**
 
 `tests/documentScanner.test.ts` 断言：
 
@@ -351,16 +351,16 @@ Run: `npm test -- tests/pdfDocument.test.ts` → FAIL。
 
 Run: `npm test -- tests/documentScanner.test.ts` → FAIL。
 
-- [ ] **Step 5: 实现 `documentScanner.ts`**
+- [x] **Step 5: 实现 `documentScanner.ts`**
 
 PDF 分支用 `getPdfPageCount` 和 `pdfPageRef`；EPUB 分支用 `readEpubPackage`、`readEpubEntry`、`extractImageHrefs`、`visibleText`。模式判定按设计第 7.3 节。`coverPath`：PDF 第 0 页；EPUB 优先 `epubCoverRef(file)`（OPF 有 cover），`images` 模式无 OPF cover 时用第一张保留页图，`fixed/reflowable` 无 cover 时为 null。
 
-- [ ] **Step 6: 运行测试**
+- [x] **Step 6: 运行测试**
 
 Run: `npm test -- tests/pdfDocument.test.ts tests/documentScanner.test.ts tests/epubPackage.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add src/main/pdfGlobals.ts src/main/pdfDocument.ts src/main/documentScanner.ts tests/helpers/pdf.ts tests/pdfDocument.test.ts tests/documentScanner.test.ts package.json package-lock.json
@@ -387,7 +387,7 @@ git commit -m "feat: inspect pdf and epub volumes"
 - `applyScan` 使用 `scanned.pageCount` 写 `page_count`，写 `kind/epub_mode/issue/cover_path`；`reader='epub'` 卷没有页引用也保留非 0 页数。
 - `relinkComic` 更新来源字段；EPUB 阅读器卷保留原 `progress`/`locator`，图片/PDF 仍按页数重算进度。
 
-- [ ] **Step 1: 写失败扫描器测试**
+- [x] **Step 1: 写失败扫描器测试**
 
 在 `tests/scannerService.test.ts`：
 
@@ -401,11 +401,11 @@ git commit -m "feat: inspect pdf and epub volumes"
 
 Run: `npm test -- tests/scannerService.test.ts` → FAIL。
 
-- [ ] **Step 2: 实现扫描器**
+- [x] **Step 2: 实现扫描器**
 
 `listDir` 增加 `documents`（`.pdf`/`.epub`，大小写不敏感，跳过隐藏/符号链接）。`scanWatchedRoot` 对每个目录先生成图片卷，再 `for (doc of documents) out.push(await docComicForFile(doc))`。`docComicForFile` 调 `inspectDocument`，`seriesPath = dirname(file)`。`rescanDirs` 同样处理并去重。`scanVolumePath` 对文件判断文档扩展名，对目录走 `scanComicFolder`。`hasSupportedVolumeSource` 对文件判断文档扩展名且存在，对目录判断 `hasSupportedImages`。
 
-- [ ] **Step 3: 写失败 store 测试**
+- [x] **Step 3: 写失败 store 测试**
 
 在 `tests/libraryStore.test.ts`：
 
@@ -419,18 +419,18 @@ Run: `npm test -- tests/scannerService.test.ts` → FAIL。
 
 Run: `npm test -- tests/libraryStore.test.ts` → FAIL。
 
-- [ ] **Step 4: 实现 store**
+- [x] **Step 4: 实现 store**
 
 `ComicRow` 已含新列；`applyScan` 的 `update`/`insert` 写 `kind/epub_mode/issue/page_count`。封面选择：旧封面仍在新 `imagePaths` 中则保留，否则 `scanned.coverPath ?? imagePaths[0] ?? null`。`deletePages` 后只在 `imagePaths` 非空时插入。缺失判定用 `hasSupportedVolumeSource`。
 
 `relinkComic` 按设计更新字段；把原来 `scanned.imagePaths.length === 0` 的拒绝改成 `scanned.pageCount === 0`，否则 EPUB 阅读器卷永远无法重定位。EPUB 阅读器卷保留原 `progress`/`locator`，只把 `lastPageIndex` clamp 到新 `pageCount - 1`；图片/PDF 仍按页数重算。`RelinkFailureReason` 的 `no-images` 文案同步改成“所选位置没有可读页面”。
 
-- [ ] **Step 5: 运行测试与类型检查**
+- [x] **Step 5: 运行测试与类型检查**
 
 Run: `npm test -- tests/scannerService.test.ts tests/libraryStore.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/main/scannerService.ts src/main/libraryStore.ts tests/scannerService.test.ts tests/libraryStore.test.ts
@@ -457,7 +457,7 @@ git commit -m "feat: scan pdf and epub volumes"
 - 缓存键：`sha256(keyParts.join('\0'))`；写入临时文件后 rename；同键并发用 Map<string, Promise<string>> 去重。
 - PDF 渲染：`MAX_DOCUMENT_HEIGHT = 16383`，PNG → `sharp(...).webp({ quality: 88 })`；输出尺寸取 canvas 宽高。
 
-- [ ] **Step 1: 写失败缓存测试**
+- [x] **Step 1: 写失败缓存测试**
 
 `tests/assetCache.test.ts`：
 
@@ -468,11 +468,11 @@ git commit -m "feat: scan pdf and epub volumes"
 
 Run: `npm test -- tests/assetCache.test.ts` → FAIL。
 
-- [ ] **Step 2: 实现 `assetCache.ts`**
+- [x] **Step 2: 实现 `assetCache.ts`**
 
 默认目录用 `join(tmpdir(), 'itsuka-asset-cache')`，主进程启动时覆盖。`mkdirSync(..., { recursive: true })`；临时名加 `process.pid + random`；`renameSync`。读缓存前 `existsSync`。
 
-- [ ] **Step 3: 写失败 PDF 渲染测试**
+- [x] **Step 3: 写失败 PDF 渲染测试**
 
 `tests/pdfRenderer.test.ts`：
 
@@ -484,16 +484,16 @@ Run: `npm test -- tests/assetCache.test.ts` → FAIL。
 
 Run: `npm test -- tests/pdfRenderer.test.ts` → FAIL。
 
-- [ ] **Step 4: 实现 `pdfRenderer.ts`**
+- [x] **Step 4: 实现 `pdfRenderer.ts`**
 
 用 `getPdfDocument` 取页；`page.getViewport({ scale })`；`createCanvas(Math.ceil(vw), Math.ceil(vh))`；`page.render({ canvasContext: ctx, viewport })`；`canvas.toBuffer('image/png')`。`scale = min(width / viewport.width, MAX_HEIGHT / viewport.height)`。`cachedWebp` 的 key 包含文件 `mtimeMs/size/page/width`。
 
-- [ ] **Step 5: 运行测试**
+- [x] **Step 5: 运行测试**
 
 Run: `npm test -- tests/assetCache.test.ts tests/pdfRenderer.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/main/assetCache.ts src/main/pdfRenderer.ts tests/assetCache.test.ts tests/pdfRenderer.test.ts
@@ -528,7 +528,7 @@ git commit -m "feat: render and cache pdf pages"
 - `comic://f` 仍服务图片；`comic://d` 服务文档/封面，支持 `?tile=N` 和 `?w=480`；`?w` 范围 1–4096。
 - 主进程启动时 `configureAssetCache(join(app.getPath('userData'), 'page-cache'))`，`installComicProtocol({ hasPage: p => store.hasPage(p), hasCover: p => store.hasCover(p) })`。
 
-- [ ] **Step 1: 写失败 EPUB 提取测试**
+- [x] **Step 1: 写失败 EPUB 提取测试**
 
 `tests/epubReader.test.ts`：
 
@@ -539,11 +539,11 @@ git commit -m "feat: render and cache pdf pages"
 
 Run: `npm test -- tests/epubReader.test.ts` → FAIL。
 
-- [ ] **Step 2: 实现 `epubReader.ts`**
+- [x] **Step 2: 实现 `epubReader.ts`**
 
 用 `readEpubPackage` + `readEpubEntry`。spine item 是图片直接读；XHTML/SVG 用 `extractImageHrefs` 取第一个，按 spine 项目录解析。`sharp(buffer, { density: 150 }).rotate().webp({ quality: 88 }).toBuffer()`，用 `sharp(...).metadata()` 返回宽高；封面 `resize({ width: 480, withoutEnlargement: true })`。函数只返回 WebP data + 尺寸，缓存由 `pageSource` 调 `cachedWebp` 做，避免两处重复缓存。
 
-- [ ] **Step 3: 写失败 pageSource 测试**
+- [x] **Step 3: 写失败 pageSource 测试**
 
 `tests/pageSource.test.ts`：
 
@@ -556,11 +556,11 @@ Run: `npm test -- tests/epubReader.test.ts` → FAIL。
 
 Run: `npm test -- tests/pageSource.test.ts` → FAIL。
 
-- [ ] **Step 4: 实现 `pageSource.ts`**
+- [x] **Step 4: 实现 `pageSource.ts`**
 
 `parseAssetRef` 分派：pdf → `renderPdfPage` / `getPdfPageSize`；epub → `extractEpubPage` + `cachedWebp`（宽度参数用 sharp resize）；epubcover → `extractEpubCover`。切片用现有 `sliceImage(filePath, tile)`。图片路径走 `getImageSize`。
 
-- [ ] **Step 5: 写失败协议测试**
+- [x] **Step 5: 写失败协议测试**
 
 `tests/comicRequest.test.ts`：
 
@@ -577,16 +577,16 @@ Run: `npm test -- tests/pageSource.test.ts` → FAIL。
 
 Run: `npm test -- tests/comicRequest.test.ts tests/comicProtocol.test.ts` → FAIL。
 
-- [ ] **Step 6: 实现协议与主进程接线**
+- [x] **Step 6: 实现协议与主进程接线**
 
 `comicProtocol` 的 `f` 分支保持现状但用 `access.hasPage`；`d` 分支校验 `hasPage || hasCover`，tile 走 `getAssetSlice`，否则 `resolveAsset` 后用 `net.fetch(pathToFileURL(filePath))`。`parseComicRequest` 用 `URL` + `decodeURIComponent`，非法编码返回 400。
 
-- [ ] **Step 7: 运行测试**
+- [x] **Step 7: 运行测试**
 
 Run: `npm test -- tests/epubReader.test.ts tests/pageSource.test.ts tests/comicRequest.test.ts tests/comicProtocol.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add src/main/epubReader.ts src/main/pageSource.ts src/main/comicRequest.ts src/main/comicProtocol.ts src/main/index.ts tests
@@ -615,7 +615,7 @@ git commit -m "feat: serve pdf and epub pages through comic protocol"
 - `page:size` 接受页面引用，`store.hasPage(ref)` 后调 `getAssetSize`。
 - `bookmarks:toggle`/`progress:save` 传 locator/label。
 
-- [ ] **Step 1: 写失败 IPC 测试**
+- [x] **Step 1: 写失败 IPC 测试**
 
 在 `tests/ipc.test.ts` 增加：
 
@@ -632,20 +632,20 @@ git commit -m "feat: serve pdf and epub pages through comic protocol"
 
 Run: `npm test -- tests/ipc.test.ts` → FAIL。
 
-- [ ] **Step 2: 实现 `ipc.ts`**
+- [x] **Step 2: 实现 `ipc.ts`**
 
 `comic:open` 先取 `comic`，按上表算 reader；`nextVolume` 用 `series.volumes.slice(index+1).find(v => !v.isMissing && !v.issue)`。`comic:readEpub` 用 `readFile`；`Buffer` 转 `ArrayBuffer` 时按 `byteOffset/byteLength` 切片。`comic:relink` 通过快照找 missing 卷的 `kind` 决定 dialog 属性。`page:size` 用 `getAssetSize`。`toggleBookmark`/`saveProgress` 校验 locator 是 string 或 null。
 
-- [ ] **Step 3: 更新 preload 与主进程**
+- [x] **Step 3: 更新 preload 与主进程**
 
 `preload` 的 `readEpub`、`toggleBookmark`、`saveProgress` 参数与 IPC 对齐。`main/index.ts` 无需额外处理（Task 7 已接线缓存/协议）。
 
-- [ ] **Step 4: 运行测试**
+- [x] **Step 4: 运行测试**
 
 Run: `npm test -- tests/ipc.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/main/ipc.ts src/preload/index.ts src/main/index.ts tests/ipc.test.ts
@@ -672,11 +672,11 @@ git commit -m "feat: open pdf and epub volumes"
 - `useImageFallback(path, opts?: { width?: number })`：第一次 `comicUrl(path, { width })`，失败后 `comicUrl(path, { tile: 0, width })`。
 - 所有封面使用 `useImageFallback(path, { width: 480 })` 或 `comicUrl(path, { width: 480 })`。
 
-- [ ] **Step 1: 改 `ReaderPage`**
+- [x] **Step 1: 改 `ReaderPage`**
 
 用 `comicUrl(path, { tile })`；增加 `localSize` 和 `effectiveSize = size ?? localSize`；`tall` 用 `effectiveSize`。普通（非切片）图片 `onLoad` 取 `naturalWidth/naturalHeight` 调 `onSize`；切片分支不调 `onSize`，否则会把整页高度覆盖成 8192。`onError` 保持失败占位。对于 `isDocRef(path)` 且无 `size`，`useEffect` 调 `api.getPageSize(path)`，成功后 `setLocalSize` + `onSize`。
 
-- [ ] **Step 2: 改 `ReaderView` 探测**
+- [x] **Step 2: 改 `ReaderView` 探测**
 
 在尺寸探测 effect 里读取 `detail.kind`：
 
@@ -689,17 +689,17 @@ const near = isDocumentVolume
 
 文档卷只 `probe(target)` 和 `near`，不做 `rest` 全量循环；图片卷保持现有逻辑。`probe` 对 `isDocRef(index)` 直接 `await api.getPageSize(ref)` 并 `apply`，不创建 `<img>`；图片卷仍用 `<img>` 探测。`ReaderPage` 的 `onSize` 更新 `aspects`/`pageSizes`。
 
-- [ ] **Step 3: 改封面组件**
+- [x] **Step 3: 改封面组件**
 
 `SeriesCard`、`Coverflow`、`LibraryView` 的 ContinueCard、`SeriesVolumesDialog` 的 VolumeThumb 都改用 `useImageFallback(path, { width: 480 })` 或 `comicUrl(path, { width: 480 })`。删除各自的 `failed` state/`useEffect`（保留 `useImageFallback` 的失败占位）。
 
-- [ ] **Step 4: 类型检查与构建**
+- [x] **Step 4: 类型检查与构建**
 
 Run: `npm run typecheck` → PASS。
 Run: `npm run build` → PASS。
 手动打开图片卷确认封面、滚动、双页、超高图未回退。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/renderer/src/components/ReaderPage.tsx src/renderer/src/components/ReaderView.tsx src/renderer/src/lib/useImageFallback.ts src/renderer/src/components/SeriesCard.tsx src/renderer/src/components/Coverflow.tsx src/renderer/src/components/LibraryView.tsx src/renderer/src/components/SeriesVolumesDialog.tsx
@@ -731,34 +731,34 @@ git commit -m "feat: adapt page reader for document refs"
 - 视觉：复用阅读器深色底/茶色/顶部底部渐变/进度条；chrome 常显，内容区避开顶部 98px/底部 84px。
 - `App.tsx`：`detail.reader === 'epub'` 渲染 `EpubReaderView`，否则 `ReaderView`；`openVolume` 返回 null 时设置一条短暂提示。
 
-- [ ] **Step 1: 安装 epubjs**
+- [x] **Step 1: 安装 epubjs**
 
 Run: `npm install epubjs`
 Expected: install succeeds；若包不带类型，安装 `@types/epubjs`。
 
-- [ ] **Step 2: 写最小加载/渲染**
+- [x] **Step 2: 写最小加载/渲染**
 
 先实现 loading/error、`book.open`、`renderTo`、初始 `display`、`book.destroy()`。用文字 EPUB fixture 手动确认能显示正文。
 
-- [ ] **Step 3: 加进度、目录、书签**
+- [x] **Step 3: 加进度、目录、书签**
 
 实现 `relocated`、locations、TOC 面板、书签切换/列表、`saveProgress` flush。手动确认刷新后回到同一位置。
 
-- [ ] **Step 4: 加字号、主题、方向、跳转**
+- [x] **Step 4: 加字号、主题、方向、跳转**
 
 实现 reflowable 字号/主题、fixed 方向、`G` 百分比跳转、键盘。fixed 不显示字号/主题。
 
-- [ ] **Step 5: 接入 App**
+- [x] **Step 5: 接入 App**
 
 `App.tsx` 根据 `detail.reader` 分支；`EpubReaderView` 的 `onExit` 回到书架并恢复焦点；`onOpenVolume` 与图片阅读器一致。
 
-- [ ] **Step 6: 类型检查与构建**
+- [x] **Step 6: 类型检查与构建**
 
 Run: `npm run typecheck` → PASS。
 Run: `npm run build` → PASS。
 手动用文字 EPUB/固定版式 EPUB 验证目录、字号、主题、方向、书签、下一卷、刷新恢复。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add src/renderer/src/components/EpubReaderView.tsx src/renderer/src/App.tsx electron.vite.config.ts src/renderer/src/api.ts package.json package-lock.json
@@ -789,7 +789,7 @@ git commit -m "feat: add reflowable epub reader"
 - `SeriesVolumesDialog`：issue 卷显示类型标签 + `无法打开`，主按钮禁用；`handleOpen` 检查 `isMissing || issue`；缺失卷重定位仍可用；封面走 480 宽。
 - `Coverflow`：issue 卷置灰但可选中；中间封面点击不打开。
 
-- [ ] **Step 1: 写失败 `continueTarget` 测试**
+- [x] **Step 1: 写失败 `continueTarget` 测试**
 
 在 `tests/seriesView.test.ts`：
 
@@ -806,27 +806,27 @@ expect(continueTarget(custom)?.index).toBe(0)
 
 Run: `npm test -- tests/seriesView.test.ts` → FAIL。
 
-- [ ] **Step 2: 改 `seriesView.ts`**
+- [x] **Step 2: 改 `seriesView.ts`**
 
 删除 `sortedVolumes` 的标题排序，直接用 `series.volumes.map((volume,index)=>...)`。`available` 过滤 `!isMissing && !issue`。其余逻辑不变。
 
-- [ ] **Step 3: 加 `issueDisplayLabel` / `seriesHasIssue`**
+- [x] **Step 3: 加 `issueDisplayLabel` / `seriesHasIssue`**
 
 放在 `src/shared/comicMeta.ts` 或 `seriesView.ts`（保持现有导出风格；`issueDisplayLabel` 放 `comicMeta`，`seriesHasIssue` 放 `seriesView`）。
 
-- [ ] **Step 4: 改 UI**
+- [x] **Step 4: 改 UI**
 
 按 Interfaces 修改 `SeriesCard`、`LibraryView`、`SeriesVolumesDialog`、`Coverflow`。所有封面宽度 480；`aria-label` 包含类型/无法打开状态。
 
 同时更新设置页和空书架文案：“一个系列文件夹下，每个直接包含图片的子文件夹、单个 PDF 或单个 EPUB 都会被识别为一卷；文件夹本身直接包含这些内容时视为单卷系列。” 把 `RELINK_MESSAGES['no-images']` 改成“所选位置没有可读页面。”
 
-- [ ] **Step 5: 运行测试与类型检查**
+- [x] **Step 5: 运行测试与类型检查**
 
 Run: `npm test -- tests/seriesView.test.ts` → PASS。
 Run: `npm run typecheck` → PASS。
 Run: `npm run build` → PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/shared/seriesView.ts src/shared/comicMeta.ts src/renderer/src/components/SeriesCard.tsx src/renderer/src/components/LibraryView.tsx src/renderer/src/components/SeriesVolumesDialog.tsx src/renderer/src/components/Coverflow.tsx src/renderer/src/components/SettingsView.tsx tests/seriesView.test.ts
@@ -847,7 +847,7 @@ git commit -m "feat: surface pdf and epub volume states"
 - `asarUnpack` 增加 `node_modules/@napi-rs/**`、`node_modules/pdfjs-dist/cmaps/**`、`node_modules/pdfjs-dist/standard_fonts/**`。
 - README 增加 PDF/EPUB、混合卷、文字阅读器、缓存位置、DRM/重排限制。
 
-- [ ] **Step 1: 打包配置**
+- [x] **Step 1: 打包配置**
 
 修改 `electron-builder.yml`：
 
@@ -860,7 +860,7 @@ asarUnpack:
   - node_modules/pdfjs-dist/standard_fonts/**
 ```
 
-- [ ] **Step 2: 建验收夹具**
+- [x] **Step 2: 建验收夹具**
 
 在 `ITSUKA_FIXTURE_ROOT` 下建混合系列：
 
@@ -871,7 +871,7 @@ asarUnpack:
 - 固定版式但含文字/矢量排版的 EPUB。
 - 一个损坏 PDF 或加密 EPUB。
 
-- [ ] **Step 3: 开发模式手工验收**
+- [x] **Step 3: 开发模式手工验收**
 
 逐项检查：
 
@@ -883,18 +883,18 @@ asarUnpack:
 - issue 卷：显示无法打开，主按钮禁用，下一卷跳过。
 - 打开 1000 页 PDF 时首屏不预渲染整本（观察 CPU/内存/网络请求）。
 
-- [ ] **Step 4: 命令门禁**
+- [x] **Step 4: 命令门禁**
 
 Run: `npm test` → 全部通过。
 Run: `npm run typecheck` → 通过。
 Run: `npm run build` → 通过。
 Run: `npm run dist` → 成功。
 
-- [ ] **Step 5: 打包版验收**
+- [x] **Step 5: 打包版验收**
 
 用 `dist/mac-arm64/ItsukaComic.app/Contents/MacOS/ItsukaComic` + 独立 `ITSUKA_DATA_DIR` 启动，重复 Step 3 的 PDF/EPUB 主路径；确认 `app.asar.unpacked` 下有 `@napi-rs`、`sharp`、`pdfjs-dist` 资源。
 
-- [ ] **Step 6: README 与设计文档**
+- [x] **Step 6: README 与设计文档**
 
 README 增加：
 
@@ -907,7 +907,7 @@ README 增加：
 
 设计文档状态改为“已确认”，记录与实现的差异（如固定版式方向控制、continueTarget 修正）。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add electron-builder.yml README.md docs/superpowers/specs/2026-11-28-pdf-epub-support-design.md

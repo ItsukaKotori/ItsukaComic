@@ -171,10 +171,14 @@ export function EpubReaderView(props: {
       try {
         const data = await api.readEpub(detail.folderPath)
         if (!data) throw new Error('missing epub')
+        if (cancelled) return
         book = ePub(data)
         bookRef.current = book
         await book.ready
-        if (cancelled) return
+        if (cancelled) {
+          if (book.isOpen) book.destroy()
+          return
+        }
 
         const navigation = await book.loaded.navigation.catch(() => null)
         if (navigation) setToc(flattenToc(navigation.toc))
@@ -252,6 +256,9 @@ export function EpubReaderView(props: {
 
         if (detail.locator) {
           await rendition.display(detail.locator).catch(() => rendition!.display())
+        } else if (fixed) {
+          const section = book.spine.get(detail.lastPageIndex)
+          await rendition.display(section?.href).catch(() => rendition!.display())
         } else if (detail.progress > 0) {
           await book.locations.generate(1600)
           if (cancelled) return
@@ -285,10 +292,11 @@ export function EpubReaderView(props: {
 
     return () => {
       cancelled = true
+      flushSave()
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       rendition?.destroy()
-      book?.destroy()
+      if (book?.isOpen) book.destroy()
       renditionRef.current = null
       bookRef.current = null
     }

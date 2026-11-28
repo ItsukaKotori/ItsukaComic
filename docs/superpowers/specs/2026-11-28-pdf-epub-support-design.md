@@ -483,6 +483,12 @@ interface ScannedComic {
 - 固定版式 EPUB 使用 `spread: 'none'`：`spread: 'auto'` 下 epub.js 的首张 pre-paginated 页面可能把 `next()`/location 卡在空白跨页；单页模式更可靠，宽跨页仍可作为一张宽图显示。
 - 固定版式 EPUB 不生成 `book.locations`：locations 处理会 unload section，破坏固定版式的翻页；固定版式使用目录和上一页/下一页，`G` 显示提示。
 - 文字 EPUB 的进度用「spine 索引 + 当前章内页比例 / spine 总数」计算；小书用 `locations.percentageFromCfi` 会把最后一章开头算成 100%。CFI 仍是精确续读定位。
+- PDF 尺寸与渲染共用 `fitPageSize`，四舍五入并夹紧到 16383px；避免 `Math.ceil` 把上限算成 16384 导致 WebP 编码失败。
+- EPUB 图片模式只在图片范围外没有实质文字时启用；`visibleText` 会去掉 `<head>`，避免标题文字把纯图片页误判成排版页。
+- PDF/EPUB 缓存把整个渲染/提取过程放进 `cachedWebp` 的 producer，缓存命中时不再做重活；并发请求共用同一个 in-flight Promise。
+- pdf.js 的 CMaps/标准字体通过 `configurePdfjsAssets` 配置：开发指向 `node_modules/pdfjs-dist`，打包指向 `app.asar.unpacked`。
+- CSP 的 `style-src` 也允许 `blob:`，避免 epub.js 重写的外部 CSS 被拦截。
+- 固定版式无 locator 时按 `lastPageIndex` 映射 spine href，不生成 locations；卸载时 flush 进度并销毁晚创建的 book。
 - epub.js 阅读器的键盘事件同时监听窗口和 rendition iframe；另外提供可见的上一页/下一页按钮，避免焦点落在 iframe 时无法翻页。
 - `page-progression-direction` 作为固定版式方向的第一优先级；本卷 localStorage 覆盖其后；epub.js 元数据未暴露方向时回退右开。
 - CSP 增加 `blob:`/`data:` 的 frame/connect/font 来源，供 epub.js 的 blob iframe 与位置索引请求使用；内容仍来自本地 EPUB。

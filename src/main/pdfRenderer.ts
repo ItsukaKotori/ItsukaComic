@@ -3,7 +3,7 @@ import { statSync } from 'fs'
 import { createCanvas } from '@napi-rs/canvas'
 import sharp from 'sharp'
 import { cachedWebp } from './assetCache'
-import { getPdfDocument, MAX_DOCUMENT_HEIGHT } from './pdfDocument'
+import { fitPageSize, getPdfDocument } from './pdfDocument'
 
 const DEFAULT_PAGE_WIDTH = 1600
 
@@ -29,29 +29,23 @@ export async function renderPdfPage(
     const page = await doc.getPage(pageIndex + 1)
     const base = page.getViewport({ scale: 1 })
     if (base.width <= 0 || base.height <= 0) return null
-    const scale = Math.min(
-      width / base.width,
-      MAX_DOCUMENT_HEIGHT / base.height
-    )
-    const viewport = page.getViewport({ scale })
-    const canvas = createCanvas(
-      Math.max(1, Math.ceil(viewport.width)),
-      Math.max(1, Math.ceil(viewport.height))
-    )
-    const context = canvas.getContext('2d')
-    await page.render({
-      canvasContext: context as never,
-      viewport
-    }).promise
-
-    const png = canvas.toBuffer('image/png')
-    const webp = await sharp(png).webp({ quality: 88 }).toBuffer()
+    const fitted = fitPageSize(base.width, base.height, width)
     const stat = statSync(filePath)
     const cachePath = await cachedWebp(
       ['pdf', filePath, stat.mtimeMs, stat.size, pageIndex, width],
-      async () => webp
+      async () => {
+        const viewport = page.getViewport({ scale: fitted.scale })
+        const canvas = createCanvas(fitted.width, fitted.height)
+        const context = canvas.getContext('2d')
+        await page.render({
+          canvasContext: context as never,
+          viewport
+        }).promise
+        const png = canvas.toBuffer('image/png')
+        return sharp(png).webp({ quality: 88 }).toBuffer()
+      }
     )
-    return { filePath: cachePath, width: canvas.width, height: canvas.height }
+    return { filePath: cachePath, width: fitted.width, height: fitted.height }
   } catch {
     return null
   }

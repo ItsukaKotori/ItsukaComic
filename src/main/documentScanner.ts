@@ -137,8 +137,18 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
   let lastImage = contents.length - 1
   while (lastImage >= 0 && contents[lastImage].imagePath === null) lastImage--
   const retained = contents.slice(firstImage, lastImage + 1)
+  const outside = [
+    ...contents.slice(0, firstImage),
+    ...contents.slice(lastImage + 1)
+  ]
+  // 只跳过首尾的短空白/标题页；如果图片范围外还有实质文字，就不能把它
+  // 当成纯图片漫画，否则用户只能看到封面或很少几页。
+  const outsideHasSubstantialText = outside.some(
+    content => content.text.length > TEXT_OVERLAY_LIMIT
+  )
 
   const imageOnly =
+    !outsideHasSubstantialText &&
     retained.length > 0 &&
     retained.every(
       content =>

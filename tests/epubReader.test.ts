@@ -115,6 +115,23 @@ describe('extractEpubCover', () => {
     expect((await sharp(cover!.data).metadata()).format).toBe('webp')
   })
 
+  it('caps very tall covers before webp encoding', async () => {
+    const file = await makeBook({
+      spine: ['p1.xhtml'],
+      cover: 'cover.jpg',
+      coverImage: await png(320, 18000),
+      pages: {
+        'OEBPS/p1.xhtml': '<html><body><img src="images/1.png"/></body></html>'
+      }
+    })
+    const cover = await extractEpubCover(file)
+    expect(cover).not.toBeNull()
+    expect(cover!.width).toBeLessThanOrEqual(480)
+    expect(cover!.height).toBeLessThanOrEqual(16383)
+    expect(cover!.width / cover!.height).toBeCloseTo(320 / 18000, 3)
+    expect((await sharp(cover!.data).metadata()).format).toBe('webp')
+  })
+
   it('returns null when there is no cover or the zip is broken', async () => {
     const noCover = await makeBook({
       spine: ['p1.xhtml'],

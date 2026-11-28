@@ -38,6 +38,15 @@ interface CachedDocument {
 
 const cache = new Map<string, CachedDocument>()
 let pdfjsPromise: Promise<PdfjsModule> | null = null
+let pdfjsAssets: { cMapUrl?: string; standardFontDataUrl?: string } = {}
+
+/** 主进程启动时配置 pdfjs 的 CMaps/标准字体；Node 下使用文件路径 */
+export function configurePdfjsAssets(assets: {
+  cMapUrl?: string
+  standardFontDataUrl?: string
+}): void {
+  pdfjsAssets = { ...assets }
+}
 
 function loadPdfjs(): Promise<PdfjsModule> {
   if (!pdfjsPromise) {
@@ -79,7 +88,13 @@ async function openDocument(filePath: string): Promise<OpenResult> {
       data,
       isEvalSupported: false,
       useSystemFonts: true,
-      verbosity: 0
+      verbosity: 0,
+      ...(pdfjsAssets.cMapUrl
+        ? { cMapUrl: pdfjsAssets.cMapUrl, cMapPacked: true }
+        : {}),
+      ...(pdfjsAssets.standardFontDataUrl
+        ? { standardFontDataUrl: pdfjsAssets.standardFontDataUrl }
+        : {})
     })
     const doc = await task.promise
     cache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, doc, task })
@@ -111,6 +126,38 @@ export async function getPdfIssue(
   return result.ok ? null : result.issue
 }
 
+export interface FittedPage {
+  scale: number
+  width: number
+  height: number
+}
+
+/** pdf.js viewport 的整数像素尺寸；四舍五入并夹紧，避免 16384 触发 WebP 上限 */
+export function fitPageSize(
+  baseWidth: number,
+  baseHeight: number,
+  targetWidth = DEFAULT_PAGE_WIDTH
+): FittedPage {
+  if (baseWidth <= 0 || baseHeight <= 0) {
+    return { scale: 1, width: 1, height: 1 }
+  }
+  let scale = Math.min(targetWidth / baseWidth, MAX_DOCUMENT_HEIGHT / baseHeight)
+  let width = Math.max(1, Math.round(baseWidth * scale))
+  let height = Math.max(1, Math.round(baseHeight * scale))
+
+  if (height > MAX_DOCUMENT_HEIGHT) {
+    height = MAX_DOCUMENT_HEIGHT
+    scale = height / baseHeight
+    width = Math.max(1, Math.round(baseWidth * scale))
+  }
+  if (width > MAX_DOCUMENT_HEIGHT) {
+    width = MAX_DOCUMENT_HEIGHT
+    scale = width / baseWidth
+    height = Math.max(1, Math.round(baseHeight * scale))
+  }
+  return { scale, width, height }
+}
+
 export async function getPdfPageSize(
   filePath: string,
   pageIndex: number,
@@ -125,20 +172,8 @@ export async function getPdfPageSize(
     const page = await result.doc.getPage(pageIndex + 1)
     const viewport = page.getViewport({ scale: 1 })
     if (viewport.width <= 0 || viewport.height <= 0) return null
-    const scale = Math.min(
-      width / viewport.width,
-      MAX_DOCUMENT_HEIGHT / viewport.height
-    )
-    let height = Math.max(1, Math.round(viewport.height * scale))
-    let renderedWidth = Math.max(1, Math.round(viewport.width * scale))
-    if (height > MAX_DOCUMENT_HEIGHT) {
-      height = MAX_DOCUMENT_HEIGHT
-      renderedWidth = Math.max(
-        1,
-        Math.round((height * viewport.width) / viewport.height)
-      )
-    }
-    return { width: renderedWidth, height }
+    const fitted = fitPageSize(viewport.width, viewport.height, width)
+    return { width: fitted.width, height: fitted.height }
   } catch {
     return null
   }

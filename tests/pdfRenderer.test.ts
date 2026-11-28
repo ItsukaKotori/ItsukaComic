@@ -56,6 +56,14 @@ describe('pdfRenderer', { timeout: 20000 }, () => {
     expect(rendered!.width / rendered!.height).toBeCloseTo(300 / 9000, 3)
   })
 
+  it('renders a page whose capped height rounds to 16384', async () => {
+    const file = join(makeTempRoot(), 'rounding.pdf')
+    await writePdf(file, [{ width: 100, height: 1580 }])
+    const rendered = await renderPdfPage(file, 0)
+    expect(rendered).not.toBeNull()
+    expect(rendered!.height).toBeLessThanOrEqual(MAX_DOCUMENT_HEIGHT)
+  })
+
   it('returns null for out-of-range pages and invalid files', async () => {
     const file = join(makeTempRoot(), 'one.pdf')
     await writePdf(file, [{ width: 200, height: 300 }])

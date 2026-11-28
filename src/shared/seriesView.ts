@@ -103,7 +103,11 @@ export function continueTarget(series: SeriesSummary): ContinueTarget | null {
     if (volumes[index].isFinished && !volumes[index].isMissing) lastFinished = index
   }
   for (let index = lastFinished + 1; index < volumes.length; index++) {
-    if (!volumes[index].isMissing && !volumes[index].isFinished) {
+    if (
+      !volumes[index].isMissing &&
+      !volumes[index].issue &&
+      !volumes[index].isFinished
+    ) {
       return { volume: volumes[index], index }
     }
   }
