@@ -8,11 +8,7 @@ declare global {
 }
 
 export const api: ComicApi = window.comic
-
-export function comicUrl(path: string, tile?: number): string {
-  const base = `comic://f/${encodeURIComponent(path)}`
-  return tile === undefined ? base : `${base}?tile=${tile}`
-}
+export { comicUrl } from '@shared/pageRef'
 
 export function useLibrary(): { snapshot: LibrarySnapshot | null } {
   const [snapshot, setSnapshot] = useState<LibrarySnapshot | null>(null)
