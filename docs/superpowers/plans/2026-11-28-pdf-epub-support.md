@@ -300,7 +300,7 @@ git commit -m "feat: parse epub packages"
   - `interface DocumentScan { kind: 'pdf' | 'epub'; pageCount: number; pageRefs: string[]; coverPath: string | null; epubMode: EpubMode | null; issue: string | null }`
   - `inspectDocument(filePath: string): Promise<DocumentScan>`
   - `clearDocumentScanCache(): void`
-- PDF 页尺寸：viewport 宽高按 `width` 缩放，高度上限 `MAX_DOCUMENT_HEIGHT = 16384`；只算尺寸，不栅格化。
+- PDF 页尺寸：viewport 宽高按 `width` 缩放，高度上限 `MAX_DOCUMENT_HEIGHT = 16383`；只算尺寸，不栅格化。
 - EPUB `images` 模式：去掉首尾连续非图片/纯文字项，剩余每项恰好 1 张图且可见文字 ≤ 20 字符；页引用只包含保留页。`fixed`/`reflowable` 的 `pageRefs` 为空，`pageCount` 为完整 spine 长度。
 - issue 代码：`pdf-password`、`pdf-invalid`、`epub-drm`、`epub-invalid`、`epub-empty`。
 
@@ -326,7 +326,7 @@ export async function writePdf(
 
 - 2 页 PDF `getPdfPageCount === 2`。
 - 200×300 页 `getPdfPageSize(path, 0, 1000)` 返回 `{ width: 1000, height: 1500 }`。
-- 300×9000 页在默认宽度下高度被限制为 16384 以内，宽高比保持。
+- 300×9000 页在默认宽度下高度被限制为 16383 以内，宽高比保持。
 - 越界页、损坏 PDF 返回 null。
 - `clearPdfDocumentCache` 后重新读取仍正确。
 
@@ -455,7 +455,7 @@ git commit -m "feat: scan pdf and epub volumes"
   - `clearAssetCache(): void`
   - `renderPdfPage(filePath: string, pageIndex: number, width = 1600): Promise<{ filePath: string; width: number; height: number } | null>`
 - 缓存键：`sha256(keyParts.join('\0'))`；写入临时文件后 rename；同键并发用 Map<string, Promise<string>> 去重。
-- PDF 渲染：`MAX_DOCUMENT_HEIGHT = 16384`，PNG → `sharp(...).webp({ quality: 88 })`；输出尺寸取 canvas 宽高。
+- PDF 渲染：`MAX_DOCUMENT_HEIGHT = 16383`，PNG → `sharp(...).webp({ quality: 88 })`；输出尺寸取 canvas 宽高。
 
 - [ ] **Step 1: 写失败缓存测试**
 
@@ -477,7 +477,7 @@ Run: `npm test -- tests/assetCache.test.ts` → FAIL。
 `tests/pdfRenderer.test.ts`：
 
 - 2 页 PDF 第 0/1 页都能渲染，返回 WebP、尺寸与 `getPdfPageSize` 一致。
-- 300×9000 页返回高度 ≤ 16384，宽高比误差 < 1px。
+- 300×9000 页返回高度 ≤ 16383，宽高比误差 < 1px。
 - 越界页、损坏 PDF 返回 null。
 - 同一页第二次调用命中缓存（文件 mtime 不变，返回同一路径）。
 - 渲染结果不是空白（读取中心像素不是纯白/透明；可用 `sharp(...).stats()`）。

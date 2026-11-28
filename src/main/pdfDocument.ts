@@ -2,14 +2,19 @@ import './pdfGlobals'
 import { readFileSync, statSync } from 'fs'
 import type { PageSize } from '@shared/types'
 
-export const MAX_DOCUMENT_HEIGHT = 16384
+// WebP 单边上限是 16383px；比它再大 sharp 无法写出缓存
+export const MAX_DOCUMENT_HEIGHT = 16383
 const DEFAULT_PAGE_WIDTH = 1600
 
-interface PdfPage {
+export interface PdfPage {
   getViewport(params: { scale: number }): { width: number; height: number }
+  render(params: {
+    canvasContext: unknown
+    viewport: unknown
+  }): { promise: Promise<void> }
 }
 
-interface PdfDocument {
+export interface PdfDocument {
   numPages: number
   getPage(pageNumber: number): Promise<PdfPage>
   destroy(): Promise<void>
@@ -85,6 +90,13 @@ async function openDocument(filePath: string): Promise<OpenResult> {
     const password = name === 'PasswordException' || code === 1 || code === 2
     return { ok: false, issue: password ? 'pdf-password' : 'pdf-invalid' }
   }
+}
+
+export async function getPdfDocument(
+  filePath: string
+): Promise<PdfDocument | null> {
+  const result = await openDocument(filePath)
+  return result.ok ? result.doc : null
 }
 
 export async function getPdfPageCount(filePath: string): Promise<number | null> {

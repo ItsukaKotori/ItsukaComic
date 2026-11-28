@@ -232,7 +232,7 @@ interface ScannedComic {
 
 - 使用 `pdfjs-dist`（legacy build，Node 环境）+ `@napi-rs/canvas`。
 - 不启用 worker；主进程内渲染。
-- 默认渲染宽度 1600px；高度上限 16384px，超过则等比缩小，保证内存可控。
+- 默认渲染宽度 1600px；高度上限 16383px，超过则等比缩小，保证内存可控。
 - 页面尺寸：pdf.js `getPage` 的 viewport 计算宽高，不栅格化；`getPageSize` 对 PDF 走这条快路径。
 - 渲染结果 PNG → `sharp` 转 WebP（质量 88），写入缓存；返回缓存路径/尺寸。
 - 密码、损坏、超时返回 null，阅读器显示“这一页无法加载”。
