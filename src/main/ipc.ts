@@ -1,11 +1,12 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { readFile } from 'fs/promises'
 import { dirname } from 'path'
 import type { ComicMetadata, LibrarySnapshot, RelinkResult, SeriesMetadata } from '@shared/types'
 import { seriesDisplayAuthor, seriesDisplayTitle, volumeDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
-import { scanComicFolder, scanWatchedRoot } from './scannerService'
-import { getImageSize } from './imageSlicer'
+import { scanVolumePath, scanWatchedRoot } from './scannerService'
+import { getAssetSize } from './pageSource'
 
 export interface MainContext {
   store: LibraryStore
@@ -42,7 +43,14 @@ export function registerIpc(ctx: MainContext): void {
 
   ipcMain.handle('comic:open', (_e, folderPath: string) => {
     const comic = ctx.store.getComic(folderPath)
-    if (!comic || comic.isMissing || comic.imagePaths.length === 0) return null
+    if (
+      !comic ||
+      comic.isMissing ||
+      comic.issue !== null ||
+      comic.pageCount === 0
+    ) {
+      return null
+    }
     const series = ctx.store
       .getSnapshot()
       .series.find(item => item.seriesPath === comic.seriesPath)
@@ -50,11 +58,18 @@ export function registerIpc(ctx: MainContext): void {
       ? series.volumes.findIndex(volume => volume.folderPath === comic.folderPath)
       : 0
     const next = series && index >= 0
-      ? series.volumes.slice(index + 1).find(volume => !volume.isMissing) ?? null
+      ? series.volumes
+          .slice(index + 1)
+          .find(volume => !volume.isMissing && !volume.issue) ?? null
       : null
     const nextIndex = next && series
       ? series.volumes.findIndex(volume => volume.folderPath === next.folderPath)
       : -1
+    const reader =
+      comic.kind === 'epub' &&
+      (comic.epubMode === 'fixed' || comic.epubMode === 'reflowable')
+        ? 'epub'
+        : 'pages'
     return {
       folderPath: comic.folderPath,
       seriesPath: comic.seriesPath,
@@ -64,12 +79,12 @@ export function registerIpc(ctx: MainContext): void {
       author: series ? seriesDisplayAuthor(series) : '',
       kind: comic.kind,
       epubMode: comic.epubMode,
-      reader: 'pages',
+      reader,
       pageCount: comic.pageCount,
       progress: comic.progress,
       isFinished: comic.isFinished,
       locator: comic.locator,
-      imagePaths: comic.imagePaths,
+      imagePaths: reader === 'epub' ? [] : comic.imagePaths,
       lastPageIndex: comic.lastPageIndex,
       bookmarks: ctx.store.getBookmarks(comic.folderPath),
       nextVolume: next
@@ -78,6 +93,21 @@ export function registerIpc(ctx: MainContext): void {
             title: volumeDisplayTitle(next, Math.max(nextIndex, 0))
           }
         : null
+    }
+  })
+
+  ipcMain.handle('comic:readEpub', async (_e, folderPath: string) => {
+    if (typeof folderPath !== 'string' || !ctx.store.hasEpub(folderPath)) {
+      return null
+    }
+    try {
+      const buffer = await readFile(folderPath)
+      return buffer.buffer.slice(
+        buffer.byteOffset,
+        buffer.byteOffset + buffer.byteLength
+      ) as ArrayBuffer
+    } catch {
+      return null
     }
   })
 
@@ -149,9 +179,9 @@ export function registerIpc(ctx: MainContext): void {
     }
   )
 
-  ipcMain.handle('page:size', async (_e, filePath: string) => {
-    if (typeof filePath !== 'string' || !ctx.store.hasImage(filePath)) return null
-    return getImageSize(filePath)
+  ipcMain.handle('page:size', async (_e, pageRef: string) => {
+    if (typeof pageRef !== 'string' || !ctx.store.hasPage(pageRef)) return null
+    return getAssetSize(pageRef)
   })
 
   ipcMain.handle('comic:setCover', (_e, folderPath: string, pagePath: string) => {
@@ -171,15 +201,22 @@ export function registerIpc(ctx: MainContext): void {
       if (!comic) return { ok: false, reason: 'not-found' }
       if (!comic.isMissing) return { ok: false, reason: 'not-missing' }
 
+      const isDocument = comic.kind === 'pdf' || comic.kind === 'epub'
       const result = await dialog.showOpenDialog({
-        title: '选择这一卷的新文件夹',
-        properties: ['openDirectory'],
+        title: isDocument ? '选择这一卷的新文件' : '选择这一卷的新文件夹',
+        properties: isDocument ? ['openFile'] : ['openDirectory'],
+        filters:
+          comic.kind === 'pdf'
+            ? [{ name: 'PDF', extensions: ['pdf'] }]
+            : comic.kind === 'epub'
+              ? [{ name: 'EPUB', extensions: ['epub'] }]
+              : undefined,
         defaultPath: dirname(folderPath)
       })
       if (result.canceled || result.filePaths.length === 0) {
         return { ok: false, reason: 'canceled' }
       }
-      const scanned = scanComicFolder(result.filePaths[0])
+      const scanned = await scanVolumePath(result.filePaths[0])
       if (!scanned) return { ok: false, reason: 'no-images' }
 
       const outcome = ctx.store.relinkComic(folderPath, scanned)

@@ -1,14 +1,24 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { dialog } from 'electron'
-import type { Bookmark, ComicSummary, LibrarySnapshot, SeriesSummary } from '@shared/types'
+import type {
+  Bookmark,
+  ComicRecord,
+  ComicSummary,
+  LibrarySnapshot,
+  SeriesSummary
+} from '@shared/types'
+import { writeFileSync } from 'fs'
 import { join } from 'path'
 import sharp from 'sharp'
+import { pdfPageRef } from '@shared/pageRef'
 import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
+import { writePdf } from './helpers/pdf'
 
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const send = vi.fn()
-  return { handlers, send }
+  const assetSize = vi.fn()
+  return { handlers, send, assetSize }
 })
 
 vi.mock('electron', () => ({
@@ -21,6 +31,10 @@ vi.mock('electron', () => ({
   BrowserWindow: {
     getAllWindows: () => [{ webContents: { send: mocks.send } }]
   }
+}))
+
+vi.mock('../src/main/pageSource', () => ({
+  getAssetSize: mocks.assetSize
 }))
 
 import { registerIpc } from '../src/main/ipc'
@@ -54,6 +68,18 @@ function comicRecord(
     isFinished: false,
     isMissing,
     addedAt: '2026-01-01T00:00:00.000Z'
+  }
+}
+
+function fullComic(
+  folderPath: string,
+  overrides: Partial<ComicRecord> = {}
+): ComicRecord {
+  return {
+    ...comicRecord(folderPath, false, '/r/Series'),
+    imagePaths: [],
+    locator: null,
+    ...overrides
   }
 }
 
@@ -96,9 +122,9 @@ function makeCtx(lib: LibrarySnapshot) {
     reorderVolumes: vi.fn(() => true),
     getBookmarks: vi.fn((): Bookmark[] => []),
     toggleBookmark: vi.fn((): Bookmark[] => []),
-    hasPage: vi.fn(() => true),
-    hasCover: vi.fn(() => true),
-    hasEpub: vi.fn(() => true),
+    hasPage: vi.fn((_ref?: string) => true),
+    hasCover: vi.fn((_ref?: string) => true),
+    hasEpub: vi.fn((_path?: string) => true),
     hasImage: vi.fn(() => true)
   }
   const watcher = { watch: vi.fn() }
@@ -116,6 +142,8 @@ function makeCtx(lib: LibrarySnapshot) {
 beforeEach(() => {
   mocks.handlers.clear()
   mocks.send.mockClear()
+  mocks.assetSize.mockReset()
+  mocks.assetSize.mockResolvedValue({ width: 12, height: 34 })
   openDialog.mockReset()
 })
 
@@ -143,6 +171,7 @@ describe('registerIpc', () => {
     registerIpc(ctx)
     store.getComic.mockReturnValue({
       ...comic,
+      pageCount: 2,
       imagePaths: ['/r/Vol 1/1.webp', '/r/Vol 1/2.webp'],
       lastPageIndex: 3,
       locator: null
@@ -159,7 +188,7 @@ describe('registerIpc', () => {
       kind: 'images',
       epubMode: null,
       reader: 'pages',
-      pageCount: 0,
+      pageCount: 2,
       progress: 0,
       isFinished: false,
       locator: null,
@@ -370,10 +399,227 @@ describe('page size IPC', () => {
     })
       .png()
       .toFile(file)
-    const { ctx } = makeCtx(snapshot([]))
+    const { ctx, store } = makeCtx(snapshot([]))
     registerIpc(ctx)
+    store.hasPage.mockImplementation(ref => ref === file)
     const handler = mocks.handlers.get('page:size')!
     expect(await handler({}, file)).toEqual({ width: 12, height: 34 })
     expect(await handler({}, '/tmp/itsuka-missing-page.png')).toBeNull()
+  })
+})
+
+describe('document volume open IPC', () => {
+  it('opens pdf and epub-image volumes through the page reader', () => {
+    const pdfRef = pdfPageRef('/r/Book.pdf', 0)
+    const pdf = fullComic('/r/Book.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfRef]
+    })
+    const pdfSeries = seriesRecord('/r/Series', [pdf])
+    const pdfCtx = makeCtx(snapshot([pdf], [pdfSeries]))
+    registerIpc(pdfCtx.ctx)
+    pdfCtx.store.getComic.mockReturnValue(pdf)
+    expect(mocks.handlers.get('comic:open')!({}, '/r/Book.pdf')).toMatchObject({
+      kind: 'pdf',
+      reader: 'pages',
+      pageCount: 1,
+      imagePaths: [pdfRef]
+    })
+
+    mocks.handlers.clear()
+    const epub = fullComic('/r/Comic.epub', {
+      kind: 'epub',
+      epubMode: 'images',
+      pageCount: 2,
+      imagePaths: ['epub:/r/Comic.epub#0']
+    })
+    const epubCtx = makeCtx(snapshot([epub], [seriesRecord('/r/Series', [epub])]))
+    registerIpc(epubCtx.ctx)
+    epubCtx.store.getComic.mockReturnValue(epub)
+    expect(mocks.handlers.get('comic:open')!({}, '/r/Comic.epub')).toMatchObject({
+      kind: 'epub',
+      epubMode: 'images',
+      reader: 'pages',
+      pageCount: 2
+    })
+  })
+
+  it('opens reflowable epub volumes through the epub reader', () => {
+    const epub = fullComic('/r/Novel.epub', {
+      kind: 'epub',
+      epubMode: 'reflowable',
+      pageCount: 10,
+      progress: 0.42,
+      imagePaths: [],
+      locator: 'epubcfi(/6/8)'
+    })
+    const { ctx, store } = makeCtx(
+      snapshot([epub], [seriesRecord('/r/Series', [epub])])
+    )
+    registerIpc(ctx)
+    store.getComic.mockReturnValue(epub)
+    const result = mocks.handlers.get('comic:open')!({}, '/r/Novel.epub')
+    expect(result).toMatchObject({
+      kind: 'epub',
+      epubMode: 'reflowable',
+      reader: 'epub',
+      pageCount: 10,
+      progress: 0.42,
+      locator: 'epubcfi(/6/8)',
+      imagePaths: []
+    })
+  })
+
+  it('refuses issue, missing and empty volumes', () => {
+    for (const overrides of [
+      { issue: 'pdf-invalid' },
+      { isMissing: true },
+      { pageCount: 0 }
+    ]) {
+      mocks.handlers.clear()
+      const comic = fullComic('/r/Bad.pdf', { kind: 'pdf', pageCount: 1, ...overrides })
+      const { ctx, store } = makeCtx(
+        snapshot([comic], [seriesRecord('/r/Series', [comic])])
+      )
+      registerIpc(ctx)
+      store.getComic.mockReturnValue(comic)
+      expect(mocks.handlers.get('comic:open')!({}, '/r/Bad.pdf')).toBeNull()
+    }
+  })
+
+  it('skips missing and issue volumes when picking the next volume', () => {
+    const current = fullComic('/r/Series/1.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfPageRef('/r/Series/1.pdf', 0)]
+    })
+    const missing = fullComic('/r/Series/2.pdf', {
+      kind: 'pdf',
+      isMissing: true,
+      pageCount: 1
+    })
+    const issue = fullComic('/r/Series/3.epub', {
+      kind: 'epub',
+      issue: 'epub-drm',
+      pageCount: 0
+    })
+    const next = fullComic('/r/Series/4.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfPageRef('/r/Series/4.pdf', 0)]
+    })
+    const series = seriesRecord('/r/Series', [current, missing, issue, next])
+    const { ctx, store } = makeCtx(snapshot([current, missing, issue, next], [series]))
+    registerIpc(ctx)
+    store.getComic.mockReturnValue(current)
+    expect(mocks.handlers.get('comic:open')!({}, '/r/Series/1.pdf')).toMatchObject({
+      nextVolume: { folderPath: '/r/Series/4.pdf', title: '第 4 卷' }
+    })
+  })
+})
+
+describe('read epub IPC', () => {
+  it('returns an ArrayBuffer for library epubs', async () => {
+    const root = makeTempRoot()
+    const file = join(root, 'book.epub')
+    writeFileSync(file, 'epub-bytes')
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    store.hasEpub.mockReturnValue(true)
+    const result = (await mocks.handlers.get('comic:readEpub')!({}, file)) as ArrayBuffer
+    expect(result).toBeInstanceOf(ArrayBuffer)
+    expect(result.byteLength).toBe(10)
+  })
+
+  it('rejects non-library and non-epub paths', async () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    store.hasEpub.mockReturnValue(false)
+    expect(await mocks.handlers.get('comic:readEpub')!({}, '/nope.epub')).toBeNull()
+    expect(await mocks.handlers.get('comic:readEpub')!({}, 3)).toBeNull()
+  })
+})
+
+describe('page size and progress IPC for documents', () => {
+  it('uses getAssetSize for page refs and rejects library-external refs', async () => {
+    const ref = pdfPageRef('/r/Book.pdf', 0)
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    store.hasPage.mockReturnValue(true)
+    const handler = mocks.handlers.get('page:size')!
+    expect(await handler({}, ref)).toEqual({ width: 12, height: 34 })
+    expect(mocks.assetSize).toHaveBeenCalledWith(ref)
+
+    store.hasPage.mockReturnValue(false)
+    expect(await handler({}, ref)).toBeNull()
+    expect(mocks.assetSize).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes locator and label through bookmark and progress handlers', () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    mocks.handlers.get('bookmarks:toggle')!(
+      {},
+      '/r/Novel.epub',
+      3,
+      'epubcfi(/6/8)',
+      '第三章'
+    )
+    expect(store.toggleBookmark).toHaveBeenCalledWith(
+      '/r/Novel.epub',
+      3,
+      'epubcfi(/6/8)',
+      '第三章'
+    )
+
+    mocks.handlers.get('progress:save')!(
+      {},
+      '/r/Novel.epub',
+      3,
+      0.42,
+      false,
+      'epubcfi(/6/8)'
+    )
+    expect(store.saveProgress).toHaveBeenCalledWith(
+      '/r/Novel.epub',
+      3,
+      0.42,
+      false,
+      'epubcfi(/6/8)'
+    )
+  })
+})
+
+describe('relink document IPC', () => {
+  it('uses an openFile dialog for pdf volumes', async () => {
+    const root = makeTempRoot()
+    const pdf = join(root, 'book.pdf')
+    await writePdf(pdf, [{ width: 100, height: 100 }])
+    const comic = fullComic('/old/Book.pdf', {
+      kind: 'pdf',
+      isMissing: true,
+      pageCount: 1
+    })
+    const { ctx, store } = makeCtx(
+      snapshot([comic], [seriesRecord('/old', [comic])])
+    )
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [pdf] })
+    store.relinkComic.mockReturnValue('ok')
+
+    expect(await mocks.handlers.get('comic:relink')!({}, '/old/Book.pdf')).toEqual({
+      ok: true
+    })
+    expect(openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        properties: ['openFile'],
+        filters: [{ name: 'PDF', extensions: ['pdf'] }]
+      })
+    )
+    expect(store.relinkComic).toHaveBeenCalledWith(
+      '/old/Book.pdf',
+      expect.objectContaining({ folderPath: pdf, kind: 'pdf' })
+    )
   })
 })
