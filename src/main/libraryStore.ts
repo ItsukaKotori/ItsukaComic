@@ -15,7 +15,7 @@ import type {
 } from '@shared/types'
 import { pageStepProgress } from '@shared/readerMath'
 import { naturalCompare } from '@shared/naturalSort'
-import { hasSupportedImages, type ScannedComic } from './scannerService'
+import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
@@ -641,7 +641,7 @@ export class LibraryStore {
     const update = this.db.prepare(`
       UPDATE comics
       SET title = ?, cover_path = ?, page_count = ?, is_missing = 0,
-          kind = 'images', epub_mode = NULL, issue = NULL
+          kind = ?, epub_mode = ?, issue = ?
       WHERE folder_path = ?
     `)
     const insert = this.db.prepare(`
@@ -649,7 +649,7 @@ export class LibraryStore {
         folder_path, series_path, title, custom_title, author, kind, epub_mode, issue,
         cover_path, page_count, last_page_index, progress, last_read_at,
         is_finished, is_missing, added_at, sort_order
-      ) VALUES (?, ?, ?, NULL, '', 'images', NULL, NULL, ?, ?, 0, 0, NULL, 0, 0, ?, ?)
+      ) VALUES (?, ?, ?, NULL, '', ?, ?, ?, ?, ?, 0, 0, NULL, 0, 0, ?, ?)
     `)
     const deletePages = this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?')
     const insertPage = this.db.prepare(
@@ -699,12 +699,15 @@ export class LibraryStore {
         const cover =
           existing?.cover_path && scanned.imagePaths.includes(existing.cover_path)
             ? existing.cover_path
-            : (scanned.imagePaths[0] ?? null)
+            : (scanned.coverPath ?? scanned.imagePaths[0] ?? null)
         if (existing) {
           update.run(
             scanned.title,
             cover,
-            scanned.imagePaths.length,
+            scanned.pageCount,
+            scanned.kind,
+            scanned.epubMode,
+            scanned.issue,
             scanned.folderPath
           )
         } else {
@@ -712,8 +715,11 @@ export class LibraryStore {
             scanned.folderPath,
             seriesPath,
             scanned.title,
+            scanned.kind,
+            scanned.epubMode,
+            scanned.issue,
             cover,
-            scanned.imagePaths.length,
+            scanned.pageCount,
             new Date().toISOString(),
             newOrder.get(scanned.folderPath) ?? 0
           )
@@ -735,7 +741,7 @@ export class LibraryStore {
         const comicPath = resolve(comic.folder_path)
         if (
           affected.some(dir => isInside(comicPath, dir)) &&
-          !hasSupportedImages(comic.folder_path)
+          !hasSupportedVolumeSource(comic.folder_path)
         ) {
           markMissing.run(comic.folder_path)
         }
@@ -927,42 +933,54 @@ export class LibraryStore {
       .get(oldPath) as unknown as ComicRow | undefined
     if (!row) return 'not-found'
     if (row.is_missing !== 1) return 'not-missing'
-    if (scanned.imagePaths.length === 0) return 'no-images'
+    if (scanned.pageCount === 0) return 'no-images'
 
     const duplicate = this.db
       .prepare('SELECT 1 AS present FROM comics WHERE folder_path = ? AND folder_path <> ?')
       .get(scanned.folderPath, oldPath)
     if (duplicate) return 'duplicate'
 
-    const pageCount = scanned.imagePaths.length
+    const pageCount = scanned.pageCount
     const lastPageIndex = Math.min(
       Math.max(row.last_page_index, 0),
       Math.max(pageCount - 1, 0)
     )
-    const progress =
-      row.is_finished === 1 ? 1 : pageStepProgress(lastPageIndex, pageCount)
+    const readerVolume = scanned.kind === 'epub' && scanned.epubMode !== 'images'
+    const progress = readerVolume
+      ? Math.min(Math.max(row.progress, 0), 1)
+      : row.is_finished === 1
+        ? 1
+        : pageStepProgress(lastPageIndex, pageCount)
+    const locator = readerVolume ? row.locator : null
 
     this.db.exec('BEGIN IMMEDIATE')
     try {
       this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?').run(oldPath)
-      const oldCoverName = row.cover_path ? basename(row.cover_path) : null
+      const oldCoverName =
+        row.cover_path && scanned.kind === 'images' ? basename(row.cover_path) : null
       const matchedCover = oldCoverName
         ? scanned.imagePaths.find(path => basename(path) === oldCoverName) ?? null
         : null
+      const cover = matchedCover ?? scanned.coverPath ?? scanned.imagePaths[0] ?? null
       this.db
         .prepare(
           `UPDATE comics
            SET folder_path = ?, title = ?, cover_path = ?, page_count = ?,
-               last_page_index = ?, progress = ?, is_missing = 0
+               last_page_index = ?, progress = ?, locator = ?, is_missing = 0,
+               kind = ?, epub_mode = ?, issue = ?
            WHERE folder_path = ?`
         )
         .run(
           scanned.folderPath,
           scanned.title,
-          matchedCover ?? scanned.imagePaths[0] ?? null,
+          cover,
           pageCount,
           lastPageIndex,
           progress,
+          locator,
+          scanned.kind,
+          scanned.epubMode,
+          scanned.issue,
           oldPath
         )
       const insertPage = this.db.prepare(

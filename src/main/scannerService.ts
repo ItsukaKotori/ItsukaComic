@@ -1,14 +1,17 @@
-import { readdirSync, lstatSync, existsSync, type Stats } from 'fs'
+import { readdirSync, lstatSync, existsSync, statSync, type Stats } from 'fs'
 import {
   join,
   basename,
   dirname,
+  extname,
   resolve,
   relative,
   isAbsolute,
   sep
 } from 'path'
+import type { ComicKind, EpubMode } from '@shared/types'
 import { naturalCompare } from '@shared/naturalSort'
+import { inspectDocument } from './documentScanner'
 
 export const SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
   '.webp',
@@ -18,16 +21,34 @@ export const SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
   '.gif'
 ])
 
+export const SUPPORTED_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.pdf',
+  '.epub'
+])
+
 export interface ScannedComic {
   folderPath: string
   seriesPath: string
   title: string
   imagePaths: string[]
+  pageCount: number
+  kind: ComicKind
+  epubMode: EpubMode | null
+  coverPath: string | null
+  issue: string | null
 }
 
 export function isSupportedImageFile(path: string): boolean {
   const lower = basename(path).toLowerCase()
   for (const ext of SUPPORTED_EXTENSIONS) {
+    if (lower.endsWith(ext)) return true
+  }
+  return false
+}
+
+export function isSupportedDocumentFile(path: string): boolean {
+  const lower = basename(path).toLowerCase()
+  for (const ext of SUPPORTED_DOCUMENT_EXTENSIONS) {
     if (lower.endsWith(ext)) return true
   }
   return false
@@ -40,6 +61,7 @@ export function hasSupportedImages(dir: string): boolean {
 
 interface DirListing {
   images: string[]
+  documents: string[]
   subdirs: string[]
 }
 
@@ -48,9 +70,10 @@ function listDir(dir: string): DirListing {
   try {
     names = readdirSync(dir)
   } catch {
-    return { images: [], subdirs: [] }
+    return { images: [], documents: [], subdirs: [] }
   }
   const images: string[] = []
+  const documents: string[] = []
   const subdirs: string[] = []
   for (const name of names) {
     if (name.startsWith('.')) continue
@@ -63,9 +86,12 @@ function listDir(dir: string): DirListing {
     }
     if (st.isSymbolicLink()) continue
     if (st.isDirectory()) subdirs.push(full)
-    else if (st.isFile() && isSupportedImageFile(name)) images.push(full)
+    else if (st.isFile()) {
+      if (isSupportedImageFile(name)) images.push(full)
+      else if (isSupportedDocumentFile(name)) documents.push(full)
+    }
   }
-  return { images, subdirs }
+  return { images, documents, subdirs }
 }
 
 function seriesPathForDir(dir: string, watchedRoots: string[]): string {
@@ -85,7 +111,27 @@ function comicForDir(
     folderPath: dir,
     seriesPath: seriesPathForDir(dir, watchedRoots),
     title: basename(dir),
-    imagePaths: sorted
+    imagePaths: sorted,
+    pageCount: sorted.length,
+    kind: 'images',
+    epubMode: null,
+    coverPath: sorted[0] ?? null,
+    issue: null
+  }
+}
+
+async function docComicForFile(filePath: string): Promise<ScannedComic> {
+  const scan = await inspectDocument(filePath)
+  return {
+    folderPath: filePath,
+    seriesPath: dirname(filePath),
+    title: basename(filePath, extname(filePath)),
+    imagePaths: scan.pageRefs,
+    pageCount: scan.pageCount,
+    kind: scan.kind,
+    epubMode: scan.epubMode,
+    coverPath: scan.coverPath,
+    issue: scan.issue
   }
 }
 
@@ -94,8 +140,11 @@ export async function scanWatchedRoot(root: string): Promise<ScannedComic[]> {
   const stack = [root]
   while (stack.length > 0) {
     const dir = stack.pop()!
-    const { images, subdirs } = listDir(dir)
+    const { images, documents, subdirs } = listDir(dir)
     if (images.length > 0) out.push(comicForDir(dir, images, [root]))
+    for (const document of documents) {
+      out.push(await docComicForFile(document))
+    }
     stack.push(...subdirs)
   }
   return out
@@ -106,6 +155,29 @@ export function scanComicFolder(dir: string): ScannedComic | null {
   const { images } = listDir(dir)
   if (images.length === 0) return null
   return comicForDir(dir, images, [dir])
+}
+
+/** 扫描一个卷路径：文档文件或图片目录 */
+export async function scanVolumePath(
+  path: string
+): Promise<ScannedComic | null> {
+  if (isSupportedDocumentFile(path)) {
+    if (!existsSync(path)) return null
+    return docComicForFile(path)
+  }
+  return scanComicFolder(path)
+}
+
+/** 缺失判定：文档文件存在，或目录仍直接含图片 */
+export function hasSupportedVolumeSource(path: string): boolean {
+  try {
+    const stat = statSync(path)
+    if (stat.isFile()) return isSupportedDocumentFile(path)
+    if (stat.isDirectory()) return hasSupportedImages(path)
+  } catch {
+    return false
+  }
+  return false
 }
 
 function isInsideOrEqual(path: string, root: string): boolean {
@@ -135,12 +207,18 @@ export async function rescanDirs(
   const seen = new Set<string>()
   for (const dir of [...toVisit].sort()) {
     if (!existsSync(dir)) continue
-    const { images } = listDir(dir)
-    if (images.length === 0) continue
-    const comic = comicForDir(dir, images, watchedRoots)
-    if (!seen.has(comic.folderPath)) {
-      seen.add(comic.folderPath)
-      out.push(comic)
+    const { images, documents } = listDir(dir)
+    if (images.length > 0) {
+      const comic = comicForDir(dir, images, watchedRoots)
+      if (!seen.has(comic.folderPath)) {
+        seen.add(comic.folderPath)
+        out.push(comic)
+      }
+    }
+    for (const document of documents) {
+      if (seen.has(document)) continue
+      seen.add(document)
+      out.push(await docComicForFile(document))
     }
   }
   return out

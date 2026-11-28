@@ -4,6 +4,7 @@ import { dirname, join } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
 import { scanComicFolder, type ScannedComic } from '../src/main/scannerService'
+import { epubPageRef, pdfPageRef } from '@shared/pageRef'
 import { makeTempRoot, makeComicDir, makeDir } from './helpers/fixtures'
 
 let root: string
@@ -13,9 +14,21 @@ let dbFile: string
 function scanned(
   folderPath: string,
   images: string[],
-  seriesPath = dirname(folderPath)
+  seriesPath = dirname(folderPath),
+  overrides: Partial<ScannedComic> = {}
 ): ScannedComic {
-  return { folderPath, seriesPath, title: folderPath.split('/').pop()!, imagePaths: images }
+  return {
+    folderPath,
+    seriesPath,
+    title: folderPath.split('/').pop()!,
+    imagePaths: images,
+    pageCount: images.length,
+    kind: 'images',
+    epubMode: null,
+    coverPath: images[0] ?? null,
+    issue: null,
+    ...overrides
+  }
 }
 
 beforeEach(() => {
@@ -458,7 +471,7 @@ describe('relinkComic', () => {
     fake.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
     fake.applyScan([], ['/r'])
     expect(
-      fake.relinkComic('/r/A', { folderPath: '/r/B', seriesPath: '/r', title: 'B', imagePaths: [] })
+      fake.relinkComic('/r/A', scanned('/r/B', [], '/r'))
     ).toBe('no-images')
     expect(fake.getSnapshot().comics[0].isMissing).toBe(true)
   })
@@ -1162,5 +1175,134 @@ describe('v5 volume sources, locator progress and bookmarks', () => {
     expect(store.setComicCover('/r/A', '/r/A/2.webp')).toBe(true)
     expect(store.hasCover('/r/A/2.webp')).toBe(true)
     expect(store.hasCover('/r/A/1.webp')).toBe(false)
+  })
+})
+
+describe('document volume sources', () => {
+  it('stores pdf page refs and source fields', () => {
+    const store = new LibraryStore(dbFile)
+    const pdf = '/r/Series/Book.pdf'
+    const pages = [0, 1, 2].map(page => pdfPageRef(pdf, page))
+    store.applyScan(
+      [scanned(pdf, pages, '/r/Series', { kind: 'pdf', pageCount: 3 })],
+      ['/r']
+    )
+    const [comic] = store.getSnapshot().comics
+    expect(comic.kind).toBe('pdf')
+    expect(comic.epubMode).toBeNull()
+    expect(comic.pageCount).toBe(3)
+    expect(comic.issue).toBeNull()
+    expect(comic.coverPath).toBe(pages[0])
+    expect(store.getComic(pdf)?.imagePaths).toEqual(pages)
+  })
+
+  it('keeps a non-zero page count for epub reader volumes without pages', () => {
+    const store = new LibraryStore(dbFile)
+    const epub = '/r/Series/Book.epub'
+    store.applyScan(
+      [
+        scanned(epub, [], '/r/Series', {
+          kind: 'epub',
+          epubMode: 'reflowable',
+          pageCount: 10,
+          coverPath: null
+        })
+      ],
+      ['/r']
+    )
+    const [comic] = store.getSnapshot().comics
+    expect(comic.kind).toBe('epub')
+    expect(comic.epubMode).toBe('reflowable')
+    expect(comic.pageCount).toBe(10)
+    expect(store.getComic(epub)?.imagePaths).toEqual([])
+    expect(store.hasPage(epubPageRef(epub, 0))).toBe(false)
+  })
+
+  it('keeps issue volumes visible and not missing', () => {
+    const store = new LibraryStore(dbFile)
+    const pdf = '/r/Series/Broken.pdf'
+    store.applyScan(
+      [
+        scanned(pdf, [], '/r/Series', {
+          kind: 'pdf',
+          pageCount: 0,
+          issue: 'pdf-invalid',
+          coverPath: null
+        })
+      ],
+      ['/r']
+    )
+    const [comic] = store.getSnapshot().comics
+    expect(comic.issue).toBe('pdf-invalid')
+    expect(comic.pageCount).toBe(0)
+    expect(comic.isMissing).toBe(false)
+  })
+
+  it('marks a vanished document missing', () => {
+    const store = new LibraryStore(dbFile)
+    const pdf = '/r/Series/Book.pdf'
+    store.applyScan([scanned(pdf, [pdfPageRef(pdf, 0)], '/r/Series', { kind: 'pdf' })], ['/r'])
+    store.applyScan([], ['/r'])
+    const [comic] = store.getSnapshot().comics
+    expect(comic.isMissing).toBe(true)
+    expect(comic.kind).toBe('pdf')
+  })
+
+  it('relinks a pdf and keeps its series and bookmarks', () => {
+    const store = new LibraryStore(dbFile)
+    const oldPdf = '/r/Series/Old.pdf'
+    const newPdf = '/r/Other/New.pdf'
+    store.applyScan(
+      [scanned(oldPdf, [pdfPageRef(oldPdf, 0)], '/r/Series', { kind: 'pdf' })],
+      ['/r']
+    )
+    store.toggleBookmark(oldPdf, 0)
+    store.applyScan([], ['/r'])
+    const outcome = store.relinkComic(
+      oldPdf,
+      scanned(newPdf, [pdfPageRef(newPdf, 0)], '/r/Other', { kind: 'pdf' })
+    )
+    expect(outcome).toBe('ok')
+    const comic = store.getSnapshot().comics[0]
+    expect(comic.folderPath).toBe(newPdf)
+    expect(comic.seriesPath).toBe('/r/Series')
+    expect(comic.kind).toBe('pdf')
+    expect(comic.issue).toBeNull()
+    expect(store.getBookmarks(newPdf).map(item => item.pageIndex)).toEqual([0])
+  })
+
+  it('relinks an epub reader volume and preserves progress and locator', () => {
+    const store = new LibraryStore(dbFile)
+    const oldEpub = '/r/Series/Old.epub'
+    const newEpub = '/r/Other/New.epub'
+    store.applyScan(
+      [
+        scanned(oldEpub, [], '/r/Series', {
+          kind: 'epub',
+          epubMode: 'reflowable',
+          pageCount: 10,
+          coverPath: null
+        })
+      ],
+      ['/r']
+    )
+    store.saveProgress(oldEpub, 3, 0.42, false, 'epubcfi(/6/8)')
+    store.applyScan([], ['/r'])
+    const outcome = store.relinkComic(
+      oldEpub,
+      scanned(newEpub, [], '/r/Other', {
+        kind: 'epub',
+        epubMode: 'reflowable',
+        pageCount: 12,
+        coverPath: null
+      })
+    )
+    expect(outcome).toBe('ok')
+    const comic = store.getComic(newEpub)!
+    expect(comic.pageCount).toBe(12)
+    expect(comic.progress).toBe(0.42)
+    expect(comic.locator).toBe('epubcfi(/6/8)')
+    expect(comic.lastPageIndex).toBe(3)
+    expect(comic.imagePaths).toEqual([])
   })
 })

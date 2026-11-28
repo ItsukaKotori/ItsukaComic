@@ -1,14 +1,20 @@
 import { describe, it, expect } from 'vitest'
-import { mkdirSync, symlinkSync, writeFileSync } from 'fs'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import {
   scanComicFolder,
+  scanVolumePath,
   scanWatchedRoot,
   rescanDirs,
+  isSupportedDocumentFile,
   isSupportedImageFile,
+  hasSupportedVolumeSource,
+  SUPPORTED_DOCUMENT_EXTENSIONS,
   SUPPORTED_EXTENSIONS
 } from '../src/main/scannerService'
 import { makeTempRoot, makeComicDir, makeDir, pathsOf } from './helpers/fixtures'
+import { writePdf } from './helpers/pdf'
+import { containerXml, opfXml, writeEpub } from './helpers/epub'
 
 describe('isSupportedImageFile', () => {
   it('支持五种扩展名', () => {
@@ -25,6 +31,97 @@ describe('isSupportedImageFile', () => {
     expect(isSupportedImageFile('x.txt')).toBe(false)
     expect(isSupportedImageFile('x.webpx')).toBe(false)
     expect(isSupportedImageFile('webp')).toBe(false)
+  })
+})
+
+describe('isSupportedDocumentFile', () => {
+  it('supports pdf and epub case-insensitively', () => {
+    expect(isSupportedDocumentFile('a.pdf')).toBe(true)
+    expect(isSupportedDocumentFile('A.EPUB')).toBe(true)
+    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has('.pdf')).toBe(true)
+    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has('.epub')).toBe(true)
+  })
+
+  it('rejects other extensions and disguised names', () => {
+    expect(isSupportedDocumentFile('a.txt')).toBe(false)
+    expect(isSupportedDocumentFile('a.pdfx')).toBe(false)
+    expect(isSupportedDocumentFile('pdf')).toBe(false)
+  })
+})
+
+async function writeImageEpub(filePath: string): Promise<void> {
+  await writeEpub(filePath, {
+    mimetype: 'application/epub+zip',
+    'META-INF/container.xml': containerXml(),
+    'OEBPS/content.opf': opfXml({ spine: ['p1.xhtml'] }),
+    'OEBPS/p1.xhtml': '<html><body><img src="images/1.png"/></body></html>',
+    'OEBPS/images/1.png': 'x'
+  })
+}
+
+describe('scanWatchedRoot documents', () => {
+  it('scans image folders and pdf/epub files into one series', async () => {
+    const root = makeTempRoot()
+    const series = makeDir(root, 'SeriesA')
+    const imageVolume = makeComicDir(series, 'Vol1', ['1.webp'])
+    const pdf = join(series, '第01卷.pdf')
+    const epub = join(series, '第02卷.epub')
+    await writePdf(pdf, [{ width: 200, height: 300 }])
+    await writeImageEpub(epub)
+
+    const comics = await scanWatchedRoot(root)
+    expect(comics).toHaveLength(3)
+    expect(comics.every(comic => comic.seriesPath === series)).toBe(true)
+
+    const image = comics.find(comic => comic.folderPath === imageVolume)!
+    expect(image.kind).toBe('images')
+    expect(image.pageCount).toBe(1)
+    expect(image.issue).toBeNull()
+
+    const pdfComic = comics.find(comic => comic.folderPath === pdf)!
+    expect(pdfComic.title).toBe('第01卷')
+    expect(pdfComic.kind).toBe('pdf')
+    expect(pdfComic.pageCount).toBe(1)
+    expect(pdfComic.imagePaths[0]).toMatch(/^pdf:/)
+    expect(pdfComic.coverPath).toBe(pdfComic.imagePaths[0])
+
+    const epubComic = comics.find(comic => comic.folderPath === epub)!
+    expect(epubComic.title).toBe('第02卷')
+    expect(epubComic.kind).toBe('epub')
+    expect(epubComic.epubMode).toBe('images')
+    expect(epubComic.pageCount).toBe(1)
+    expect(epubComic.imagePaths[0]).toMatch(/^epub:/)
+  })
+
+  it('a pdf directly at the watched root is a single-volume series', async () => {
+    const root = makeTempRoot()
+    const pdf = join(root, '单卷.pdf')
+    await writePdf(pdf, [{ width: 100, height: 100 }])
+    const comics = await scanWatchedRoot(root)
+    expect(comics).toHaveLength(1)
+    expect(comics[0].folderPath).toBe(pdf)
+    expect(comics[0].seriesPath).toBe(root)
+  })
+
+  it('keeps invalid pdfs as issue volumes', async () => {
+    const root = makeTempRoot()
+    const pdf = join(root, 'broken.pdf')
+    writeFileSync(pdf, 'not a pdf')
+    const comics = await scanWatchedRoot(root)
+    expect(comics).toHaveLength(1)
+    expect(comics[0].issue).toBe('pdf-invalid')
+    expect(comics[0].pageCount).toBe(0)
+  })
+
+  it('detects supported volume sources', async () => {
+    const root = makeTempRoot()
+    const pdf = join(root, 'a.pdf')
+    const imageDir = makeComicDir(root, 'Comic', ['1.webp'])
+    await writePdf(pdf, [{ width: 100, height: 100 }])
+    expect(hasSupportedVolumeSource(pdf)).toBe(true)
+    expect(hasSupportedVolumeSource(imageDir)).toBe(true)
+    rmSync(pdf)
+    expect(hasSupportedVolumeSource(pdf)).toBe(false)
   })
 })
 
@@ -73,7 +170,7 @@ describe('scanWatchedRoot', () => {
   it('空目录与纯文本目录不入库', async () => {
     const root = makeTempRoot()
     makeDir(root, 'Empty')
-    makeComicDir(root, 'OnlyTxt', ['a.txt', 'b.pdf'])
+    makeComicDir(root, 'OnlyTxt', ['a.txt'])
     expect(await scanWatchedRoot(root)).toHaveLength(0)
   })
 
@@ -125,6 +222,29 @@ describe('scanComicFolder', () => {
     const root = makeTempRoot()
     expect(scanComicFolder(makeDir(root, 'Empty'))).toBeNull()
     expect(scanComicFolder(join(root, 'missing'))).toBeNull()
+  })
+})
+
+describe('scanVolumePath', () => {
+  it('scans a document file or an image folder', async () => {
+    const root = makeTempRoot()
+    const pdf = join(root, 'book.pdf')
+    await writePdf(pdf, [{ width: 200, height: 300 }, { width: 100, height: 100 }])
+    const doc = await scanVolumePath(pdf)
+    expect(doc?.kind).toBe('pdf')
+    expect(doc?.pageCount).toBe(2)
+
+    const imageDir = makeComicDir(root, 'Comic', ['1.webp'])
+    const image = await scanVolumePath(imageDir)
+    expect(image?.kind).toBe('images')
+    expect(image?.pageCount).toBe(1)
+  })
+
+  it('returns null for unsupported paths', async () => {
+    const root = makeTempRoot()
+    writeFileSync(join(root, 'a.txt'), 'x')
+    expect(await scanVolumePath(join(root, 'a.txt'))).toBeNull()
+    expect(await scanVolumePath(join(root, 'missing.pdf'))).toBeNull()
   })
 })
 
