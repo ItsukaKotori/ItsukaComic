@@ -82,6 +82,10 @@ function createWindow(): BrowserWindow {
   return win
 }
 
+if (process.env.ITSUKA_DATA_DIR) {
+  app.setPath('userData', process.env.ITSUKA_DATA_DIR)
+}
+
 app.whenReady().then(async () => {
   installApplicationMenu()
   store = new LibraryStore(join(app.getPath('userData'), 'library.sqlite'))

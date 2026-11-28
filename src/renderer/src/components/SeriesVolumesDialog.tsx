@@ -75,7 +75,7 @@ export function SeriesVolumesDialog({
         ? `${percent}% · 在读`
         : '未读'
   const isTarget = target?.index === selectedIndex
-  let primaryLabel = `打开 ${selectedLabel}`
+  let primaryLabel = `打开${selectedLabel}`
   if (selected.isMissing) {
     primaryLabel = '卷已丢失'
   } else if (isTarget) {
