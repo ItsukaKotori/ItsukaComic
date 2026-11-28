@@ -1,18 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'fs'
-import { dirname, join, resolve } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   ComicMetadata,
   ComicRecord,
   ComicSummary,
-  LibrarySnapshot
+  LibrarySnapshot,
+  SeriesMeta,
+  SeriesMetadata,
+  SeriesSummary
 } from '@shared/types'
 import { pageStepProgress } from '@shared/readerMath'
+import { naturalCompare } from '@shared/naturalSort'
 import { hasSupportedImages, type ScannedComic } from './scannerService'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 interface LegacyLibraryFile {
   version: 1
@@ -22,6 +26,7 @@ interface LegacyLibraryFile {
 
 interface ComicRow {
   folder_path: string
+  series_path: string
   title: string
   custom_title: string | null
   author: string
@@ -33,6 +38,13 @@ interface ComicRow {
   is_finished: number
   is_missing: number
   added_at: string
+}
+
+interface SeriesRow {
+  series_path: string
+  title: string
+  custom_title: string | null
+  author: string
 }
 
 interface PageRow {
@@ -94,6 +106,7 @@ export function isInside(path: string, directory: string): boolean {
 function rowToSummary(row: ComicRow): ComicSummary {
   return {
     folderPath: row.folder_path,
+    seriesPath: row.series_path,
     title: row.title,
     customTitle: row.custom_title,
     author: row.author,
@@ -105,6 +118,15 @@ function rowToSummary(row: ComicRow): ComicSummary {
     isFinished: row.is_finished === 1,
     isMissing: row.is_missing === 1,
     addedAt: row.added_at
+  }
+}
+
+function rowToSeriesMeta(row: SeriesRow): SeriesMeta {
+  return {
+    seriesPath: row.series_path,
+    title: row.title,
+    customTitle: row.custom_title,
+    author: row.author
   }
 }
 
@@ -148,6 +170,43 @@ export class LibraryStore {
     return Number(row?.user_version ?? 0)
   }
 
+  private createSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS watched_folders (
+        path TEXT PRIMARY KEY
+      );
+      CREATE TABLE IF NOT EXISTS series (
+        series_path TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        custom_title TEXT,
+        author TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS comics (
+        folder_path TEXT PRIMARY KEY,
+        series_path TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        custom_title TEXT,
+        author TEXT NOT NULL DEFAULT '',
+        cover_path TEXT,
+        page_count INTEGER NOT NULL DEFAULT 0,
+        last_page_index INTEGER NOT NULL DEFAULT 0,
+        progress REAL NOT NULL DEFAULT 0,
+        last_read_at TEXT,
+        is_finished INTEGER NOT NULL DEFAULT 0,
+        is_missing INTEGER NOT NULL DEFAULT 0,
+        added_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS comic_pages (
+        folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
+        page_index INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        PRIMARY KEY (folder_path, page_index)
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
+      CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
+    `)
+  }
+
   private initSchema(legacyJsonPath: string): void {
     const version = this.schemaVersion()
     if (version === SCHEMA_VERSION) return
@@ -158,33 +217,24 @@ export class LibraryStore {
     this.db.exec('BEGIN IMMEDIATE')
     let legacyImported = false
     try {
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS watched_folders (
-          path TEXT PRIMARY KEY
-        );
-        CREATE TABLE IF NOT EXISTS comics (
-          folder_path TEXT PRIMARY KEY,
-          title TEXT NOT NULL,
-          custom_title TEXT,
-          author TEXT NOT NULL DEFAULT '',
-          cover_path TEXT,
-          page_count INTEGER NOT NULL DEFAULT 0,
-          last_page_index INTEGER NOT NULL DEFAULT 0,
-          progress REAL NOT NULL DEFAULT 0,
-          last_read_at TEXT,
-          is_finished INTEGER NOT NULL DEFAULT 0,
-          is_missing INTEGER NOT NULL DEFAULT 0,
-          added_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS comic_pages (
-          folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
-          page_index INTEGER NOT NULL,
-          path TEXT NOT NULL,
-          PRIMARY KEY (folder_path, page_index)
-        );
-        CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
-      `)
-      legacyImported = this.importLegacy(legacyJsonPath)
+      if (version === 0) {
+        this.createSchema()
+        legacyImported = this.importLegacy(legacyJsonPath)
+        this.groupExistingComics()
+      } else if (version === 1) {
+        this.db.exec(`
+          ALTER TABLE comics
+          ADD COLUMN series_path TEXT NOT NULL DEFAULT '';
+          CREATE TABLE IF NOT EXISTS series (
+            series_path TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            custom_title TEXT,
+            author TEXT NOT NULL DEFAULT ''
+          );
+          CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
+        `)
+        this.groupExistingComics()
+      }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       this.db.exec('COMMIT')
     } catch (error) {
@@ -197,6 +247,58 @@ export class LibraryStore {
         renameSync(legacyJsonPath, `${legacyJsonPath}.migrated-${Date.now()}`)
       } catch {
         // 备份改名失败不影响已提交的数据库
+      }
+    }
+  }
+
+  /**
+   * v1 → v2: 同一父目录下的多卷合并成一个系列；单卷只有在它自己就是
+   * 监控根时才独立成系列，否则仍归到父目录，与扫描器的 seriesPath 一致。
+   */
+  private groupExistingComics(): void {
+    const comics = this.db.prepare('SELECT * FROM comics').all() as unknown as ComicRow[]
+    if (comics.length === 0) return
+    const watched = new Set(
+      (this.db.prepare('SELECT path FROM watched_folders').all() as unknown as PathRow[]).map(
+        row => row.path
+      )
+    )
+    const groups = new Map<string, ComicRow[]>()
+    for (const comic of comics) {
+      const parent = dirname(comic.folder_path)
+      const list = groups.get(parent) ?? []
+      list.push(comic)
+      groups.set(parent, list)
+    }
+
+    const updateComic = this.db.prepare(
+      'UPDATE comics SET series_path = ? WHERE folder_path = ?'
+    )
+    const insertSeries = this.db.prepare(`
+      INSERT OR IGNORE INTO series(series_path, title, custom_title, author)
+      VALUES (?, ?, ?, ?)
+    `)
+    const deleteWatched = this.db.prepare('DELETE FROM watched_folders WHERE path = ?')
+    const insertWatched = this.db.prepare(
+      'INSERT OR IGNORE INTO watched_folders(path) VALUES (?)'
+    )
+
+    for (const [parent, group] of groups) {
+      const singleVolume = group.length === 1
+      const seriesPath =
+        singleVolume && watched.has(group[0].folder_path)
+          ? group[0].folder_path
+          : parent
+      const title = basename(seriesPath)
+      const customTitle = singleVolume ? group[0].custom_title : null
+      const author = singleVolume ? group[0].author : ''
+      insertSeries.run(seriesPath, title, customTitle, author)
+      for (const comic of group) {
+        updateComic.run(seriesPath, comic.folder_path)
+      }
+      if (group.length > 1) {
+        for (const comic of group) deleteWatched.run(comic.folder_path)
+        insertWatched.run(parent)
       }
     }
   }
@@ -265,6 +367,14 @@ export class LibraryStore {
     this.knownImages = new Set(rows.map(row => row.path))
   }
 
+  private deleteEmptySeries(): void {
+    this.db
+      .prepare(
+        'DELETE FROM series WHERE series_path NOT IN (SELECT DISTINCT series_path FROM comics)'
+      )
+      .run()
+  }
+
   hasImage(path: string): boolean {
     return this.knownImages.has(path)
   }
@@ -276,13 +386,43 @@ export class LibraryStore {
     const comics = this.db
       .prepare('SELECT * FROM comics ORDER BY rowid')
       .all() as unknown as ComicRow[]
+    const seriesRows = this.db
+      .prepare('SELECT * FROM series ORDER BY rowid')
+      .all() as unknown as SeriesRow[]
+
+    const bySeries = new Map<string, ComicSummary[]>()
+    for (const comic of comics) {
+      const summary = rowToSummary(comic)
+      const list = bySeries.get(summary.seriesPath) ?? []
+      list.push(summary)
+      bySeries.set(summary.seriesPath, list)
+    }
+    for (const list of bySeries.values()) {
+      list.sort(
+        (a, b) => naturalCompare(a.title, b.title) || a.folderPath.localeCompare(b.folderPath)
+      )
+    }
+
+    const series: SeriesSummary[] = seriesRows.map(row => ({
+      ...rowToSeriesMeta(row),
+      volumes: bySeries.get(row.series_path) ?? []
+    }))
+
     return {
       watchedFolders: folders.map(row => row.path),
-      comics: comics.map(rowToSummary)
+      comics: comics.map(rowToSummary),
+      series
     }
   }
 
-  /** 打开漫画时再取该本的页路径，书架快照不带 imagePaths */
+  getSeries(seriesPath: string): SeriesMeta | null {
+    const row = this.db
+      .prepare('SELECT * FROM series WHERE series_path = ?')
+      .get(seriesPath) as unknown as SeriesRow | undefined
+    return row ? rowToSeriesMeta(row) : null
+  }
+
+  /** 打开漫画时再取该卷的页路径，书架快照不带 imagePaths */
   getComic(folderPath: string): ComicRecord | null {
     const row = this.db
       .prepare('SELECT * FROM comics WHERE folder_path = ?')
@@ -321,6 +461,7 @@ export class LibraryStore {
         if (remainingRoots.some(root => isInside(comicPath, root))) continue
         removed += Number(deleteComic.run(comic.folder_path).changes)
       }
+      this.deleteEmptySeries()
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -333,17 +474,23 @@ export class LibraryStore {
   applyScan(partial: ScannedComic[], affectedDirectories: string[]): void {
     const scannedPaths = new Set(partial.map(item => item.folderPath))
     const affected = affectedDirectories.map(dir => resolve(dir))
-    const find = this.db.prepare('SELECT cover_path FROM comics WHERE folder_path = ?')
+    const find = this.db.prepare(
+      'SELECT cover_path FROM comics WHERE folder_path = ?'
+    )
+    const upsertSeries = this.db.prepare(`
+      INSERT INTO series(series_path, title) VALUES (?, ?)
+      ON CONFLICT(series_path) DO UPDATE SET title = excluded.title
+    `)
     const update = this.db.prepare(`
       UPDATE comics
-      SET title = ?, cover_path = ?, page_count = ?, is_missing = 0
+      SET title = ?, cover_path = ?, page_count = ?, is_missing = 0, series_path = ?
       WHERE folder_path = ?
     `)
     const insert = this.db.prepare(`
       INSERT INTO comics (
-        folder_path, title, custom_title, author, cover_path, page_count,
+        folder_path, series_path, title, custom_title, author, cover_path, page_count,
         last_page_index, progress, last_read_at, is_finished, is_missing, added_at
-      ) VALUES (?, ?, NULL, '', ?, ?, 0, 0, NULL, 0, 0, ?)
+      ) VALUES (?, ?, ?, NULL, '', ?, ?, 0, 0, NULL, 0, 0, ?)
     `)
     const deletePages = this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?')
     const insertPage = this.db.prepare(
@@ -353,6 +500,8 @@ export class LibraryStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       for (const scanned of partial) {
+        const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
+        upsertSeries.run(seriesPath, basename(seriesPath))
         const existing = find.get(scanned.folderPath) as
           | { cover_path: string | null }
           | undefined
@@ -365,11 +514,13 @@ export class LibraryStore {
             scanned.title,
             cover,
             scanned.imagePaths.length,
+            seriesPath,
             scanned.folderPath
           )
         } else {
           insert.run(
             scanned.folderPath,
+            seriesPath,
             scanned.title,
             cover,
             scanned.imagePaths.length,
@@ -398,6 +549,7 @@ export class LibraryStore {
           markMissing.run(comic.folder_path)
         }
       }
+      this.deleteEmptySeries()
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -438,7 +590,18 @@ export class LibraryStore {
       )
   }
 
-  /** 只允许把本漫画已有的页设为封面 */
+  updateSeries(seriesPath: string, metadata: SeriesMetadata): void {
+    const customTitle = metadata.customTitle?.trim() ?? ''
+    this.db
+      .prepare('UPDATE series SET custom_title = ?, author = ? WHERE series_path = ?')
+      .run(
+        customTitle.length > 0 ? customTitle : null,
+        metadata.author.trim(),
+        seriesPath
+      )
+  }
+
+  /** 只允许把本卷已有的页设为封面 */
   setComicCover(folderPath: string, pagePath: string): boolean {
     const valid = this.db
       .prepare(
@@ -452,7 +615,7 @@ export class LibraryStore {
     return Number(result.changes) > 0
   }
 
-  /** 把丢失的漫画指向新文件夹,保留进度/元数据/读完状态 */
+  /** 把丢失的卷指向新文件夹，保留进度/元数据/读完状态和系列归属 */
   relinkComic(oldPath: string, scanned: ScannedComic): RelinkOutcome {
     const row = this.db
       .prepare('SELECT * FROM comics WHERE folder_path = ?')
@@ -499,6 +662,7 @@ export class LibraryStore {
       scanned.imagePaths.forEach((path, index) =>
         insertPage.run(scanned.folderPath, index, path)
       )
+      this.deleteEmptySeries()
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -508,19 +672,37 @@ export class LibraryStore {
     return 'ok'
   }
 
-  /** 只删除已丢失的记录,正常漫画需先移出监控文件夹 */
+  /** 只删除已丢失的记录,正常卷需先移出监控文件夹 */
   removeComic(folderPath: string): boolean {
-    const result = this.db
-      .prepare('DELETE FROM comics WHERE folder_path = ? AND is_missing = 1')
-      .run(folderPath)
-    if (Number(result.changes) === 0) return false
-    this.rebuildKnownImages()
-    return true
+    this.db.exec('BEGIN IMMEDIATE')
+    let removed = false
+    try {
+      const result = this.db
+        .prepare('DELETE FROM comics WHERE folder_path = ? AND is_missing = 1')
+        .run(folderPath)
+      removed = Number(result.changes) > 0
+      if (removed) this.deleteEmptySeries()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    if (removed) this.rebuildKnownImages()
+    return removed
   }
 
   removeMissingComics(): number {
-    const result = this.db.prepare('DELETE FROM comics WHERE is_missing = 1').run()
-    const removed = Number(result.changes)
+    this.db.exec('BEGIN IMMEDIATE')
+    let removed = 0
+    try {
+      const result = this.db.prepare('DELETE FROM comics WHERE is_missing = 1').run()
+      removed = Number(result.changes)
+      if (removed > 0) this.deleteEmptySeries()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
     if (removed > 0) this.rebuildKnownImages()
     return removed
   }

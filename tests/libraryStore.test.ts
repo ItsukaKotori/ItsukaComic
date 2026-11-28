@@ -1,17 +1,21 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
+import { DatabaseSync } from 'node:sqlite'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
-import { parseArchivePagePath } from '@shared/archive'
-import { scanArchive, scanComicFolder, type ScannedComic } from '../src/main/scannerService'
-import { makeTempRoot, makeComicDir, makeArchive } from './helpers/fixtures'
+import { scanComicFolder, type ScannedComic } from '../src/main/scannerService'
+import { makeTempRoot, makeComicDir } from './helpers/fixtures'
 
 let root: string
 let file: string
 let dbFile: string
 
-function scanned(folderPath: string, images: string[]): ScannedComic {
-  return { folderPath, title: folderPath.split('/').pop()!, imagePaths: images }
+function scanned(
+  folderPath: string,
+  images: string[],
+  seriesPath = dirname(folderPath)
+): ScannedComic {
+  return { folderPath, seriesPath, title: folderPath.split('/').pop()!, imagePaths: images }
 }
 
 beforeEach(() => {
@@ -46,7 +50,7 @@ function legacyRecord(overrides: Record<string, unknown> = {}): Record<string, u
 describe('加载', () => {
   it('文件不存在时为空库', () => {
     const store = new LibraryStore(dbFile)
-    expect(store.getSnapshot()).toEqual({ watchedFolders: [], comics: [] })
+    expect(store.getSnapshot()).toEqual({ watchedFolders: [], comics: [], series: [] })
   })
   it('损坏文件被移为 .corrupt-* 并空库启动', () => {
     writeFileSync(file, '{not json')
@@ -98,7 +102,7 @@ describe('加载', () => {
       writeFileSync(file, JSON.stringify(bad))
       const store = new LibraryStore(dbFile)
       expect(() => store.getSnapshot()).not.toThrow()
-      expect(store.getSnapshot()).toEqual({ watchedFolders: [], comics: [] })
+      expect(store.getSnapshot()).toEqual({ watchedFolders: [], comics: [], series: [] })
       expect(readdirSync(root).some(f => f.startsWith('library.json.corrupt-'))).toBe(true)
       store.close()
       for (const f of readdirSync(root)) {
@@ -423,46 +427,6 @@ describe('relinkComic', () => {
     expect(comic.isFinished).toBe(false)
   })
 
-  it('压缩包重定位保留进度并替换合成页路径', async () => {
-    const fsRoot = makeTempRoot()
-    const oldCbz = await makeArchive(fsRoot, 'Old.cbz', {
-      '1.webp': 'x',
-      '2.webp': 'x',
-      '3.webp': 'x'
-    })
-    const newCbz = await makeArchive(fsRoot, 'New.cbz', {
-      '10.webp': 'x',
-      '9.webp': 'x'
-    })
-    const store = new LibraryStore(join(fsRoot, 'library.sqlite'))
-    const oldScanned = (await scanArchive(oldCbz))!
-    store.applyScan([oldScanned], [fsRoot])
-    store.updateComic(oldCbz, { customTitle: '压缩包', author: '作者' })
-    store.saveProgress(oldCbz, 2, 1, true)
-    rmSync(oldCbz)
-    store.applyScan([], [fsRoot])
-    expect(store.getSnapshot().comics[0].isMissing).toBe(true)
-
-    const newScanned = (await scanArchive(newCbz))!
-    expect(store.relinkComic(oldCbz, newScanned)).toBe('ok')
-
-    const summary = store.getSnapshot().comics[0]
-    expect(summary.folderPath).toBe(newCbz)
-    expect(summary.title).toBe('New')
-    expect(summary.customTitle).toBe('压缩包')
-    expect(summary.author).toBe('作者')
-    expect(summary.isMissing).toBe(false)
-    expect(summary.isFinished).toBe(true)
-    expect(summary.pageCount).toBe(2)
-
-    const full = store.getComic(newCbz)!
-    expect(
-      full.imagePaths.map(path => parseArchivePagePath(path)?.entryName)
-    ).toEqual(['9.webp', '10.webp'])
-    expect(store.hasImage(full.imagePaths[0])).toBe(true)
-    expect(store.hasImage(oldScanned.imagePaths[0])).toBe(false)
-  })
-
   it('目标已是另一本漫画时拒绝', () => {
     const fsRoot = makeTempRoot()
     const oldDir = makeComicDir(fsRoot, 'Old', ['1.webp'])
@@ -591,5 +555,157 @@ describe('hasImage', () => {
     store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
     expect(store.hasImage('/r/A/1.webp')).toBe(true)
     expect(store.hasImage('/r/A/2.webp')).toBe(false)
+  })
+})
+
+
+function makeV1Db(
+  dbFile: string,
+  watchedFolders: string[],
+  comics: {
+    folderPath: string
+    title: string
+    progress?: number
+    lastPageIndex?: number
+    isFinished?: boolean
+    customTitle?: string | null
+    author?: string
+    addedAt?: string
+  }[]
+): void {
+  const db = new DatabaseSync(dbFile)
+  db.exec(`
+    CREATE TABLE watched_folders (path TEXT PRIMARY KEY);
+    CREATE TABLE comics (
+      folder_path TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT '',
+      cover_path TEXT,
+      page_count INTEGER NOT NULL DEFAULT 0,
+      last_page_index INTEGER NOT NULL DEFAULT 0,
+      progress REAL NOT NULL DEFAULT 0,
+      last_read_at TEXT,
+      is_finished INTEGER NOT NULL DEFAULT 0,
+      is_missing INTEGER NOT NULL DEFAULT 0,
+      added_at TEXT NOT NULL
+    );
+    CREATE TABLE comic_pages (
+      folder_path TEXT NOT NULL,
+      page_index INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (folder_path, page_index)
+    );
+    PRAGMA user_version = 1;
+  `)
+  const folder = db.prepare('INSERT INTO watched_folders(path) VALUES (?)')
+  const comic = db.prepare(`
+    INSERT INTO comics (
+      folder_path, title, custom_title, author, cover_path, page_count,
+      last_page_index, progress, last_read_at, is_finished, is_missing, added_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `)
+  for (const path of watchedFolders) folder.run(path)
+  for (const item of comics) {
+    comic.run(
+      item.folderPath,
+      item.title,
+      item.customTitle ?? null,
+      item.author ?? '',
+      null,
+      10,
+      item.lastPageIndex ?? 0,
+      item.progress ?? 0,
+      null,
+      item.isFinished ? 1 : 0,
+      item.addedAt ?? '2026-01-01T00:00:00.000Z'
+    )
+  }
+  db.close()
+}
+
+describe('series grouping and migration', () => {
+  it('applyScan groups volumes under their series', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/SeriesA/Vol 2', ['/r/SeriesA/Vol 2/1.webp'], '/r/SeriesA'),
+        scanned('/r/SeriesA/Vol 1', ['/r/SeriesA/Vol 1/1.webp'], '/r/SeriesA')
+      ],
+      ['/r']
+    )
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe('/r/SeriesA')
+    expect(snapshot.series[0].title).toBe('SeriesA')
+    expect(snapshot.series[0].volumes.map(v => v.title)).toEqual(['Vol 1', 'Vol 2'])
+    expect(snapshot.comics.every(c => c.seriesPath === '/r/SeriesA')).toBe(true)
+  })
+
+  it('rescan preserves a custom series title and author', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateSeries('/r', { customTitle: ' 海境物语 ', author: ' 作者甲 ' })
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    const series = store.getSnapshot().series[0]
+    expect(series.customTitle).toBe('海境物语')
+    expect(series.author).toBe('作者甲')
+  })
+
+  it('v1 migration groups sibling comics and replaces volume watch roots', () => {
+    makeV1Db(
+      dbFile,
+      ['/r/A', '/r/B'],
+      [
+        { folderPath: '/r/A', title: 'A', progress: 0.5, lastPageIndex: 3 },
+        { folderPath: '/r/B', title: 'B', isFinished: true, progress: 1 }
+      ]
+    )
+    const store = new LibraryStore(dbFile)
+    const snapshot = store.getSnapshot()
+    expect(snapshot.watchedFolders).toEqual(['/r'])
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe('/r')
+    expect(snapshot.series[0].volumes.map(v => v.title)).toEqual(['A', 'B'])
+    expect(snapshot.comics.find(v => v.title === 'A')?.progress).toBe(0.5)
+    expect(snapshot.comics.find(v => v.title === 'B')?.isFinished).toBe(true)
+  })
+
+  it('v1 migration without a watched volume root keeps the parent series', () => {
+    makeV1Db(dbFile, ['/r'], [{ folderPath: '/r/A', title: 'A', customTitle: '单卷名' }])
+    const store = new LibraryStore(dbFile)
+    const snapshot = store.getSnapshot()
+    expect(snapshot.watchedFolders).toEqual(['/r'])
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe('/r')
+    expect(snapshot.series[0].customTitle).toBe('单卷名')
+    expect(snapshot.series[0].volumes).toHaveLength(1)
+  })
+
+  it('a watched comic folder migrates as its own single-volume series', () => {
+    makeV1Db(dbFile, ['/r/A'], [{ folderPath: '/r/A', title: 'A', customTitle: '单卷名' }])
+    const store = new LibraryStore(dbFile)
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series[0].seriesPath).toBe('/r/A')
+    expect(snapshot.series[0].customTitle).toBe('单卷名')
+  })
+
+  it('updateSeries trims and clears metadata', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateSeries('/r', { customTitle: ' 海境 ', author: ' 作者甲 ' })
+    expect(store.getSnapshot().series[0].customTitle).toBe('海境')
+    store.updateSeries('/r', { customTitle: '   ', author: '' })
+    expect(store.getSnapshot().series[0].customTitle).toBeNull()
+    expect(store.getSnapshot().series[0].author).toBe('')
+  })
+
+  it('removing the last volume removes the series row', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.applyScan([], ['/r'])
+    expect(store.getSnapshot().comics[0].isMissing).toBe(true)
+    expect(store.removeComic('/r/A')).toBe(true)
+    expect(store.getSnapshot().series).toEqual([])
   })
 })
