@@ -1,7 +1,7 @@
 # ItsukaComic — PDF / EPUB 支持设计
 
 - 日期: 2026-11-28
-- 状态: 待用户确认
+- 状态: 已确认（2026-11-28，按实现验收修订）
 - 范围: PDF 卷、固定版式 EPUB 卷、可重排文字 EPUB 卷、封面、进度、书签、下一卷
 - 前置: 系列/卷书架、卷选择弹框、阅读器增强、超高图切片（分支 `feat/series-volumes`）
 
@@ -475,3 +475,17 @@ interface ScannedComic {
 - 缓存文件命名和并发去重实现。
 - 是否在后续补充缓存清理策略。
 - 测试夹具的具体生成方式（`pdf-lib`/`yazl` 或静态二进制）。
+
+
+## 21. 实现记录与差异
+
+- PDF 渲染高度上限实际为 16383px：sharp/WebP 单边上限是 16383px，16384px 会写不出缓存。
+- 固定版式 EPUB 使用 `spread: 'none'`：`spread: 'auto'` 下 epub.js 的首张 pre-paginated 页面可能把 `next()`/location 卡在空白跨页；单页模式更可靠，宽跨页仍可作为一张宽图显示。
+- 固定版式 EPUB 不生成 `book.locations`：locations 处理会 unload section，破坏固定版式的翻页；固定版式使用目录和上一页/下一页，`G` 显示提示。
+- 文字 EPUB 的进度用「spine 索引 + 当前章内页比例 / spine 总数」计算；小书用 `locations.percentageFromCfi` 会把最后一章开头算成 100%。CFI 仍是精确续读定位。
+- epub.js 阅读器的键盘事件同时监听窗口和 rendition iframe；另外提供可见的上一页/下一页按钮，避免焦点落在 iframe 时无法翻页。
+- `page-progression-direction` 作为固定版式方向的第一优先级；本卷 localStorage 覆盖其后；epub.js 元数据未暴露方向时回退右开。
+- CSP 增加 `blob:`/`data:` 的 frame/connect/font 来源，供 epub.js 的 blob iframe 与位置索引请求使用；内容仍来自本地 EPUB。
+- `continueTarget` 改为遵守 store 的 `sort_order`，并跳过 `issue` 卷；`nextVolume` 同样跳过 `issue`。
+- 纯图片 EPUB 模式会跳过首尾连续的纯文字/非图片 spine 项；中间文字页、多图页或实质文字会转 `fixed`/`reflowable`。
+- EPUB 字体混淆（IDPF/Adobe）不算 DRM；只有正文/图片/OPF 等内容加密才标记 `epub-drm`。
