@@ -1,11 +1,10 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { dirname } from 'path'
-import type { ComicMetadata, LibrarySnapshot, RelinkResult } from '@shared/types'
-import { isArchivePath } from '@shared/archive'
-import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
+import type { ComicMetadata, LibrarySnapshot, RelinkResult, SeriesMetadata } from '@shared/types'
+import { seriesDisplayAuthor, seriesDisplayTitle, volumeDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
-import { scanArchive, scanComicFolder, scanWatchedRoot } from './scannerService'
+import { scanComicFolder, scanWatchedRoot } from './scannerService'
 
 export interface MainContext {
   store: LibraryStore
@@ -43,10 +42,19 @@ export function registerIpc(ctx: MainContext): void {
   ipcMain.handle('comic:open', (_e, folderPath: string) => {
     const comic = ctx.store.getComic(folderPath)
     if (!comic || comic.isMissing || comic.imagePaths.length === 0) return null
+    const series = ctx.store
+      .getSnapshot()
+      .series.find(item => item.seriesPath === comic.seriesPath)
+    const index = series
+      ? series.volumes.findIndex(volume => volume.folderPath === comic.folderPath)
+      : 0
     return {
       folderPath: comic.folderPath,
-      title: comicDisplayTitle(comic),
-      author: comicDisplayAuthor(comic),
+      seriesPath: comic.seriesPath,
+      title: comic.title,
+      seriesTitle: series ? seriesDisplayTitle(series) : comic.seriesPath,
+      volumeTitle: volumeDisplayTitle(comic, Math.max(index, 0)),
+      author: series ? seriesDisplayAuthor(series) : '',
       imagePaths: comic.imagePaths,
       lastPageIndex: comic.lastPageIndex
     }
@@ -62,6 +70,19 @@ export function registerIpc(ctx: MainContext): void {
       return
     }
     ctx.store.updateComic(folderPath, metadata)
+    broadcastLibraryChanged(ctx.store.getSnapshot())
+  })
+
+  ipcMain.handle('series:update', (_e, seriesPath: string, metadata: SeriesMetadata) => {
+    if (
+      typeof seriesPath !== 'string' ||
+      !metadata ||
+      (metadata.customTitle !== null && typeof metadata.customTitle !== 'string') ||
+      typeof metadata.author !== 'string'
+    ) {
+      return
+    }
+    ctx.store.updateSeries(seriesPath, metadata)
     broadcastLibraryChanged(ctx.store.getSnapshot())
   })
 
@@ -82,20 +103,15 @@ export function registerIpc(ctx: MainContext): void {
       if (!comic) return { ok: false, reason: 'not-found' }
       if (!comic.isMissing) return { ok: false, reason: 'not-missing' }
 
-      const archive = isArchivePath(comic.folderPath)
       const result = await dialog.showOpenDialog({
-        title: archive ? '选择漫画的新压缩包' : '选择漫画的新文件夹',
-        properties: [archive ? 'openFile' : 'openDirectory'],
-        filters: archive
-          ? [{ name: '漫画压缩包', extensions: ['cbz', 'zip'] }]
-          : undefined,
+        title: '选择这一卷的新文件夹',
+        properties: ['openDirectory'],
         defaultPath: dirname(folderPath)
       })
       if (result.canceled || result.filePaths.length === 0) {
         return { ok: false, reason: 'canceled' }
       }
-      const selected = result.filePaths[0]
-      const scanned = archive ? await scanArchive(selected) : scanComicFolder(selected)
+      const scanned = scanComicFolder(result.filePaths[0])
       if (!scanned) return { ok: false, reason: 'no-images' }
 
       const outcome = ctx.store.relinkComic(folderPath, scanned)

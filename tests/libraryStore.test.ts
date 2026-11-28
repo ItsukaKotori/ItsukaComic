@@ -458,7 +458,7 @@ describe('relinkComic', () => {
     fake.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
     fake.applyScan([], ['/r'])
     expect(
-      fake.relinkComic('/r/A', { folderPath: '/r/B', title: 'B', imagePaths: [] })
+      fake.relinkComic('/r/A', { folderPath: '/r/B', seriesPath: '/r', title: 'B', imagePaths: [] })
     ).toBe('no-images')
     expect(fake.getSnapshot().comics[0].isMissing).toBe(true)
   })

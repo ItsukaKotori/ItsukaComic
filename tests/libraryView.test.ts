@@ -18,6 +18,7 @@ function at(daysAgo: number): string {
 
 function comic(overrides: Partial<ComicSummary> & Pick<ComicSummary, 'folderPath' | 'title'>): ComicSummary {
   return {
+    seriesPath: '/comics',
     coverPath: null,
     pageCount: 100,
     lastPageIndex: 0,
