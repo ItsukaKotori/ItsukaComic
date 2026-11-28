@@ -1,6 +1,8 @@
-/** 书架快照使用的摘要，不携带全部页路径 */
+/** 书架快照使用的卷摘要，不携带全部页路径 */
 export interface ComicSummary {
   folderPath: string
+  /** 所属系列文件夹 */
+  seriesPath: string
   title: string
   customTitle?: string | null
   author?: string
@@ -19,20 +21,40 @@ export interface ComicRecord extends ComicSummary {
   imagePaths: string[]
 }
 
+export interface SeriesMeta {
+  seriesPath: string
+  title: string
+  customTitle?: string | null
+  author?: string
+}
+
+export interface SeriesSummary extends SeriesMeta {
+  volumes: ComicSummary[]
+}
+
 export interface LibrarySnapshot {
   watchedFolders: string[]
   comics: ComicSummary[]
+  series: SeriesSummary[]
 }
 
 export interface OpenComicResult {
   folderPath: string
+  seriesPath: string
   title: string
+  seriesTitle: string
+  volumeTitle: string
   author: string
   imagePaths: string[]
   lastPageIndex: number
 }
 
 export interface ComicMetadata {
+  customTitle: string | null
+  author: string
+}
+
+export interface SeriesMetadata {
   customTitle: string | null
   author: string
 }
@@ -53,6 +75,7 @@ export interface ComicApi {
   refreshAll(): Promise<void>
   openComic(folderPath: string): Promise<OpenComicResult | null>
   updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
+  updateSeries(seriesPath: string, metadata: SeriesMetadata): Promise<void>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>
   removeComic(folderPath: string): Promise<void>

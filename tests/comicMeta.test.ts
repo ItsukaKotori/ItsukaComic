@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { comicDisplayAuthor, comicDisplayTitle } from '@shared/comicMeta'
+import {
+  comicDisplayAuthor,
+  comicDisplayTitle,
+  seriesDisplayAuthor,
+  seriesDisplayTitle,
+  volumeDisplayTitle
+} from '@shared/comicMeta'
 
 describe('comicDisplayTitle', () => {
   it('自定义书名优先并去掉首尾空格', () => {
@@ -23,5 +29,29 @@ describe('comicDisplayAuthor', () => {
   it('没有作者时为空字符串', () => {
     expect(comicDisplayAuthor({})).toBe('')
     expect(comicDisplayAuthor({ author: '   ' })).toBe('')
+  })
+})
+
+
+describe('seriesDisplayTitle', () => {
+  it('prefers a trimmed custom title, then the folder name', () => {
+    expect(seriesDisplayTitle({ title: '漫画', customTitle: ' 海境物语 ' })).toBe('海境物语')
+    expect(seriesDisplayTitle({ title: '漫画', customTitle: null })).toBe('漫画')
+    expect(seriesDisplayTitle({ title: '漫画', customTitle: '   ' })).toBe('漫画')
+  })
+})
+
+describe('seriesDisplayAuthor', () => {
+  it('trims the author and falls back to empty', () => {
+    expect(seriesDisplayAuthor({ author: ' 作者甲 ' })).toBe('作者甲')
+    expect(seriesDisplayAuthor({})).toBe('')
+  })
+})
+
+describe('volumeDisplayTitle', () => {
+  it('uses a custom volume title or the positional label', () => {
+    expect(volumeDisplayTitle({ customTitle: ' 番外 ' }, 0)).toBe('番外')
+    expect(volumeDisplayTitle({ customTitle: null }, 0)).toBe('第 1 卷')
+    expect(volumeDisplayTitle({}, 6)).toBe('第 7 卷')
   })
 })
