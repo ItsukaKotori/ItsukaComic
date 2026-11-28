@@ -488,6 +488,7 @@ export function LibraryView(props: {
             setPicker(null)
             if (volume) onRemoveVolume(volume)
           }}
+          onReordered={() => setNotice('卷顺序已保存')}
         />
 
         {notice && (

@@ -86,6 +86,22 @@ export function registerIpc(ctx: MainContext): void {
     broadcastLibraryChanged(ctx.store.getSnapshot())
   })
 
+  ipcMain.handle(
+    'series:reorderVolumes',
+    (_e, seriesPath: string, volumePaths: string[]) => {
+      if (
+        typeof seriesPath !== 'string' ||
+        !Array.isArray(volumePaths) ||
+        volumePaths.some(path => typeof path !== 'string')
+      ) {
+        return false
+      }
+      const ok = ctx.store.reorderVolumes(seriesPath, volumePaths)
+      if (ok) broadcastLibraryChanged(ctx.store.getSnapshot())
+      return ok
+    }
+  )
+
   ipcMain.handle('comic:setCover', (_e, folderPath: string, pagePath: string) => {
     if (typeof folderPath !== 'string' || typeof pagePath !== 'string') return false
     if (!ctx.store.setComicCover(folderPath, pagePath)) return false

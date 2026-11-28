@@ -782,3 +782,158 @@ describe('v1 migration watched roots', () => {
     expect(snapshot.series[0].seriesPath).toBe('/comics/SeriesA')
   })
 })
+
+
+function makeV2Db(
+  dbFile: string,
+  seriesPath: string,
+  volumes: { folderPath: string; title: string; pageCount?: number }[]
+): void {
+  const db = new DatabaseSync(dbFile)
+  db.exec(`
+    CREATE TABLE watched_folders (path TEXT PRIMARY KEY);
+    CREATE TABLE series (
+      series_path TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE comics (
+      folder_path TEXT PRIMARY KEY,
+      series_path TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT '',
+      cover_path TEXT,
+      page_count INTEGER NOT NULL DEFAULT 0,
+      last_page_index INTEGER NOT NULL DEFAULT 0,
+      progress REAL NOT NULL DEFAULT 0,
+      last_read_at TEXT,
+      is_finished INTEGER NOT NULL DEFAULT 0,
+      is_missing INTEGER NOT NULL DEFAULT 0,
+      added_at TEXT NOT NULL
+    );
+    CREATE TABLE comic_pages (
+      folder_path TEXT NOT NULL,
+      page_index INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (folder_path, page_index)
+    );
+    PRAGMA user_version = 2;
+  `)
+  db.prepare('INSERT INTO watched_folders(path) VALUES (?)').run('/comics')
+  db.prepare(
+    'INSERT INTO series(series_path, title, custom_title, author) VALUES (?, ?, ?, ?)'
+  ).run(seriesPath, 'SeriesA', '自定义系列', '作者甲')
+  const insert = db.prepare(`
+    INSERT INTO comics (
+      folder_path, series_path, title, custom_title, author, cover_path, page_count,
+      last_page_index, progress, last_read_at, is_finished, is_missing, added_at
+    ) VALUES (?, ?, ?, NULL, '', NULL, ?, 0, 0, NULL, 0, 0, '2026-01-01T00:00:00.000Z')
+  `)
+  for (const volume of volumes) {
+    insert.run(volume.folderPath, seriesPath, volume.title, volume.pageCount ?? 10)
+  }
+  db.close()
+}
+
+describe('custom volume order', () => {
+  it('assigns natural order when a series is first scanned', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol 10', ['/r/Series/Vol 10/1.webp']),
+        scanned('/r/Series/Vol 2', ['/r/Series/Vol 2/1.webp'])
+      ],
+      ['/r']
+    )
+    expect(store.getSnapshot().series[0].volumes.map(v => v.title)).toEqual([
+      'Vol 2',
+      'Vol 10'
+    ])
+  })
+
+  it('appends new volumes instead of re-sorting a custom order', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/A', ['/r/Series/A/1.webp']),
+        scanned('/r/Series/C', ['/r/Series/C/1.webp'])
+      ],
+      ['/r']
+    )
+    store.applyScan([scanned('/r/Series/B', ['/r/Series/B/1.webp'])], ['/r'])
+    expect(store.getSnapshot().series[0].volumes.map(v => v.title)).toEqual([
+      'A',
+      'C',
+      'B'
+    ])
+  })
+
+  it('reorders volumes, persists, and rejects invalid permutations', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/A', ['/r/Series/A/1.webp']),
+        scanned('/r/Series/B', ['/r/Series/B/1.webp']),
+        scanned('/r/Series/C', ['/r/Series/C/1.webp'])
+      ],
+      ['/r']
+    )
+    expect(
+      store.reorderVolumes('/r/Series', [
+        '/r/Series/C',
+        '/r/Series/A',
+        '/r/Series/B'
+      ])
+    ).toBe(true)
+    expect(store.getSnapshot().series[0].volumes.map(v => v.title)).toEqual([
+      'C',
+      'A',
+      'B'
+    ])
+    expect(
+      new LibraryStore(dbFile).getSnapshot().series[0].volumes.map(v => v.title)
+    ).toEqual(['C', 'A', 'B'])
+
+    expect(
+      store.reorderVolumes('/r/Series', ['/r/Series/A', '/r/Series/A', '/r/Series/B'])
+    ).toBe(false)
+    expect(store.reorderVolumes('/r/Series', ['/r/Series/A'])).toBe(false)
+    expect(store.reorderVolumes('/r/Series', ['/r/Series/A', '/r/Series/B', '/r/nope'])).toBe(
+      false
+    )
+    expect(store.reorderVolumes('/r/Other', ['/r/Series/A', '/r/Series/B', '/r/Series/C'])).toBe(
+      false
+    )
+    expect(store.getSnapshot().series[0].volumes.map(v => v.title)).toEqual([
+      'C',
+      'A',
+      'B'
+    ])
+  })
+
+  it('v1 migration assigns natural order', () => {
+    makeV1Db(
+      dbFile,
+      ['/comics'],
+      [
+        { folderPath: '/comics/SeriesA/Vol 2', title: 'Vol 2' },
+        { folderPath: '/comics/SeriesA/Vol 1', title: 'Vol 1' }
+      ]
+    )
+    const snapshot = new LibraryStore(dbFile).getSnapshot()
+    expect(snapshot.series[0].volumes.map(v => v.title)).toEqual(['Vol 1', 'Vol 2'])
+  })
+
+  it('v2 migration adds natural order and preserves series metadata', () => {
+    makeV2Db(dbFile, '/comics/SeriesA', [
+      { folderPath: '/comics/SeriesA/Vol 2', title: 'Vol 2' },
+      { folderPath: '/comics/SeriesA/Vol 1', title: 'Vol 1' }
+    ])
+    const snapshot = new LibraryStore(dbFile).getSnapshot()
+    expect(snapshot.series[0].customTitle).toBe('自定义系列')
+    expect(snapshot.series[0].author).toBe('作者甲')
+    expect(snapshot.series[0].volumes.map(v => v.title)).toEqual(['Vol 1', 'Vol 2'])
+  })
+})

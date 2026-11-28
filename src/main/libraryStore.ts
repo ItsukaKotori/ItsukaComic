@@ -16,7 +16,7 @@ import { hasSupportedImages, type ScannedComic } from './scannerService'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 interface LegacyLibraryFile {
   version: 1
@@ -38,6 +38,7 @@ interface ComicRow {
   is_finished: number
   is_missing: number
   added_at: string
+  sort_order: number
 }
 
 interface SeriesRow {
@@ -194,7 +195,8 @@ export class LibraryStore {
         last_read_at TEXT,
         is_finished INTEGER NOT NULL DEFAULT 0,
         is_missing INTEGER NOT NULL DEFAULT 0,
-        added_at TEXT NOT NULL
+        added_at TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS comic_pages (
         folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
@@ -221,6 +223,7 @@ export class LibraryStore {
         this.createSchema()
         legacyImported = this.importLegacy(legacyJsonPath)
         this.groupExistingComics()
+        this.assignInitialSortOrder()
       } else if (version === 1) {
         this.db.exec(`
           ALTER TABLE comics
@@ -234,6 +237,9 @@ export class LibraryStore {
           CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
         `)
         this.groupExistingComics()
+        this.migrateSortOrder()
+      } else if (version === 2) {
+        this.migrateSortOrder()
       }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       this.db.exec('COMMIT')
@@ -305,6 +311,37 @@ export class LibraryStore {
         const covered = remaining.some(root => isInside(parentPath, root))
         if (!covered) insertWatched.run(parent)
       }
+    }
+  }
+
+  /** v2 → v3: 加卷顺序列，已有数据按文件夹名自然排序初始化 */
+  private migrateSortOrder(): void {
+    this.db.exec(
+      'ALTER TABLE comics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;'
+    )
+    this.assignInitialSortOrder()
+  }
+
+  private assignInitialSortOrder(): void {
+    const rows = this.db
+      .prepare('SELECT folder_path, series_path, title FROM comics')
+      .all() as unknown as { folder_path: string; series_path: string; title: string }[]
+    if (rows.length === 0) return
+    const groups = new Map<string, { folder_path: string; title: string }[]>()
+    for (const row of rows) {
+      const list = groups.get(row.series_path) ?? []
+      list.push({ folder_path: row.folder_path, title: row.title })
+      groups.set(row.series_path, list)
+    }
+    const update = this.db.prepare(
+      'UPDATE comics SET sort_order = ? WHERE folder_path = ?'
+    )
+    for (const list of groups.values()) {
+      list.sort(
+        (a, b) =>
+          naturalCompare(a.title, b.title) || a.folder_path.localeCompare(b.folder_path)
+      )
+      list.forEach((item, index) => update.run(index, item.folder_path))
     }
   }
 
@@ -395,22 +432,24 @@ export class LibraryStore {
       .prepare('SELECT * FROM series ORDER BY rowid')
       .all() as unknown as SeriesRow[]
 
-    const bySeries = new Map<string, ComicSummary[]>()
+    const bySeries = new Map<string, ComicRow[]>()
     for (const comic of comics) {
-      const summary = rowToSummary(comic)
-      const list = bySeries.get(summary.seriesPath) ?? []
-      list.push(summary)
-      bySeries.set(summary.seriesPath, list)
+      const list = bySeries.get(comic.series_path) ?? []
+      list.push(comic)
+      bySeries.set(comic.series_path, list)
     }
     for (const list of bySeries.values()) {
       list.sort(
-        (a, b) => naturalCompare(a.title, b.title) || a.folderPath.localeCompare(b.folderPath)
+        (a, b) =>
+          a.sort_order - b.sort_order ||
+          naturalCompare(a.title, b.title) ||
+          a.folder_path.localeCompare(b.folder_path)
       )
     }
 
     const series: SeriesSummary[] = seriesRows.map(row => ({
       ...rowToSeriesMeta(row),
-      volumes: bySeries.get(row.series_path) ?? []
+      volumes: (bySeries.get(row.series_path) ?? []).map(rowToSummary)
     }))
 
     return {
@@ -494,13 +533,45 @@ export class LibraryStore {
     const insert = this.db.prepare(`
       INSERT INTO comics (
         folder_path, series_path, title, custom_title, author, cover_path, page_count,
-        last_page_index, progress, last_read_at, is_finished, is_missing, added_at
-      ) VALUES (?, ?, ?, NULL, '', ?, ?, 0, 0, NULL, 0, 0, ?)
+        last_page_index, progress, last_read_at, is_finished, is_missing, added_at, sort_order
+      ) VALUES (?, ?, ?, NULL, '', ?, ?, 0, 0, NULL, 0, 0, ?, ?)
     `)
     const deletePages = this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?')
     const insertPage = this.db.prepare(
       'INSERT INTO comic_pages(folder_path, page_index, path) VALUES (?, ?, ?)'
     )
+
+    const orderRows = this.db
+      .prepare('SELECT folder_path, series_path, sort_order FROM comics')
+      .all() as unknown as {
+      folder_path: string
+      series_path: string
+      sort_order: number
+    }[]
+    const existingPaths = new Set(orderRows.map(row => row.folder_path))
+    const maxOrder = new Map<string, number>()
+    for (const row of orderRows) {
+      maxOrder.set(
+        row.series_path,
+        Math.max(maxOrder.get(row.series_path) ?? -1, row.sort_order)
+      )
+    }
+    const newBySeries = new Map<string, ScannedComic[]>()
+    for (const scanned of partial) {
+      if (existingPaths.has(scanned.folderPath)) continue
+      const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
+      const list = newBySeries.get(seriesPath) ?? []
+      list.push(scanned)
+      newBySeries.set(seriesPath, list)
+    }
+    const newOrder = new Map<string, number>()
+    for (const [seriesPath, list] of newBySeries) {
+      list.sort(
+        (a, b) => naturalCompare(a.title, b.title) || a.folderPath.localeCompare(b.folderPath)
+      )
+      let next = (maxOrder.get(seriesPath) ?? -1) + 1
+      for (const item of list) newOrder.set(item.folderPath, next++)
+    }
 
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -528,7 +599,8 @@ export class LibraryStore {
             scanned.title,
             cover,
             scanned.imagePaths.length,
-            new Date().toISOString()
+            new Date().toISOString(),
+            newOrder.get(scanned.folderPath) ?? 0
           )
         }
         deletePages.run(scanned.folderPath)
@@ -581,6 +653,41 @@ export class LibraryStore {
         new Date().toISOString(),
         folderPath
       )
+  }
+
+  /** 自定义系列内卷顺序；必须恰好是当前系列的全部卷 */
+  reorderVolumes(seriesPath: string, volumePaths: string[]): boolean {
+    if (
+      typeof seriesPath !== 'string' ||
+      !Array.isArray(volumePaths) ||
+      volumePaths.length === 0 ||
+      volumePaths.some(path => typeof path !== 'string')
+    ) {
+      return false
+    }
+    const current = (
+      this.db
+        .prepare('SELECT folder_path FROM comics WHERE series_path = ?')
+        .all(seriesPath) as unknown as FolderRow[]
+    ).map(row => row.folder_path)
+    if (current.length !== volumePaths.length) return false
+    const unique = new Set(volumePaths)
+    if (unique.size !== volumePaths.length) return false
+    const currentSet = new Set(current)
+    if (volumePaths.some(path => !currentSet.has(path))) return false
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const update = this.db.prepare(
+        'UPDATE comics SET sort_order = ? WHERE folder_path = ? AND series_path = ?'
+      )
+      volumePaths.forEach((path, index) => update.run(index, path, seriesPath))
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return true
   }
 
   updateComic(folderPath: string, metadata: ComicMetadata): void {

@@ -76,6 +76,7 @@ export interface ComicApi {
   openComic(folderPath: string): Promise<OpenComicResult | null>
   updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
   updateSeries(seriesPath: string, metadata: SeriesMetadata): Promise<void>
+  reorderVolumes(seriesPath: string, volumePaths: string[]): Promise<boolean>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>
   removeComic(folderPath: string): Promise<void>

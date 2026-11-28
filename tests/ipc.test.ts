@@ -87,7 +87,8 @@ function makeCtx(lib: LibrarySnapshot) {
     removeComic: vi.fn(() => true),
     removeMissingComics: vi.fn(() => 1),
     updateComic: vi.fn(),
-    updateSeries: vi.fn()
+    updateSeries: vi.fn(),
+    reorderVolumes: vi.fn(() => true)
   }
   const watcher = { watch: vi.fn() }
   return {
@@ -293,5 +294,23 @@ describe('registerIpc', () => {
 
     expect(mocks.handlers.get('comic:removeMissing')!({})).toBe(2)
     expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
+  })
+})
+
+
+describe('series reorder', () => {
+  it('validates and broadcasts a successful reorder', () => {
+    const lib = snapshot([], [seriesRecord('/r/Series', [])])
+    const { ctx, store } = makeCtx(lib)
+    registerIpc(ctx)
+    const handler = mocks.handlers.get('series:reorderVolumes')!
+    const paths = ['/r/Series/Vol 2', '/r/Series/Vol 1']
+
+    expect(handler({}, '/r/Series', paths)).toBe(true)
+    expect(store.reorderVolumes).toHaveBeenCalledWith('/r/Series', paths)
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
+
+    expect(handler({}, '/r/Series', ['/r/Series/Vol 1', 1])).toBe(false)
+    expect(store.reorderVolumes).toHaveBeenCalledTimes(1)
   })
 })

@@ -69,7 +69,7 @@ CREATE TABLE series (
 );
 ```
 
-`comics` 增加 `series_path TEXT NOT NULL DEFAULT ''` 和 `idx_comics_series`。`comic_pages`、`watched_folders` 不变。
+`comics` 增加 `series_path TEXT NOT NULL DEFAULT ''`、`sort_order INTEGER NOT NULL DEFAULT 0` 和 `idx_comics_series`。`comic_pages`、`watched_folders` 不变。`sort_order` 保存系列内的自定义卷顺序。
 
 系列归属在扫描时写入卷记录，之后不随监控目录变化而重新推断；卷移动/重定位保留原 `series_path`。
 
@@ -81,7 +81,8 @@ CREATE TABLE series (
 - 示例：监控 `~/漫画`，其下有 `529142/` 等四个图片文件夹 → 一个系列 `~/漫画`，四个卷。
 - 示例：监控 `~/漫画/SeriesA`，其下有 `Vol1/`、`Vol2/` → 系列 `SeriesA`，两卷。
 - 示例：监控 `~/漫画/Foo`，Foo 直接含图片 → 单卷系列 Foo。
-- 卷按文件夹名自然排序；卷显示标题为 `customTitle ?? “第 N 卷”`，N 为排序后的位置。
+- 卷显示标题为 `customTitle ?? “第 N 卷”`，N 为系列内顺序位置；初始顺序按文件夹名自然排序，之后可在弹框里自定义。
+- 新扫描到的卷追加到系列末尾；已有卷的 `sort_order` 在重扫和重定位时保持不变。
 - 系列显示名为 `customTitle ?? 文件夹名`。系列作者可编辑，参与搜索。
 
 ## 5. 扫描与监控
@@ -126,6 +127,16 @@ CREATE TABLE series (
 - 缺失卷：coverflow 中置灰并标注“已丢失”；选中时主按钮禁用，显示“重新定位”/“移除记录”操作。
 - 实现使用 Radix Dialog 负责焦点/键盘语义；coverflow 用 pointer events + CSS 3D transform；transform-origin 从触发系列卡的封面位置计算，做出“从书上展开”的进入效果。
 
+## 7.1 自定义卷顺序
+
+- 数据：`comics.sort_order`；SQLite v3 迁移为已有数据按文件夹名自然排序初始化。
+- 新系列首次扫描时按文件夹名自然排序分配 0..n-1；后续新增卷追加到当前最大值之后。
+- 弹框内「调整顺序」进入列表模式：每行显示封面、位置标题、状态；支持拖动行、上下箭头；保存调用 `series:reorderVolumes`。
+- 保存前校验提交的路径恰好是当前系列的全部卷（无重复、无缺失、无额外路径）；不合法时拒绝且不改动。
+- 顺序会影响：卷位置标题「第 N 卷」、继续阅读目标、系列封面堆叠、弹框 coverflow、阅读器标题。
+- 重定位保留原 `sort_order`；删除卷不重排剩余卷（允许空号，新增卷按最大值追加）。
+- 失败或取消不改变已保存顺序；保存成功后关闭弹框并通过书架通知反馈。
+
 ## 8. 阅读器与进度
 
 - `openComic` 保持按卷路径打开；返回值增加 `seriesPath`、`seriesTitle`、`volumeTitle`。
@@ -162,7 +173,6 @@ CREATE TABLE series (
 
 - PDF/EPUB（后续）。
 - 在线漫画源、云同步、多窗口。
-- 手动调整卷顺序（先用文件夹名自然排序；需要时重命名文件夹）。
 - 卷级自定义标题的新编辑入口（旧数据保留；新 UI 只编辑系列名/作者）。
 - Windows/Linux 打包。
 
