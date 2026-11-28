@@ -28,7 +28,8 @@ import {
   type SeriesShelfFilter,
   type SeriesSortKey
 } from '@shared/seriesView'
-import { api, comicUrl } from '../api'
+import { api } from '../api'
+import { useImageFallback } from '../lib/useImageFallback'
 import { cn } from '../lib/cn'
 import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
@@ -65,14 +66,11 @@ function ContinueCard({
   target: ContinueTarget
   onOpen(): void
 }) {
-  const [coverFailed, setCoverFailed] = useState(false)
   const coverPath =
     target.volume.coverPath ??
     series.volumes.find(volume => volume.coverPath)?.coverPath ??
     null
-  useEffect(() => {
-    setCoverFailed(false)
-  }, [coverPath])
+  const cover = useImageFallback(coverPath)
 
   const percent = Math.round(target.volume.progress * 100)
   const title = seriesDisplayTitle(series)
@@ -91,13 +89,13 @@ function ContinueCard({
       className="group flex h-[132px] w-full items-center gap-[22px] overflow-hidden rounded-[2px] bg-ink px-6 text-left text-paper shadow-[inset_0_1px_0_rgba(245,238,226,.06)] transition-colors hover:bg-[#2A241C] active:translate-y-px"
     >
       <span className="h-[101px] w-[76px] flex-none overflow-hidden border border-paper/25 bg-reader">
-        {coverPath && !coverFailed ? (
+        {cover.src && !cover.failed ? (
           <img
-            src={comicUrl(coverPath)}
+            src={cover.src}
             alt={`《${title}》${volume}封面`}
             loading="lazy"
             draggable={false}
-            onError={() => setCoverFailed(true)}
+            onError={cover.onError}
             className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
           />
         ) : (

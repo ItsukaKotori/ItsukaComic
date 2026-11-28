@@ -7,27 +7,24 @@ import {
   coverflowTransform,
   nearestVolumeIndex
 } from '@shared/coverflow'
-import { comicUrl } from '../api'
+import { useImageFallback } from '../lib/useImageFallback'
 import { volumeDisplayTitle } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
 
 const FLOW_DURATION = 240
 
 function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    setFailed(false)
-  }, [volume.coverPath])
+  const cover = useImageFallback(volume.coverPath)
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-cover border border-line-2 bg-paper-3 shadow-cover">
-      {volume.coverPath && !failed ? (
+      {cover.src && !cover.failed ? (
         <img
-          src={comicUrl(volume.coverPath)}
+          src={cover.src}
           alt={`${volumeDisplayTitle(volume, index)}封面`}
           loading="lazy"
           draggable={false}
-          onError={() => setFailed(true)}
+          onError={cover.onError}
           className="h-full w-full object-cover"
         />
       ) : (

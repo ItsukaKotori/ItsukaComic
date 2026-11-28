@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
 import { ArrowRight, BookOpen, ChevronDown, Pencil } from 'lucide-react'
 import type { ComicSummary, SeriesSummary } from '@shared/types'
 import {
@@ -13,7 +13,7 @@ import {
   seriesDisplayTitle,
   volumeDisplayTitle
 } from '@shared/comicMeta'
-import { comicUrl } from '../api'
+import { useImageFallback } from '../lib/useImageFallback'
 import { cn } from '../lib/cn'
 
 const STACK_POSITIONS = [
@@ -31,10 +31,7 @@ function SeriesCover({
   position: (typeof STACK_POSITIONS)[number]
   className?: string
 }) {
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    setFailed(false)
-  }, [volume.coverPath])
+  const cover = useImageFallback(volume.coverPath)
 
   return (
     <span
@@ -49,13 +46,13 @@ function SeriesCover({
         transform: `rotate(${position.rotate}deg)`
       }}
     >
-      {volume.coverPath && !failed ? (
+      {cover.src && !cover.failed ? (
         <img
-          src={comicUrl(volume.coverPath)}
+          src={cover.src}
           alt={`${volume.title}封面`}
           loading="lazy"
           draggable={false}
-          onError={() => setFailed(true)}
+          onError={cover.onError}
           className="h-full w-full object-cover"
         />
       ) : (
