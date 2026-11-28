@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, BookOpen, ChevronDown, Pencil } from 'lucide-react'
 import type { ComicSummary, SeriesSummary } from '@shared/types'
 import {
@@ -88,6 +88,7 @@ export function SeriesCard({
   onEdit?(): void
   onOpenVolumes?(anchor: HTMLElement): void
 }) {
+  const stackRef = useRef<HTMLDivElement>(null)
   const target = continueTarget(series)
   const finished = seriesIsFinished(series)
   const missing = seriesIsMissing(series)
@@ -121,7 +122,10 @@ export function SeriesCard({
   return (
     <div className="group flex min-w-0 flex-col items-center text-left">
       <div className="relative">
-        <div className="relative h-[214px] w-[176px] transition-transform duration-200 group-hover:-translate-y-[3px]">
+        <div
+          ref={stackRef}
+          className="relative h-[214px] w-[176px] transition-transform duration-200 group-hover:-translate-y-[3px]"
+        >
           {[...stack].reverse().map(volume => {
             const position =
               STACK_POSITIONS[stack.indexOf(volume)] ?? STACK_POSITIONS[0]
@@ -216,7 +220,7 @@ export function SeriesCard({
         {total > 1 && onOpenVolumes && (
           <button
             type="button"
-            onClick={event => onOpenVolumes(event.currentTarget)}
+            onClick={event => onOpenVolumes(stackRef.current ?? event.currentTarget)}
             className="flex items-center gap-1 px-1 py-0.5 text-[10px] text-muted transition-colors hover:text-tea"
           >
             全部 {total} 卷

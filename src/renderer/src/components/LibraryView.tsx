@@ -33,6 +33,7 @@ import { cn } from '../lib/cn'
 import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
 import { SeriesCard } from './SeriesCard'
+import { SeriesVolumesDialog } from './SeriesVolumesDialog'
 import { Button } from './ui/Button'
 
 const FILTERS: { key: SeriesShelfFilter; label: string; icon: typeof Grid2X2 }[] = [
@@ -192,6 +193,7 @@ export function LibraryView(props: {
   const [search, setSearch] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [picker, setPicker] = useState<{ seriesPath: string; anchorEl: HTMLElement } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -204,6 +206,9 @@ export function LibraryView(props: {
     () => getShelfView(series, { filter, query: search, sort }),
     [series, filter, search, sort]
   )
+  const pickerSeries = picker
+    ? series.find(item => item.seriesPath === picker.seriesPath) ?? null
+    : null
   const hasAny = series.length > 0
 
   useEffect(() => {
@@ -447,14 +452,33 @@ export function LibraryView(props: {
                   series={item}
                   onOpenVolume={onOpenVolume}
                   onEdit={() => onEditSeries(item)}
-                  onOpenVolumes={() => {
-                    // 卷选择弹框在 Task 6 接入
-                  }}
+                  onOpenVolumes={anchor =>
+                    setPicker({ seriesPath: item.seriesPath, anchorEl: anchor })
+                  }
                 />
               ))}
             </div>
           )}
         </div>
+
+        <SeriesVolumesDialog
+          series={pickerSeries}
+          open={pickerSeries !== null}
+          anchorEl={picker?.anchorEl ?? null}
+          onClose={() => setPicker(null)}
+          onOpenVolume={volumePath => {
+            setPicker(null)
+            onOpenVolume(volumePath)
+          }}
+          onRelinkVolume={volumePath => {
+            void (onRelinkVolume ? onRelinkVolume(volumePath) : relink(volumePath))
+          }}
+          onRemoveVolume={volumePath => {
+            const volume = pickerSeries?.volumes.find(item => item.folderPath === volumePath)
+            setPicker(null)
+            if (volume) onRemoveVolume(volume)
+          }}
+        />
 
         {notice && (
           <div
