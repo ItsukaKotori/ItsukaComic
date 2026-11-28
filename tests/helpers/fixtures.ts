@@ -1,8 +1,6 @@
-import { createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from 'fs'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { pipeline } from 'stream/promises'
-import { ZipFile } from 'yazl'
 
 export function makeTempRoot(): string {
   return mkdtempSync(join(tmpdir(), 'itsuka-test-'))
@@ -23,20 +21,4 @@ export function makeComicDir(root: string, name: string, files: string[]): strin
 
 export function pathsOf(comics: { folderPath: string }[]): string[] {
   return comics.map(c => c.folderPath)
-}
-
-/** 生成一个真实 zip/cbz;条目名可包含目录,内容为任意字符串 */
-export async function makeArchive(
-  root: string,
-  name: string,
-  entries: Record<string, string>
-): Promise<string> {
-  const path = join(root, name)
-  const zip = new ZipFile()
-  for (const [entryName, content] of Object.entries(entries)) {
-    zip.addBuffer(Buffer.from(content), entryName)
-  }
-  zip.end()
-  await pipeline(zip.outputStream, createWriteStream(path))
-  return path
 }

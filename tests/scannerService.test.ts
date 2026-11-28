@@ -2,21 +2,13 @@ import { describe, it, expect } from 'vitest'
 import { mkdirSync, symlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import {
-  scanArchive,
   scanComicFolder,
   scanWatchedRoot,
   rescanDirs,
   isSupportedImageFile,
   SUPPORTED_EXTENSIONS
 } from '../src/main/scannerService'
-import { parseArchivePagePath } from '@shared/archive'
-import {
-  makeTempRoot,
-  makeComicDir,
-  makeDir,
-  makeArchive,
-  pathsOf
-} from './helpers/fixtures'
+import { makeTempRoot, makeComicDir, makeDir, pathsOf } from './helpers/fixtures'
 
 describe('isSupportedImageFile', () => {
   it('支持五种扩展名', () => {
@@ -45,21 +37,55 @@ describe('scanWatchedRoot', () => {
     expect(comics).toHaveLength(2)
     const a = comics.find(c => c.title === 'ComicA')!
     expect(a.imagePaths.map(p => p.split('/').pop())).toEqual(['2.webp', '10.webp'])
+    expect(a.seriesPath).toBe(root)
   })
+
+  it('监控根本身直接含图片时是单卷系列', async () => {
+    const root = makeTempRoot()
+    writeFileSync(join(root, '1.webp'), 'x')
+    const comics = await scanWatchedRoot(root)
+    expect(comics).toHaveLength(1)
+    expect(comics[0].folderPath).toBe(root)
+    expect(comics[0].seriesPath).toBe(root)
+  })
+
+  it('系列目录下的多个卷共享 seriesPath', async () => {
+    const root = makeTempRoot()
+    const series = makeDir(root, 'SeriesA')
+    const vol1 = makeComicDir(series, 'Vol1', ['1.webp'])
+    const vol2 = makeComicDir(series, 'Vol2', ['2.webp'])
+    const comics = await scanWatchedRoot(root)
+    expect(pathsOf(comics).sort()).toEqual([vol1, vol2].sort())
+    expect(comics.every(c => c.seriesPath === series)).toBe(true)
+  })
+
+  it('根下多个系列各自归属', async () => {
+    const root = makeTempRoot()
+    const a = makeDir(root, 'SeriesA')
+    const b = makeDir(root, 'SeriesB')
+    makeComicDir(a, 'Vol1', ['1.webp'])
+    makeComicDir(b, 'Vol1', ['2.webp'])
+    const comics = await scanWatchedRoot(root)
+    expect(comics.find(c => c.folderPath.endsWith('Vol1') && c.seriesPath === a)).toBeTruthy()
+    expect(comics.find(c => c.folderPath.endsWith('Vol1') && c.seriesPath === b)).toBeTruthy()
+  })
+
   it('空目录与纯文本目录不入库', async () => {
     const root = makeTempRoot()
     makeDir(root, 'Empty')
     makeComicDir(root, 'OnlyTxt', ['a.txt', 'b.pdf'])
     expect(await scanWatchedRoot(root)).toHaveLength(0)
   })
+
   it('嵌套:祖先含图片时各自成书', async () => {
     const root = makeTempRoot()
     const author = makeComicDir(root, 'Author', ['cover.jpg'])
-    const series = makeDir(author, 'Series')
-    writeFileSync(join(series, '01.webp'), 'x')
+    const series = makeComicDir(author, 'Series', ['01.webp'])
     const comics = await scanWatchedRoot(root)
     expect(pathsOf(comics).sort()).toEqual([author, series].sort())
+    expect(comics.find(c => c.folderPath === series)?.seriesPath).toBe(author)
   })
+
   it('跳过隐藏文件与隐藏目录', async () => {
     const root = makeTempRoot()
     const comic = makeComicDir(root, 'Comic', ['1.webp'])
@@ -69,48 +95,16 @@ describe('scanWatchedRoot', () => {
     const comics = await scanWatchedRoot(root)
     expect(pathsOf(comics)).toEqual([comic])
   })
+
   it('跳过符号链接,避免环', async () => {
     const root = makeTempRoot()
     const comic = makeComicDir(root, 'Comic', ['1.webp'])
     symlinkSync(root, join(comic, 'loop'))
     expect(await scanWatchedRoot(root)).toHaveLength(1)
   })
+
   it('目录不存在或不可读返回空数组不抛错', async () => {
     expect(await scanWatchedRoot('/nonexistent-itsuka-xyz')).toEqual([])
-  })
-  it('发现压缩包并自然排序图片条目', async () => {
-    const root = makeTempRoot()
-    const cbz = await makeArchive(root, 'Vol 1.cbz', {
-      '10.webp': 'x',
-      '2.webp': 'x',
-      'notes.txt': 'x',
-      '__MACOSX/._1.webp': 'x',
-      '.hidden.jpg': 'x'
-    })
-    const comics = await scanWatchedRoot(root)
-    const archive = comics.find(c => c.folderPath === cbz)!
-    expect(archive.title).toBe('Vol 1')
-    expect(
-      archive.imagePaths.map(path => parseArchivePagePath(path)?.entryName)
-    ).toEqual(['2.webp', '10.webp'])
-  })
-  it('压缩包与文件夹漫画同时入库', async () => {
-    const root = makeTempRoot()
-    const folderComic = makeComicDir(root, 'FolderComic', ['1.webp'])
-    const cbz = await makeArchive(root, 'Archive.cbz', { '1.jpg': 'x' })
-    const comics = await scanWatchedRoot(root)
-    expect(pathsOf(comics).sort()).toEqual([folderComic, cbz].sort())
-  })
-})
-
-describe('scanArchive', () => {
-  it('没有图片条目或损坏的压缩包返回 null', async () => {
-    const root = makeTempRoot()
-    const empty = await makeArchive(root, 'empty.cbz', { 'readme.txt': 'x' })
-    expect(await scanArchive(empty)).toBeNull()
-    const broken = join(root, 'broken.cbz')
-    writeFileSync(broken, 'not a zip')
-    expect(await scanArchive(broken)).toBeNull()
   })
 })
 
@@ -121,6 +115,7 @@ describe('scanComicFolder', () => {
     const nested = makeComicDir(comic, 'Nested', ['1.webp'])
     const result = scanComicFolder(comic)
     expect(result?.folderPath).toBe(comic)
+    expect(result?.seriesPath).toBe(comic)
     expect(result?.title).toBe('Comic')
     expect(result?.imagePaths.map(p => p.split('/').pop())).toEqual(['2.webp', '10.webp'])
     expect(result?.imagePaths).not.toContain(join(nested, '1.webp'))
@@ -141,19 +136,34 @@ describe('rescanDirs', () => {
     const deep = join(sub, 'x.webp')
     const results = await rescanDirs([deep], [root])
     expect(pathsOf(results).sort()).toEqual([comic, sub].sort())
+    expect(results.find(c => c.folderPath === sub)?.seriesPath).toBe(comic)
   })
+
+  it('系列下的卷重扫时保留系列归属', async () => {
+    const root = makeTempRoot()
+    const series = makeDir(root, 'SeriesA')
+    const vol = makeComicDir(series, 'Vol1', ['1.webp'])
+    const results = await rescanDirs([join(vol, '1.webp')], [root])
+    expect(results).toHaveLength(1)
+    expect(results[0].folderPath).toBe(vol)
+    expect(results[0].seriesPath).toBe(series)
+  })
+
   it('祖先无直接图片则不产出', async () => {
     const root = makeTempRoot()
     const author = makeDir(root, 'Author')
     const series = makeComicDir(author, 'Series', ['1.webp'])
     const results = await rescanDirs([join(series, '1.webp')], [root])
     expect(pathsOf(results)).toEqual([series])
+    expect(results[0].seriesPath).toBe(author)
   })
+
   it('目录已删除则无产出不抛错', async () => {
     const root = makeTempRoot()
     mkdirSync(root, { recursive: true })
     expect(await rescanDirs([join(root, 'gone', 'x.webp')], [root])).toEqual([])
   })
+
   it('给定监控根时不越界扫描根外的祖先', async () => {
     const parent = makeTempRoot()
     const root = makeDir(parent, 'Comics')
@@ -161,11 +171,14 @@ describe('rescanDirs', () => {
     writeFileSync(join(parent, 'stray.webp'), 'x')
     const results = await rescanDirs([join(comic, '1.webp')], [root])
     expect(pathsOf(results)).toEqual([comic])
+    expect(results[0].seriesPath).toBe(root)
   })
-  it('重扫目录时包含压缩包', async () => {
+
+  it('监控根本身含图片时 seriesPath 为根本身', async () => {
     const root = makeTempRoot()
-    const cbz = await makeArchive(root, 'Vol.zip', { '1.png': 'x' })
+    writeFileSync(join(root, '1.webp'), 'x')
     const results = await rescanDirs([root], [root])
-    expect(pathsOf(results)).toEqual([cbz])
+    expect(results).toHaveLength(1)
+    expect(results[0].seriesPath).toBe(root)
   })
 })
