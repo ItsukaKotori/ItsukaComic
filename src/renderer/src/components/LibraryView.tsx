@@ -428,7 +428,7 @@ export function LibraryView(props: {
                 空
               </span>
               <div className="relative max-w-[410px] pb-5 text-center">
-                <CatStamp className="mx-auto text-tea/80" />
+                <CatStamp className="mx-auto" />
                 <h2 className="mt-4 font-display text-[30px] font-semibold tracking-[.1em] text-ink">
                   书架还是空的
                 </h2>

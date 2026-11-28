@@ -233,7 +233,7 @@ export function SettingsView(props: {
               <br />
               数据仅保存在本机
             </span>
-            <CatStamp className="size-[22px] text-tea/70" />
+            <CatStamp className="size-[22px]" />
           </div>
         </Dialog.Content>
       </Dialog.Portal>
