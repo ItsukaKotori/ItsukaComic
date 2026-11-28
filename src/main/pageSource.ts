@@ -56,9 +56,13 @@ export async function getAssetSize(ref: string): Promise<PageSize | null> {
 
 export async function getAssetSlice(
   ref: string,
-  tile: number
+  tile: number,
+  width?: number
 ): Promise<{ data: Buffer; contentType: string } | null> {
-  const resolved = await resolveAsset(ref)
+  const resolved = await resolveAsset(
+    ref,
+    width === undefined ? {} : { width }
+  )
   if (!resolved) return null
   return sliceImage(resolved.filePath, tile)
 }

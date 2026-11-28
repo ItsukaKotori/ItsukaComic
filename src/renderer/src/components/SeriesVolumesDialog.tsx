@@ -25,8 +25,8 @@ import { useImageFallback } from '../lib/useImageFallback'
 import { Coverflow } from './Coverflow'
 
 function volumeStatus(volume: ComicSummary): string {
-  if (volume.isMissing) return '已丢失'
   if (volume.issue) return '无法打开'
+  if (volume.isMissing) return '已丢失'
   if (volume.isFinished) return '已读完'
   if (volume.progress > 0) return `${Math.round(volume.progress * 100)}% · 在读`
   return '未读'
@@ -124,10 +124,10 @@ export function SeriesVolumesDialog({
   const status = volumeStatus(selected)
   const isTarget = target?.index === selectedIndex
   let primaryLabel = `打开${selectedLabel}`
-  if (selected.isMissing) {
-    primaryLabel = '卷已丢失'
-  } else if (selected.issue) {
+  if (selected.issue) {
     primaryLabel = '无法打开'
+  } else if (selected.isMissing) {
+    primaryLabel = '卷已丢失'
   } else if (isTarget) {
     if (finished) primaryLabel = `重读 · ${selectedLabel}`
     else if (selected.progress > 0) primaryLabel = `接着看 · ${selectedLabel}`

@@ -12,6 +12,7 @@ import {
   X
 } from 'lucide-react'
 import type { Bookmark, OpenComicResult } from '@shared/types'
+import { bookmarkDisplayLabel } from '@shared/comicMeta'
 import { api } from '../api'
 import { cn } from '../lib/cn'
 
@@ -27,15 +28,18 @@ interface TocEntry {
 const THEMES: Record<TextStyle, Record<string, Record<string, string>>> = {
   paper: {
     body: { background: '#F5EEE2', color: '#2A241C' },
-    a: { color: '#9F4F48' }
+    a: { color: '#9F4F48' },
+    img: { 'max-width': '100%', height: 'auto' }
   },
   sepia: {
     body: { background: '#EADCC4', color: '#3B3024' },
-    a: { color: '#97624F' }
+    a: { color: '#97624F' },
+    img: { 'max-width': '100%', height: 'auto' }
   },
   night: {
     body: { background: '#1C1917', color: '#E7DED0' },
-    a: { color: '#D9A096' }
+    a: { color: '#D9A096' },
+    img: { 'max-width': '100%', height: 'auto' }
   }
 }
 
@@ -361,8 +365,10 @@ export function EpubReaderView(props: {
   async function toggleBookmark(): Promise<void> {
     const cfi = cfiRef.current
     if (!cfi) return
-    const label =
-      chapterLabel || `位置 ${Math.round(percentageRef.current * 100)}%`
+    const label = bookmarkDisplayLabel(
+      chapterLabel,
+      percentageRef.current
+    )
     const next = await api.toggleBookmark(
       detail.folderPath,
       spineIndexRef.current,

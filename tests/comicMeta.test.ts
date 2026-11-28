@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
   comicDisplayAuthor,
+  bookmarkDisplayLabel,
   comicDisplayTitle,
   issueDisplayLabel,
   seriesDisplayAuthor,
+  seriesKindLabel,
   seriesDisplayTitle,
   volumeDisplayTitle
 } from '@shared/comicMeta'
@@ -62,10 +64,37 @@ describe('issueDisplayLabel', () => {
   it('maps known issue codes and falls back to a generic label', () => {
     expect(issueDisplayLabel('pdf-password')).toBe('PDF 已加密')
     expect(issueDisplayLabel('pdf-invalid')).toBe('PDF 无法读取')
+    expect(issueDisplayLabel('pdf-timeout')).toBe('PDF 读取超时')
     expect(issueDisplayLabel('epub-drm')).toBe('EPUB 有 DRM 保护')
     expect(issueDisplayLabel('epub-invalid')).toBe('EPUB 无法解析')
     expect(issueDisplayLabel('epub-empty')).toBe('EPUB 没有可读页面')
     expect(issueDisplayLabel('other')).toBe('无法打开')
     expect(issueDisplayLabel(null)).toBe('无法打开')
+  })
+})
+
+
+describe('bookmarkDisplayLabel', () => {
+  it('includes the percentage with or without a chapter title', () => {
+    expect(bookmarkDisplayLabel('第二章', 0.423)).toBe('第二章 · 42%')
+    expect(bookmarkDisplayLabel('', 0.05)).toBe('位置 5%')
+    expect(bookmarkDisplayLabel('  ', 1)).toBe('位置 100%')
+  })
+})
+
+
+describe('seriesKindLabel', () => {
+  it('lists non-image volume kinds once', () => {
+    expect(
+      seriesKindLabel({
+        volumes: [
+          { kind: 'pdf' },
+          { kind: 'epub' },
+          { kind: 'images' },
+          { kind: 'pdf' }
+        ]
+      } as never)
+    ).toBe('PDF / EPUB')
+    expect(seriesKindLabel({ volumes: [{ kind: 'images' }] } as never)).toBe('')
   })
 })

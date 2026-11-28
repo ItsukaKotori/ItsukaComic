@@ -5,13 +5,15 @@ import type { PageSize } from '@shared/types'
 // WebP 单边上限是 16383px；比它再大 sharp 无法写出缓存
 export const MAX_DOCUMENT_HEIGHT = 16383
 const DEFAULT_PAGE_WIDTH = 1600
+export const PDF_TIMEOUT_MS = 15000
+export const PDF_RENDER_TIMEOUT_MS = 20000
 
 export interface PdfPage {
   getViewport(params: { scale: number }): { width: number; height: number }
   render(params: {
     canvasContext: unknown
     viewport: unknown
-  }): { promise: Promise<void> }
+  }): { promise: Promise<void>; cancel?(): void }
 }
 
 export interface PdfDocument {
@@ -58,7 +60,23 @@ function loadPdfjs(): Promise<PdfjsModule> {
 }
 
 export interface PdfIssue {
-  issue: 'pdf-password' | 'pdf-invalid'
+  issue: 'pdf-password' | 'pdf-invalid' | 'pdf-timeout'
+}
+
+export function withPdfTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('pdf-timeout')), ms)
+    promise.then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
 }
 
 type OpenResult = { ok: true; doc: PdfDocument } | ({ ok: false } & PdfIssue)
@@ -81,10 +99,11 @@ async function openDocument(filePath: string): Promise<OpenResult> {
     await cached.task.destroy().catch(() => {})
   }
 
+  let task: PdfLoadingTask | null = null
   try {
     const pdfjs = await loadPdfjs()
     const data = new Uint8Array(readFileSync(filePath))
-    const task = pdfjs.getDocument({
+    task = pdfjs.getDocument({
       data,
       isEvalSupported: false,
       useSystemFonts: true,
@@ -96,14 +115,24 @@ async function openDocument(filePath: string): Promise<OpenResult> {
         ? { standardFontDataUrl: pdfjsAssets.standardFontDataUrl }
         : {})
     })
-    const doc = await task.promise
+    const doc = await withPdfTimeout(task.promise, PDF_TIMEOUT_MS)
     cache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, doc, task })
     return { ok: true, doc }
   } catch (error) {
+    void task?.destroy().catch(() => {})
     const name = error instanceof Error ? error.name : ''
+    const message = error instanceof Error ? error.message : ''
     const code = (error as { code?: number } | null)?.code
     const password = name === 'PasswordException' || code === 1 || code === 2
-    return { ok: false, issue: password ? 'pdf-password' : 'pdf-invalid' }
+    return {
+      ok: false,
+      issue:
+        message === 'pdf-timeout'
+          ? 'pdf-timeout'
+          : password
+            ? 'pdf-password'
+            : 'pdf-invalid'
+    }
   }
 }
 
@@ -121,7 +150,7 @@ export async function getPdfPageCount(filePath: string): Promise<number | null> 
 
 export async function getPdfIssue(
   filePath: string
-): Promise<'pdf-password' | 'pdf-invalid' | null> {
+): Promise<'pdf-password' | 'pdf-invalid' | 'pdf-timeout' | null> {
   const result = await openDocument(filePath)
   return result.ok ? null : result.issue
 }

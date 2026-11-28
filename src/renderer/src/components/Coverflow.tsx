@@ -35,17 +35,17 @@ function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
       <span className="absolute bottom-1.5 left-2 z-10 font-mono text-[9px] tracking-[.08em] text-paper/80 [text-shadow:0_1px_4px_rgba(0,0,0,.45)]">
         {volumeDisplayTitle(volume, index)}
       </span>
-      {volume.isMissing && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center bg-reader/55">
-          <span className="rounded-stamp border border-paper/40 bg-paper-2/90 px-2 py-0.5 text-[9px] tracking-[.06em] text-muted">
-            已丢失
-          </span>
-        </div>
-      )}
-      {!volume.isMissing && volume.issue && (
+      {volume.issue && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-reader/45">
           <span className="rounded-stamp border border-paper/40 bg-paper-2/90 px-2 py-0.5 text-[9px] tracking-[.06em] text-muted">
             无法打开
+          </span>
+        </div>
+      )}
+      {volume.isMissing && !volume.issue && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-reader/55">
+          <span className="rounded-stamp border border-paper/40 bg-paper-2/90 px-2 py-0.5 text-[9px] tracking-[.06em] text-muted">
+            已丢失
           </span>
         </div>
       )}

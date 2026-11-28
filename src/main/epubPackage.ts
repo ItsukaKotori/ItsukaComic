@@ -65,7 +65,12 @@ export async function readEpubPackage(filePath: string): Promise<EpubPackage> {
     throw new Error('EPUB package path missing')
   }
 
-  const opfBuffer = await readEpubEntry(filePath, opfPath)
+  const opfKey = normalizeEntryPath(opfPath)
+  const packageEntries = await readEpubEntries(filePath, [
+    opfKey,
+    'META-INF/encryption.xml'
+  ])
+  const opfBuffer = packageEntries.get(opfKey)
   if (!opfBuffer) throw new Error('EPUB package document missing')
   const opf = parser.parse(opfBuffer.toString('utf8'))
   const pkgNode = opf?.package
@@ -97,7 +102,7 @@ export async function readEpubPackage(filePath: string): Promise<EpubPackage> {
   const coverPath = findCoverPath(manifest, pkgNode.metadata)
   const layout = findLayout(pkgNode.metadata)
   const direction = findDirection(pkgNode.spine)
-  const encryption = await readEpubEntry(filePath, 'META-INF/encryption.xml')
+  const encryption = packageEntries.get('META-INF/encryption.xml')
   const contentEncrypted = encryption
     ? hasContentEncryption(encryption.toString('utf8'), manifest)
     : false
@@ -123,6 +128,21 @@ export async function readEpubEntry(
 ): Promise<Buffer | null> {
   const target = normalizeEntryPath(entryPath)
   if (!target) return null
+  const entries = await readEpubEntries(filePath, [target])
+  return entries.get(target) ?? null
+}
+
+/** 单次打开 zip 读取多个条目；用于 EPUB 扫描，避免每个 spine 都重开 zip */
+export async function readEpubEntries(
+  filePath: string,
+  entryPaths: string[]
+): Promise<Map<string, Buffer | null>> {
+  const targets = [
+    ...new Set(entryPaths.map(normalizeEntryPath).filter(Boolean))
+  ]
+  const out = new Map<string, Buffer | null>(targets.map(path => [path, null]))
+  if (targets.length === 0) return out
+  const targetSet = new Set(targets)
 
   return new Promise((resolve, reject) => {
     openZip(filePath, { lazyEntries: true }, (openError, zip) => {
@@ -131,21 +151,24 @@ export async function readEpubEntry(
         return
       }
       let settled = false
-      const finish = (value: Buffer | null): void => {
+      const finish = (): void => {
         if (settled) return
         settled = true
-        resolve(value)
+        zip.close()
+        resolve(out)
       }
       const fail = (error: Error): void => {
         if (settled) return
         settled = true
+        zip.close()
         reject(error)
       }
 
       zip.on('error', fail)
-      zip.on('end', () => finish(null))
+      zip.on('end', finish)
       zip.on('entry', (entry: Entry) => {
-        if (normalizeEntryPath(entry.fileName) !== target) {
+        const target = normalizeEntryPath(entry.fileName)
+        if (!targetSet.has(target)) {
           zip.readEntry()
           return
         }
@@ -158,8 +181,8 @@ export async function readEpubEntry(
           stream.on('data', (chunk: Buffer) => chunks.push(chunk))
           stream.on('error', fail)
           stream.on('end', () => {
-            zip.close()
-            finish(Buffer.concat(chunks))
+            out.set(target, Buffer.concat(chunks))
+            zip.readEntry()
           })
         })
       })
@@ -190,12 +213,25 @@ export function resolveEpubPath(baseDir: string, href: string): string {
 
 export function extractImageHrefs(markup: string): string[] {
   const out: string[] = []
-  const re = /<(?:img|image)\b[^>]*?\b(?:xlink:href|href|src)\s*=\s*["']([^"']+)["']/gi
+  const tagRe =
+    /<(?:img|image)\b[^>]*?\b(?:xlink:href|href|src)\s*=\s*["']([^"']+)["']/gi
   let match: RegExpExecArray | null
-  while ((match = re.exec(markup)) !== null) {
+  while ((match = tagRe.exec(markup)) !== null) {
     if (match[1]) out.push(match[1])
   }
+
+  // 固定版式 EPUB 常见整页图放在 style / CSS 的 background-image 里
+  const cssRe = /url\(\s*["']?([^"')]+)["']?\s*\)/gi
+  while ((match = cssRe.exec(markup)) !== null) {
+    const href = match[1]?.trim()
+    if (href && isImageHref(href) && !out.includes(href)) out.push(href)
+  }
   return out
+}
+
+function isImageHref(href: string): boolean {
+  if (/^data:/i.test(href)) return false
+  return /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(href)
 }
 
 export function visibleText(markup: string): string {

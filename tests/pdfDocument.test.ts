@@ -5,7 +5,8 @@ import {
   clearPdfDocumentCache,
   getPdfPageCount,
   getPdfPageSize,
-  MAX_DOCUMENT_HEIGHT
+  MAX_DOCUMENT_HEIGHT,
+  withPdfTimeout
 } from '../src/main/pdfDocument'
 import { makeTempRoot } from './helpers/fixtures'
 import { writePdf } from './helpers/pdf'
@@ -60,5 +61,18 @@ describe('pdfDocument', () => {
     expect(await getPdfPageCount(file)).toBe(1)
     clearPdfDocumentCache()
     expect(await getPdfPageCount(file)).toBe(1)
+  })
+})
+
+
+describe('withPdfTimeout', () => {
+  it('rejects a promise that never settles', async () => {
+    await expect(
+      withPdfTimeout(new Promise(() => {}), 5)
+    ).rejects.toThrow('pdf-timeout')
+  })
+
+  it('passes through a resolved value', async () => {
+    await expect(withPdfTimeout(Promise.resolve(42), 100)).resolves.toBe(42)
   })
 })

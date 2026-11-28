@@ -4,6 +4,7 @@ import sharp from 'sharp'
 import {
   clearEpubPackageCache,
   extractImageHrefs,
+  readEpubEntries,
   readEpubEntry,
   readEpubPackage,
   resolveEpubPath,
@@ -82,6 +83,16 @@ describe('readEpubPackage', () => {
     expect(await readEpubEntry(file, 'OEBPS/nope.xhtml')).toBeNull()
   })
 
+  it('reads multiple entries in one pass and reports missing ones', async () => {
+    const file = await makeEpub()
+    const entries = await readEpubEntries(file, [
+      'OEBPS/page1.xhtml',
+      'OEBPS/nope.xhtml'
+    ])
+    expect(entries.get('OEBPS/page1.xhtml')?.toString()).toContain('images/1.png')
+    expect(entries.get('OEBPS/nope.xhtml')).toBeNull()
+  })
+
   it('caches packages until cleared', async () => {
     const file = await makeEpub()
     const first = await readEpubPackage(file)
@@ -156,6 +167,11 @@ describe('path helpers', () => {
         '<div><img src="a.jpg"/><image href="b.svg"/><image xlink:href="c.png"/></div>'
       )
     ).toEqual(['a.jpg', 'b.svg', 'c.png'])
+    expect(
+      extractImageHrefs(
+        '<div style="background-image:url(\'images/bg.jpg\')"></div><style>.x{background:url(images/2.png)}</style>'
+      )
+    ).toEqual(['images/bg.jpg', 'images/2.png'])
   })
 
   it('strips markup, scripts and entities for visible text', () => {

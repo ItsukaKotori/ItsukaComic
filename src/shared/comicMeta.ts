@@ -1,4 +1,4 @@
-import type { ComicSummary, SeriesMeta } from './types'
+import type { ComicSummary, SeriesMeta, SeriesSummary } from './types'
 
 export function comicDisplayTitle(
   comic: Pick<ComicSummary, 'title' | 'customTitle'>
@@ -30,12 +30,23 @@ export function volumeDisplayTitle(
   return custom && custom.length > 0 ? custom : `第 ${index + 1} 卷`
 }
 
+export function bookmarkDisplayLabel(
+  chapter: string,
+  percentage: number
+): string {
+  const percent = Math.round(Math.min(Math.max(percentage, 0), 1) * 100)
+  const title = chapter.trim()
+  return title ? `${title} · ${percent}%` : `位置 ${percent}%`
+}
+
 export function issueDisplayLabel(issue: string | null): string {
   switch (issue) {
     case 'pdf-password':
       return 'PDF 已加密'
     case 'pdf-invalid':
       return 'PDF 无法读取'
+    case 'pdf-timeout':
+      return 'PDF 读取超时'
     case 'epub-drm':
       return 'EPUB 有 DRM 保护'
     case 'epub-invalid':
@@ -51,4 +62,15 @@ export function volumeKindLabel(kind: ComicSummary['kind']): string {
   if (kind === 'pdf') return 'PDF'
   if (kind === 'epub') return 'EPUB'
   return ''
+}
+
+
+export function seriesKindLabel(
+  series: Pick<SeriesSummary, 'volumes'>
+): string {
+  const kinds = new Set(series.volumes.map(volume => volume.kind))
+  const labels: string[] = []
+  if (kinds.has('pdf')) labels.push('PDF')
+  if (kinds.has('epub')) labels.push('EPUB')
+  return labels.join(' / ')
 }

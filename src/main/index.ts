@@ -123,12 +123,13 @@ app.whenReady().then(async () => {
     }).catch(() => {})
   })
   registerIpc({ store, watcher, refreshAll })
-  await seedFixtureRoot()
-  watcher.watch(store.getSnapshot().watchedFolders)
-  await refreshAll()
+  // 先显示窗口,扫描在后台完成;大库启动时不再白屏等全量扫描
   const win = createWindow()
   // watcher 异常时的兜底:窗口聚焦即全量重扫
   win.on('focus', () => void refreshAll().catch(() => {}))
+  await seedFixtureRoot()
+  watcher.watch(store.getSnapshot().watchedFolders)
+  void refreshAll().catch(() => {})
 })
 
 app.on('will-quit', () => {

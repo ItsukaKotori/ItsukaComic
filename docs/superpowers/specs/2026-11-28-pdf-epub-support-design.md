@@ -495,3 +495,4 @@ interface ScannedComic {
 - `continueTarget` 改为遵守 store 的 `sort_order`，并跳过 `issue` 卷；`nextVolume` 同样跳过 `issue`。
 - 纯图片 EPUB 模式会跳过首尾连续的纯文字/非图片 spine 项；中间文字页、多图页或实质文字会转 `fixed`/`reflowable`。
 - EPUB 字体混淆（IDPF/Adobe）不算 DRM；只有正文/图片/OPF 等内容加密才标记 `epub-drm`。
+- 复核后的次要项也已处理：EPUB 书签标签带百分比、文字主题限制图片宽度、系列卡显示 PDF/EPUB 标签、issue 状态优先于缺失、PDF 打开/渲染超时、切片请求透传 `w`、CSS `background-image` 页识别、窗口先显示再扫描、EPUB 扫描单次打开 zip 读取所有 spine 文本。

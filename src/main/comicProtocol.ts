@@ -47,7 +47,11 @@ export function installComicProtocol(access: ComicAccess): void {
     }
 
     if (parsed.tile !== undefined) {
-      const slice = await getAssetSlice(parsed.ref, parsed.tile)
+      const slice = await getAssetSlice(
+        parsed.ref,
+        parsed.tile,
+        parsed.width
+      )
       if (!slice) return new Response('not found', { status: 404 })
       return new Response(new Uint8Array(slice.data), {
         headers: {

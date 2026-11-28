@@ -146,10 +146,12 @@ describe('comic protocol', () => {
   it('serves document slices without file passthrough', async () => {
     const ref = pdfPageRef('/tmp/book.pdf', 0)
     allowed.add(ref)
-    const res = await request(`comic://d/${encodeURIComponent(ref)}?tile=0`)
+    const res = await request(
+      `comic://d/${encodeURIComponent(ref)}?tile=0&w=480`
+    )
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('image/webp')
-    expect(mocks.getAssetSlice).toHaveBeenCalledWith(ref, 0)
+    expect(mocks.getAssetSlice).toHaveBeenCalledWith(ref, 0, 480)
     expect(mocks.fetchMock).not.toHaveBeenCalled()
 
     const missing = await request(`comic://d/${encodeURIComponent(ref)}?tile=9`)

@@ -12,6 +12,7 @@ import {
 import {
   seriesDisplayAuthor,
   seriesDisplayTitle,
+  seriesKindLabel,
   volumeDisplayTitle
 } from '@shared/comicMeta'
 import { useImageFallback } from '../lib/useImageFallback'
@@ -118,6 +119,7 @@ export function SeriesCard({
             : ''
         }${someMissing ? ' · 部分缺失' : ''}${someIssue ? ' · 部分无法打开' : ''}`
   const subtitle = author ? `${author} · ${meta}` : meta
+  const kindLabel = seriesKindLabel(series)
 
   return (
     <div className="group flex min-w-0 flex-col items-center text-left">
@@ -162,7 +164,7 @@ export function SeriesCard({
         aria-label={
           target
             ? `打开《${title}》${volumeDisplayTitle(target.volume, target.index)}`
-            : `《${title}》的卷已丢失`
+            : `《${title}》${missing ? '的卷已丢失' : '暂无可用卷'}`
         }
         className={cn(
           'mt-2.5 block w-full max-w-[230px] truncate text-center font-display text-[15px] font-semibold leading-snug tracking-[.03em] transition-colors',
@@ -173,8 +175,13 @@ export function SeriesCard({
       >
         {title}
       </button>
-      <div className="mt-1 block w-full max-w-[240px] truncate text-center text-[10.5px] text-muted">
-        {subtitle}
+      <div className="mt-1 flex w-full max-w-[240px] items-center justify-center gap-1.5 text-[10.5px] text-muted">
+        {kindLabel && (
+          <span className="flex-none rounded-[2px] border border-line px-1 py-0.5 font-mono text-[8px] leading-none tracking-[.06em]">
+            {kindLabel}
+          </span>
+        )}
+        <span className="truncate">{subtitle}</span>
       </div>
 
       <div

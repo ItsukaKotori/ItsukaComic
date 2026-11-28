@@ -92,6 +92,9 @@ describe('pageSource', { timeout: 20000 }, () => {
     expect(pdfSlice?.contentType).toBe('image/webp')
     expect((await sharp(pdfSlice!.data).metadata()).height).toBe(MAX_TILE_HEIGHT)
 
+    const coverSlice = await getAssetSlice(pdfPageRef(pdf, 0), 0, 480)
+    expect((await sharp(coverSlice!.data).metadata()).width).toBe(480)
+
     const epub = await makeEpub(await png(300, 18000))
     const epubSlice = await getAssetSlice(epubPageRef(epub, 0), 0)
     expect(epubSlice?.contentType).toBe('image/webp')

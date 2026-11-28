@@ -4,7 +4,7 @@ import type { EpubMode } from '@shared/types'
 import { epubCoverRef, epubPageRef, pdfPageRef } from '@shared/pageRef'
 import {
   extractImageHrefs,
-  readEpubEntry,
+  readEpubEntries,
   readEpubPackage,
   resolveEpubPath,
   visibleText,
@@ -112,9 +112,24 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
   if (pkg.contentEncrypted) return emptyScan('epub', 'epub-drm')
   if (pkg.spine.length === 0) return emptyScan('epub', 'epub-empty')
 
+  let textBuffers: Map<string, Buffer | null>
+  try {
+    const textPaths = pkg.spine
+      .filter(item => !item.item.mediaType.startsWith('image/'))
+      .map(item => item.item.path)
+    textBuffers = await readEpubEntries(filePath, textPaths)
+  } catch {
+    return emptyScan('epub', 'epub-invalid')
+  }
+
   const contents: SpineContent[] = []
   for (const spineItem of pkg.spine) {
-    contents.push(await readSpineContent(filePath, spineItem))
+    contents.push(
+      readSpineContent(
+        spineItem,
+        textBuffers.get(spineItem.item.path) ?? null
+      )
+    )
   }
 
   const hasImages = contents.some(content => content.imagePath !== null)
@@ -181,10 +196,10 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
   }
 }
 
-async function readSpineContent(
-  filePath: string,
-  spineItem: EpubSpineItem
-): Promise<SpineContent> {
+function readSpineContent(
+  spineItem: EpubSpineItem,
+  buffer: Buffer | null
+): SpineContent {
   if (spineItem.item.mediaType.startsWith('image/')) {
     return {
       spineIndex: spineItem.index,
@@ -195,7 +210,6 @@ async function readSpineContent(
     }
   }
 
-  const buffer = await readEpubEntry(filePath, spineItem.item.path)
   const markup = buffer?.toString('utf8') ?? ''
   const hrefs = extractImageHrefs(markup)
   const baseDir = posix.dirname(spineItem.item.path)

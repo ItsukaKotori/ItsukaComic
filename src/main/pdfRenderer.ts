@@ -3,7 +3,12 @@ import { statSync } from 'fs'
 import { createCanvas } from '@napi-rs/canvas'
 import sharp from 'sharp'
 import { cachedWebp } from './assetCache'
-import { fitPageSize, getPdfDocument } from './pdfDocument'
+import {
+  fitPageSize,
+  getPdfDocument,
+  PDF_RENDER_TIMEOUT_MS,
+  withPdfTimeout
+} from './pdfDocument'
 
 const DEFAULT_PAGE_WIDTH = 1600
 
@@ -37,10 +42,16 @@ export async function renderPdfPage(
         const viewport = page.getViewport({ scale: fitted.scale })
         const canvas = createCanvas(fitted.width, fitted.height)
         const context = canvas.getContext('2d')
-        await page.render({
+        const renderTask = page.render({
           canvasContext: context as never,
           viewport
-        }).promise
+        })
+        await withPdfTimeout(renderTask.promise, PDF_RENDER_TIMEOUT_MS).catch(
+          error => {
+            renderTask.cancel?.()
+            throw error
+          }
+        )
         const png = canvas.toBuffer('image/png')
         return sharp(png).webp({ quality: 88 }).toBuffer()
       }

@@ -231,6 +231,19 @@ describe('inspectDocument EPUB classification guards', () => {
     expect(scan.pageCount).toBe(2)
   })
 
+  it('detects css background-image pages', async () => {
+    const file = await imageEpub({
+      spine: ['p1.xhtml'],
+      pages: {
+        'OEBPS/p1.xhtml':
+          '<html><body><div style="width:600px;height:900px;background-image:url(images/1.png)"></div></body></html>'
+      }
+    })
+    const scan = await inspectDocument(file)
+    expect(scan.epubMode).toBe('images')
+    expect(scan.pageCount).toBe(1)
+  })
+
   it('uses fixed layout when a title page sits inside the image range', async () => {
     const file = await imageEpub({
       spine: ['cover.xhtml', 'title.xhtml', 'p1.xhtml'],
