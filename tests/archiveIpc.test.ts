@@ -1,0 +1,186 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { writeFileSync } from 'fs'
+import { join } from 'path'
+import { archivePageRef } from '@shared/pageRef'
+import { makeTempRoot } from './helpers/fixtures'
+import { ArchiveListError } from '../src/main/archivePackage'
+
+const mocks = vi.hoisted(() => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>()
+  return {
+    handlers,
+    showOpenDialog: vi.fn()
+  }
+})
+
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
+      mocks.handlers.set(channel, handler)
+    }
+  },
+  dialog: { showOpenDialog: mocks.showOpenDialog }
+}))
+
+import { registerArchiveIpc, toArchiveReaderDetail } from '../src/main/archiveIpc'
+
+function call(channel: string, ...args: unknown[]): unknown {
+  return mocks.handlers.get(channel)!({}, ...args)
+}
+
+const info = {
+  id: 'session-1',
+  archivePath: '/comics/a.cbz',
+  displayName: 'a.cbz',
+  pageCount: 3,
+  size: 10,
+  mtimeMs: 20,
+  tempDir: '/tmp/session-1'
+}
+
+const entry = {
+  path: '/comics/a.cbz',
+  displayName: 'a.cbz',
+  pageCount: 3,
+  lastPageIndex: 1,
+  lastOpenedAt: '2026-11-29T10:00:00.000Z',
+  size: 10,
+  mtimeMs: 20
+}
+
+function mocksFor() {
+  const archives = {
+    open: vi.fn().mockResolvedValue(info),
+    close: vi.fn(),
+    getInfo: vi.fn(() => info),
+    setLastPageIndex: vi.fn(),
+    hasPage: vi.fn(() => true)
+  }
+  const recent = {
+    recordOpen: vi.fn(() => entry),
+    updateProgress: vi.fn(),
+    list: vi.fn(() => []),
+    remove: vi.fn(),
+    clear: vi.fn(),
+    flush: vi.fn()
+  }
+  return { archives, recent }
+}
+
+beforeEach(() => {
+  mocks.handlers.clear()
+  mocks.showOpenDialog.mockReset()
+})
+
+describe('archive IPC', () => {
+  it('opens a path and returns a temporary reader detail', async () => {
+    const { archives, recent } = mocksFor()
+    registerArchiveIpc({ archives: archives as never, recent: recent as never })
+    const root = makeTempRoot()
+    const file = join(root, 'a.cbz')
+    writeFileSync(file, 'x')
+
+    const response = await call('archive:openPath', file)
+    expect(response).toMatchObject({
+      ok: true,
+      detail: {
+        kind: 'archive',
+        reader: 'pages',
+        temporary: true,
+        sessionId: 'session-1',
+        archivePath: '/comics/a.cbz',
+        seriesTitle: '临时查看',
+        volumeTitle: 'a.cbz',
+        pageCount: 3,
+        lastPageIndex: 1,
+        imagePaths: [
+          archivePageRef('session-1', 0),
+          archivePageRef('session-1', 1),
+          archivePageRef('session-1', 2)
+        ],
+        bookmarks: [],
+        nextVolume: null
+      }
+    })
+    expect(archives.open).toHaveBeenCalledWith(file)
+    expect(recent.recordOpen).toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/comics/a.cbz' })
+    )
+  })
+
+  it('rejects unsupported and missing paths without opening', async () => {
+    const { archives, recent } = mocksFor()
+    registerArchiveIpc({ archives: archives as never, recent: recent as never })
+    expect(await call('archive:openPath', '/comics/a.rar')).toEqual({
+      ok: false,
+      reason: 'unsupported'
+    })
+    expect(await call('archive:openPath', '/comics/missing.cbz')).toEqual({
+      ok: false,
+      reason: 'missing'
+    })
+    expect(archives.open).not.toHaveBeenCalled()
+  })
+
+  it('maps archive errors', async () => {
+    const { archives, recent } = mocksFor()
+    archives.open.mockRejectedValue(new ArchiveListError('encrypted'))
+    registerArchiveIpc({ archives: archives as never, recent: recent as never })
+    const root = makeTempRoot()
+    const file = join(root, 'a.cbz')
+    writeFileSync(file, 'x')
+    expect(await call('archive:openPath', file)).toEqual({
+      ok: false,
+      reason: 'encrypted'
+    })
+  })
+
+  it('saves progress, closes, and manages the recent list', () => {
+    const { archives, recent } = mocksFor()
+    registerArchiveIpc({ archives: archives as never, recent: recent as never })
+
+    call('archive:saveProgress', 'session-1', 2)
+    expect(archives.setLastPageIndex).toHaveBeenCalledWith('session-1', 2)
+    expect(recent.updateProgress).toHaveBeenCalledWith('/comics/a.cbz', 2)
+
+    call('archive:close', 'session-1')
+    expect(archives.close).toHaveBeenCalledWith('session-1')
+    expect(recent.flush).toHaveBeenCalled()
+
+    call('archive:recent:remove', '/comics/a.cbz')
+    expect(recent.remove).toHaveBeenCalledWith('/comics/a.cbz')
+    call('archive:recent:clear')
+    expect(recent.clear).toHaveBeenCalled()
+  })
+
+  it('uses the open dialog and maps cancel', async () => {
+    const { archives, recent } = mocksFor()
+    registerArchiveIpc({ archives: archives as never, recent: recent as never })
+    mocks.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] })
+    expect(await call('archive:openDialog')).toEqual({
+      ok: false,
+      reason: 'canceled'
+    })
+
+    const root = makeTempRoot()
+    const file = join(root, 'a.cbz')
+    writeFileSync(file, 'x')
+    mocks.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: [file]
+    })
+    expect(await call('archive:openDialog')).toMatchObject({ ok: true })
+    expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        properties: ['openFile'],
+        filters: [{ name: 'Comic Archive', extensions: ['cbz', 'zip'] }]
+      })
+    )
+  })
+
+  it('builds the detail with clamped resume page', () => {
+    const detail = toArchiveReaderDetail(info, 99)
+    expect(detail.lastPageIndex).toBe(2)
+    expect(detail.progress).toBeCloseTo(2 / 3)
+  })
+})
