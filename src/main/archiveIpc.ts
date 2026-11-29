@@ -7,7 +7,7 @@ import type { ArchiveSessionInfo, ArchiveSessionManager } from './archiveSession
 import type { RecentArchivesStore } from './recentArchives'
 
 const ARCHIVE_FILTERS = [
-  { name: 'Comic Archive', extensions: ['cbz', 'zip'] }
+  { name: '漫画压缩包', extensions: ['cbz', 'zip'] }
 ]
 
 export function toArchiveReaderDetail(
@@ -20,7 +20,7 @@ export function toArchiveReaderDetail(
   )
   return {
     folderPath: info.archivePath,
-    seriesPath: info.archivePath,
+    seriesPath: '',
     title: info.displayName.replace(/\.[^.]+$/, ''),
     seriesTitle: '临时查看',
     volumeTitle: info.displayName,

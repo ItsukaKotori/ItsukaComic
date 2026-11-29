@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { writeFileSync } from 'fs'
 import { join } from 'path'
 import { archivePageRef } from '@shared/pageRef'
+import type { OpenComicResult } from '@shared/types'
 import { makeTempRoot } from './helpers/fixtures'
 import { ArchiveListError } from '../src/main/archivePackage'
 
@@ -102,6 +103,12 @@ describe('archive IPC', () => {
         nextVolume: null
       }
     })
+    const detail = (response as { ok: true; detail: OpenComicResult }).detail
+    expect(detail.folderPath).toBe('/comics/a.cbz')
+    expect(detail.seriesPath).toBe('')
+    expect(detail.title).toBe('a')
+    expect(detail.isFinished).toBe(false)
+    expect(detail.progress).toBeCloseTo(1 / 3)
     expect(archives.open).toHaveBeenCalledWith(file)
     expect(recent.recordOpen).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/comics/a.cbz' })
@@ -173,7 +180,7 @@ describe('archive IPC', () => {
     expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
       expect.objectContaining({
         properties: ['openFile'],
-        filters: [{ name: 'Comic Archive', extensions: ['cbz', 'zip'] }]
+        filters: [{ name: '漫画压缩包', extensions: ['cbz', 'zip'] }]
       })
     )
   })
