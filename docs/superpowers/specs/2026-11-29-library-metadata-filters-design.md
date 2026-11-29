@@ -96,7 +96,7 @@ type SeriesStatus = 'ongoing' | 'completed' | null
   - `series_tags` / `comic_tags` 的路径引用
 - 重写按“系列内相对路径”匹配卷；相对路径相同的卷保留进度、书签、封面和手动元数据。
 - 跨磁盘移动（`dev` 不同）无法自动匹配：旧系列保留为丢失状态，新路径先作为新系列；提供「重新关联系列」把旧系列元数据/进度/书签迁移到新路径。
-- 系列文件夹仍在但没有可读卷：保留 `series` 行但不进入书架快照；卷恢复后按路径/folder_id 重新匹配。
+- 系列文件夹仍在但没有可读卷：保留已有 `series` 行但不进入书架快照；卷恢复后按路径/folder_id 重新匹配。不会为全新的空文件夹创建系列。
 - 系列文件夹消失：保留 `series` 行和手动元数据，标记为丢失，供重联或手动清理；不自动删除。
 
 ## 5. 数据模型（SQLite v6）
@@ -194,8 +194,8 @@ CREATE INDEX idx_comic_tags_tag ON comic_tags(tag_id);
 
 同盘改名/移动：
 
-- 扫描器需要输出所有系列文件夹（即使当前没有可读卷），并带上系列路径；否则零卷系列无法保留。
 - 扫描结果先做身份匹配，再执行常规 `applyScan`；避免先把新路径当新系列插入。
+- 扫描时对已有 `series` 行做 `stat`/`folder_id`/`last_seen_at` 更新；不新发现空文件夹，因此不会为零卷新目录创建系列。
 - `folder_id` 匹配成功后，在一个事务里按系列内相对路径建立“旧卷路径 → 新卷路径”映射。
 - 重写 `comics.folder_path`、`comics.series_path`、`comic_pages.volume_path`、`comic_pages.page_ref`、`comics.cover_path`、`bookmarks.volume_path`，并更新 `series.series_path`。
 - 页面引用按类型重写：
