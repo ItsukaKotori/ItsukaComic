@@ -1,4 +1,5 @@
 export type ComicKind = 'images' | 'pdf' | 'epub'
+export type ReaderKind = ComicKind | 'archive'
 export type EpubMode = 'images' | 'fixed' | 'reflowable'
 export type ComicReader = 'pages' | 'epub'
 
@@ -53,7 +54,7 @@ export interface OpenComicResult {
   seriesTitle: string
   volumeTitle: string
   author: string
-  kind: ComicKind
+  kind: ReaderKind
   epubMode: EpubMode | null
   reader: ComicReader
   imagePaths: string[]
@@ -64,7 +65,37 @@ export interface OpenComicResult {
   locator: string | null
   bookmarks: Bookmark[]
   nextVolume: { folderPath: string; title: string } | null
+  temporary?: boolean
+  sessionId?: string
+  archivePath?: string
 }
+
+export interface RecentArchive {
+  path: string
+  displayName: string
+  pageCount: number
+  lastPageIndex: number
+  lastOpenedAt: string
+  size: number
+  mtimeMs: number
+  missing: boolean
+}
+
+export type ArchiveFailureReason =
+  | 'canceled'
+  | 'missing'
+  | 'unsupported'
+  | 'not-zip'
+  | 'corrupt'
+  | 'encrypted'
+  | 'no-images'
+  | 'too-many-entries'
+  | 'too-large'
+  | 'epub'
+
+export type OpenArchiveResponse =
+  | { ok: true; detail: OpenComicResult }
+  | { ok: false; reason: ArchiveFailureReason }
 
 export interface ComicMetadata {
   customTitle: string | null

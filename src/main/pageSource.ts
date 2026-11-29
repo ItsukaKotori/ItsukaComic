@@ -34,6 +34,8 @@ export async function resolveAsset(
     )
   }
 
+  if (parsed.kind === 'archive') return null
+
   return cacheImage(
     ref,
     parsed.path,

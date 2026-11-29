@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  archivePageRef,
   comicUrl,
   epubCoverRef,
   epubPageRef,
@@ -37,6 +38,31 @@ describe('pageRef', () => {
     expect(parseAssetRef('pdf:/a.pdf')).toBeNull()
     expect(parseAssetRef('epubcover:')).toBeNull()
     expect(parseAssetRef('')).toBeNull()
+  })
+
+  it('round-trips archive pages', () => {
+    const ref = archivePageRef('session-1', 4)
+    expect(ref).toBe('archive:session-1#4')
+    expect(parseAssetRef(ref)).toEqual({
+      kind: 'archive',
+      sessionId: 'session-1',
+      page: 4
+    })
+  })
+
+  it('rejects malformed archive refs', () => {
+    expect(parseAssetRef('archive:#0')).toBeNull()
+    expect(parseAssetRef('archive:s#-1')).toBeNull()
+    expect(parseAssetRef('archive:s#1.5')).toBeNull()
+    expect(parseAssetRef('archive:s')).toBeNull()
+  })
+
+  it('uses the document host for archive refs', () => {
+    const ref = archivePageRef('session-1', 0)
+    expect(isDocRef(ref)).toBe(true)
+    expect(comicUrl(ref, { tile: 1 })).toBe(
+      `comic://d/${encodeURIComponent(ref)}?tile=1`
+    )
   })
 
   it('identifies document refs', () => {

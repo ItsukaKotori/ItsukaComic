@@ -1,7 +1,7 @@
-export type DocRefKind = 'pdf' | 'epub'
+export type DocRefKind = 'pdf' | 'epub' | 'archive'
 
 export interface DocPageRef {
-  kind: DocRefKind
+  kind: Exclude<DocRefKind, 'archive'>
   path: string
   page: number
 }
@@ -11,14 +11,20 @@ export interface EpubCoverRef {
   path: string
 }
 
-export type AssetRef = DocPageRef | EpubCoverRef
+export interface ArchivePageRef {
+  kind: 'archive'
+  sessionId: string
+  page: number
+}
+
+export type AssetRef = DocPageRef | EpubCoverRef | ArchivePageRef
 
 export interface ComicUrlOptions {
   tile?: number
   width?: number
 }
 
-const DOC_PREFIXES = ['pdf:', 'epub:', 'epubcover:'] as const
+const DOC_PREFIXES = ['pdf:', 'epub:', 'epubcover:', 'archive:'] as const
 
 export function pdfPageRef(path: string, page: number): string {
   return `pdf:${encodeURIComponent(path)}#${page}`
@@ -32,6 +38,10 @@ export function epubCoverRef(path: string): string {
   return `epubcover:${encodeURIComponent(path)}`
 }
 
+export function archivePageRef(sessionId: string, page: number): string {
+  return `archive:${sessionId}#${page}`
+}
+
 export function isDocRef(ref: string): boolean {
   return DOC_PREFIXES.some(prefix => ref.startsWith(prefix))
 }
@@ -43,7 +53,22 @@ export function parseAssetRef(ref: string): AssetRef | null {
   }
   if (ref.startsWith('pdf:')) return parsePageRef('pdf', ref)
   if (ref.startsWith('epub:')) return parsePageRef('epub', ref)
+  if (ref.startsWith('archive:')) return parseArchivePageRef(ref)
   return null
+}
+
+function parseArchivePageRef(ref: string): ArchivePageRef | null {
+  const body = ref.slice('archive:'.length)
+  const hash = body.lastIndexOf('#')
+  if (hash < 0) return null
+  const sessionId = body.slice(0, hash)
+  const rawPage = body.slice(hash + 1)
+  if (!sessionId || !rawPage || sessionId.includes('#')) return null
+
+  const page = Number(rawPage)
+  if (!Number.isInteger(page) || page < 0) return null
+
+  return { kind: 'archive', sessionId, page }
 }
 
 function parseCoverRef(ref: string): EpubCoverRef | null {
@@ -57,7 +82,7 @@ function parseCoverRef(ref: string): EpubCoverRef | null {
   }
 }
 
-function parsePageRef(kind: DocRefKind, ref: string): DocPageRef | null {
+function parsePageRef(kind: DocPageRef['kind'], ref: string): DocPageRef | null {
   const body = ref.slice(kind.length + 1)
   const hash = body.lastIndexOf('#')
   if (hash < 0) return null
