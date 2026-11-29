@@ -10,7 +10,7 @@ import type {
 import { writeFileSync } from 'fs'
 import { join } from 'path'
 import sharp from 'sharp'
-import { pdfPageRef } from '@shared/pageRef'
+import { archivePageRef, pdfPageRef } from '@shared/pageRef'
 import { makeComicDir, makeDir, makeTempRoot } from './helpers/fixtures'
 import { writePdf } from './helpers/pdf'
 
@@ -128,14 +128,17 @@ function makeCtx(lib: LibrarySnapshot) {
     hasImage: vi.fn(() => true)
   }
   const watcher = { watch: vi.fn() }
+  const archives = { hasPage: vi.fn((_ref?: string) => false) }
   return {
     ctx: {
       store: store as unknown as LibraryStore,
       watcher: watcher as unknown as WatcherService,
-      refreshAll: vi.fn()
+      refreshAll: vi.fn(),
+      archives
     },
     store,
-    watcher
+    watcher,
+    archives
   }
 }
 
@@ -405,6 +408,19 @@ describe('page size IPC', () => {
     const handler = mocks.handlers.get('page:size')!
     expect(await handler({}, file)).toEqual({ width: 12, height: 34 })
     expect(await handler({}, '/tmp/itsuka-missing-page.png')).toBeNull()
+  })
+
+  it('allows archive refs through the archive session access', async () => {
+    const { ctx, store, archives } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const ref = archivePageRef('session-1', 0)
+    store.hasPage.mockReturnValue(false)
+    archives.hasPage.mockImplementation(value => value === ref)
+    expect(await mocks.handlers.get('page:size')!({}, ref)).toEqual({
+      width: 12,
+      height: 34
+    })
+    expect(mocks.assetSize).toHaveBeenCalledWith(ref)
   })
 })
 

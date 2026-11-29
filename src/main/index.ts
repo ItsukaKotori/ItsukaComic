@@ -7,11 +7,17 @@ import { LibraryStore } from './libraryStore'
 import { WatcherService } from './watcherService'
 import { scanWatchedRoot, rescanDirs } from './scannerService'
 import { registerIpc, broadcastLibraryChanged } from './ipc'
+import { ArchiveSessionManager } from './archiveSession'
+import { RecentArchivesStore } from './recentArchives'
+import { registerArchiveIpc } from './archiveIpc'
+import { configureArchiveResolver } from './pageSource'
 
 registerComicScheme()
 
 let store: LibraryStore
 let watcher: WatcherService
+let archives: ArchiveSessionManager | undefined
+let recentArchives: RecentArchivesStore | undefined
 
 function configurePdfjs(): void {
   const root = app.isPackaged
@@ -23,11 +29,30 @@ function configurePdfjs(): void {
   })
 }
 
+function sendArchiveCommand(command: 'open' | 'recent'): void {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  win?.webContents.send('archive:command', command)
+}
+
 function installApplicationMenu(): void {
   // Remove the default webContents zoom accelerators: Cmd+/- belong to the
   // single-page reader zoom. Keep the standard app/edit/window menus.
   const template: MenuItemConstructorOptions[] = [
     { role: 'appMenu' },
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: '打开压缩包…',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => sendArchiveCommand('open')
+        },
+        {
+          label: '最近临时打开…',
+          click: () => sendArchiveCommand('recent')
+        }
+      ]
+    },
     { role: 'editMenu' },
     {
       label: 'View',
@@ -109,9 +134,16 @@ app.whenReady().then(async () => {
   installApplicationMenu()
   configurePdfjs()
   store = new LibraryStore(join(app.getPath('userData'), 'library.sqlite'))
+  recentArchives = new RecentArchivesStore({
+    filePath: join(app.getPath('userData'), 'recent-archives.json')
+  })
+  archives = new ArchiveSessionManager()
+  configureArchiveResolver((sessionId, page) =>
+    archives!.materializePage(sessionId, page)
+  )
   configureAssetCache(join(app.getPath('userData'), 'page-cache'))
   installComicProtocol({
-    hasPage: ref => store.hasPage(ref),
+    hasPage: ref => store.hasPage(ref) || archives!.hasPage(ref),
     hasCover: ref => store.hasCover(ref)
   })
   watcher = new WatcherService(dirs => {
@@ -122,7 +154,8 @@ app.whenReady().then(async () => {
       broadcastLibraryChanged(store.getSnapshot())
     }).catch(() => {})
   })
-  registerIpc({ store, watcher, refreshAll })
+  registerIpc({ store, watcher, refreshAll, archives })
+  registerArchiveIpc({ archives, recent: recentArchives })
   // 先显示窗口,扫描在后台完成;大库启动时不再白屏等全量扫描
   const win = createWindow()
   // watcher 异常时的兜底:窗口聚焦即全量重扫
@@ -133,6 +166,8 @@ app.whenReady().then(async () => {
 })
 
 app.on('will-quit', () => {
+  archives?.closeAll()
+  recentArchives?.dispose()
   store?.close()
 })
 

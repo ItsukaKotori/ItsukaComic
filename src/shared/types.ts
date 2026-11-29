@@ -159,4 +159,13 @@ export interface ComicApi {
     locator?: string | null
   ): Promise<void>
   onLibraryChanged(listener: (snapshot: LibrarySnapshot) => void): () => void
+  openArchiveDialog(): Promise<OpenArchiveResponse>
+  openArchivePath(path: string): Promise<OpenArchiveResponse>
+  saveArchiveProgress(sessionId: string, pageIndex: number): Promise<void>
+  closeArchive(sessionId: string): Promise<void>
+  getRecentArchives(): Promise<RecentArchive[]>
+  removeRecentArchive(path: string): Promise<void>
+  clearRecentArchives(): Promise<void>
+  onArchiveCommand(listener: (command: 'open' | 'recent') => void): () => void
+  getPathForFile(file: File): string
 }

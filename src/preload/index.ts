@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ComicApi, LibrarySnapshot } from '@shared/types'
 
 const api: ComicApi = {
@@ -31,7 +31,22 @@ const api: ComicApi = {
     return () => {
       ipcRenderer.removeListener('library:changed', handler)
     }
-  }
+  },
+  openArchiveDialog: () => ipcRenderer.invoke('archive:openDialog'),
+  openArchivePath: path => ipcRenderer.invoke('archive:openPath', path),
+  saveArchiveProgress: (sessionId, pageIndex) =>
+    ipcRenderer.invoke('archive:saveProgress', sessionId, pageIndex),
+  closeArchive: sessionId => ipcRenderer.invoke('archive:close', sessionId),
+  getRecentArchives: () => ipcRenderer.invoke('archive:recent:list'),
+  removeRecentArchive: path => ipcRenderer.invoke('archive:recent:remove', path),
+  clearRecentArchives: () => ipcRenderer.invoke('archive:recent:clear'),
+  onArchiveCommand: listener => {
+    const handler = (_e: IpcRendererEvent, command: 'open' | 'recent') =>
+      listener(command)
+    ipcRenderer.on('archive:command', handler)
+    return () => ipcRenderer.removeListener('archive:command', handler)
+  },
+  getPathForFile: file => webUtils.getPathForFile(file)
 }
 
 contextBridge.exposeInMainWorld('comic', api)

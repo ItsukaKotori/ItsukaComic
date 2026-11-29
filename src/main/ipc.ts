@@ -12,6 +12,7 @@ export interface MainContext {
   store: LibraryStore
   watcher: WatcherService
   refreshAll(): Promise<void>
+  archives?: { hasPage(ref: string): boolean }
 }
 
 export function registerIpc(ctx: MainContext): void {
@@ -180,7 +181,8 @@ export function registerIpc(ctx: MainContext): void {
   )
 
   ipcMain.handle('page:size', async (_e, pageRef: string) => {
-    if (typeof pageRef !== 'string' || !ctx.store.hasPage(pageRef)) return null
+    if (typeof pageRef !== 'string') return null
+    if (!ctx.store.hasPage(pageRef) && !ctx.archives?.hasPage(pageRef)) return null
     return getAssetSize(pageRef)
   })
 
