@@ -69,6 +69,11 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run dist
 
+      - name: Ad-hoc sign app
+        run: |
+          codesign --force --deep --sign - --timestamp=none dist/mac-arm64/ItsukaComic.app
+          codesign --verify --deep --strict --verbose=2 dist/mac-arm64/ItsukaComic.app
+
       - name: Archive app bundle
         run: |
           cd dist/mac-arm64

@@ -29,7 +29,19 @@ macOS 桌面漫画与文档阅读器(Electron + React)。监控系列文件夹�
 - Push 到 `main` / 手动触发：额外打包 macOS arm64 `.app`，上传 `ItsukaComic-mac-arm64.zip` 和 SHA-256
 - 推送 `v*` 标签：把同样的 zip 和校验文件发布到 GitHub Release
 
-打包产物未签名、未 notarize；首次打开可能需要在系统设置里放行。
+打包产物使用 ad-hoc 签名，但没有 Developer ID 签名和 notarize；首次打开可能需要在系统设置里放行。
+
+### 安装
+
+1. 下载 `ItsukaComic-mac-arm64.zip`，解压后把 `ItsukaComic.app` 拖进「应用程序」。
+2. 如果系统提示“已损坏”，移除下载隔离属性：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/ItsukaComic.app
+open /Applications/ItsukaComic.app
+```
+
+也可以在「系统设置 → 隐私与安全性」里选择“仍要打开”。
 
 ## 开发
 
