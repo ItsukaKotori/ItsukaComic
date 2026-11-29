@@ -1151,7 +1151,7 @@ describe('archive IPC', () => {
     expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
       expect.objectContaining({
         properties: ['openFile'],
-        filters: [{ name: 'Comic Archive', extensions: ['cbz', 'zip'] }]
+        filters: [{ name: '漫画压缩包', extensions: ['cbz', 'zip'] }]
       })
     )
   })
