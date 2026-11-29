@@ -65,3 +65,7 @@ npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
 ## 后续规划
 
 - 更多文档格式与缓存清理策略。
+
+## License
+
+MIT © ItsukaKotori

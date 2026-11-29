@@ -2,8 +2,14 @@
   "name": "itsuka-comic",
   "productName": "ItsukaComic",
   "version": "0.1.0",
-  "description": "macOS 漫画阅读器",
+  "description": "macOS 漫画与文档阅读器",
   "private": true,
+  "license": "MIT",
+  "author": "ItsukaKotori",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ItsukaKotori/ItsukaComic.git"
+  },
   "main": "out/main/index.js",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
