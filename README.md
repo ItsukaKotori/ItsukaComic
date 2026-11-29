@@ -29,7 +29,7 @@ macOS 桌面漫画与文档阅读器(Electron + React)。监控系列文件夹�
 - Push 到 `main` / 手动触发：额外打包 macOS arm64 `.app`，上传 `ItsukaComic-mac-arm64.zip` 和 SHA-256
 - 推送 `v*` 标签：把同样的 zip 和校验文件发布到 GitHub Release
 
-打包产物使用 ad-hoc 签名，但没有 Developer ID 签名和 notarize；首次打开可能需要在系统设置里放行。
+打包产物默认使用 ad-hoc 签名；配置下方 Developer ID Secrets 后会自动签名并公证。未公证的产物首次打开可能需要在系统设置里放行。
 
 ### 安装
 
@@ -42,6 +42,27 @@ open /Applications/ItsukaComic.app
 ```
 
 也可以在「系统设置 → 隐私与安全性」里选择“仍要打开”。
+
+### Developer ID 签名与公证
+
+如果需要在其他 Mac 上双击直接打开、不出现 Gatekeeper 提示，需要 Apple Developer Program 的 **Developer ID Application** 证书，并在 GitHub 仓库 Secrets 中配置：
+
+| Secret | 内容 |
+|---|---|
+| `CSC_LINK` | Developer ID Application `.p12` 的 base64 |
+| `CSC_KEY_PASSWORD` | `.p12` 导出密码 |
+| `APPLE_ID` | Apple ID 邮箱 |
+| `APPLE_APP_SPECIFIC_PASSWORD` | Apple ID 的 App 专用密码 |
+| `APPLE_TEAM_ID` | Apple Developer Team ID |
+
+配置后，打包任务会：
+
+1. 用 Developer ID 证书签名
+2. 用 `notarytool` 提交公证
+3. `stapler` 装订公证票据
+4. 重新生成 zip 和 SHA-256
+
+未配置 `CSC_LINK` 时自动回退到 ad-hoc 签名，仍可用于本机测试。
 
 ## 开发
 
