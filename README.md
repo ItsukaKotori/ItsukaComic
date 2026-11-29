@@ -55,6 +55,14 @@ open /Applications/ItsukaComic.app
 | `APPLE_APP_SPECIFIC_PASSWORD` | Apple ID 的 App 专用密码 |
 | `APPLE_TEAM_ID` | Apple Developer Team ID |
 
+准备方式：
+
+1. 在 Xcode「Settings → Accounts → Manage Certificates」或 Apple Developer 网站创建 **Developer ID Application** 证书。
+2. 在钥匙串中导出带密码的 `.p12`。
+3. 生成 base64：`base64 -i DeveloperID.p12 | pbcopy`。
+4. 到 GitHub 仓库「Settings → Secrets and variables → Actions」添加上面的 5 个 Secrets。
+5. 重新打标签（例如 `git tag v0.1.2 && git push origin v0.1.2`）。
+
 配置后，打包任务会：
 
 1. 用 Developer ID 证书签名
