@@ -21,6 +21,16 @@ macOS 桌面漫画与文档阅读器(Electron + React)。监控系列文件夹�
 - 不直接读取 CBZ/ZIP/RAR/7z/TAR;压缩漫画需先解压为图片文件夹;PDF/EPUB 作为文档卷直接读取
 - 加密/DRM 文档会标记为无法打开;字体混淆的 EPUB 仍可阅读
 
+## GitHub Actions
+
+`.github/workflows/build.yml` 会在 GitHub 上运行：
+
+- Push 到 `main` / Pull Request：安装依赖、跑测试、类型检查、构建
+- Push 到 `main` / 手动触发：额外打包 macOS arm64 `.app`，上传 `ItsukaComic-mac-arm64.zip` 和 SHA-256
+- 推送 `v*` 标签：把同样的 zip 和校验文件发布到 GitHub Release
+
+打包产物未签名、未 notarize；首次打开可能需要在系统设置里放行。
+
 ## 开发
 
 需 Node ≥ 20。
