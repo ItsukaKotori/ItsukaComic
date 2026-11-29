@@ -318,6 +318,7 @@ return getAssetSize(pageRef)
 | `archive:openPath` | `path: string` | `OpenArchiveResponse` |
 | `archive:saveProgress` | `sessionId: string, pageIndex: number` | `void` |
 | `archive:close` | `sessionId: string` | `void` |
+| `archive:pageFailure` | `pageRef: string` | `ArchivePageFailure \| null` |
 | `archive:recent:list` | 无 | `RecentArchive[]` |
 | `archive:recent:remove` | `path: string` | `void` |
 | `archive:recent:clear` | 无 | `void` |
@@ -333,8 +334,9 @@ type ArchiveFailureReason =
   | 'encrypted'
   | 'no-images'
   | 'too-many-entries'
-  | 'too-large'
   | 'epub'
+
+type ArchivePageFailure = 'session-full' | 'page-too-large' | 'unavailable'
 
 type OpenArchiveResponse =
   | { ok: true; detail: OpenComicResult }
@@ -357,13 +359,18 @@ preload：
 | `encrypted` | 加密压缩包暂不支持 |
 | `no-images` | 压缩包里没有可读图片 |
 | `too-many-entries` | 压缩包条目过多，暂不支持 |
-| `too-large` | 压缩包解压后过大，请先拆分 |
 | `epub` | 这是 EPUB，请作为 EPUB 卷打开 |
 | `canceled` | 不提示 |
 
-单页失败仍用阅读器现有的「这一页无法加载」，不弹全局错误。
+页面级失败通过 `archive:pageFailure` 返回：
 
-临时页总量达到上限时，该页显示「临时页缓存已满，退出后重新打开可继续」；这是页面级错误，不关闭当前阅读。
+| 页面失败 | 用户提示 |
+|---|---|
+| `session-full` | 临时页缓存已满，退出后重新打开可继续 |
+| `page-too-large` | 这一页过大，无法显示 |
+| `unavailable` | 这一页无法加载 |
+
+这些都是页面级错误，不关闭当前阅读，也不弹全局错误。
 
 ## 13. 测试
 

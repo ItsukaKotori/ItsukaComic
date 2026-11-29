@@ -141,7 +141,6 @@ export type ArchiveFailureReason =
   | 'encrypted'
   | 'no-images'
   | 'too-many-entries'
-  | 'too-large'
   | 'epub'
 
 export type OpenArchiveResponse =
@@ -1678,7 +1677,6 @@ const ARCHIVE_MESSAGES: Record<Exclude<ArchiveFailureReason, 'canceled'>, string
   encrypted: '加密压缩包暂不支持。',
   'no-images': '压缩包里没有可读图片。',
   'too-many-entries': '压缩包条目过多，暂不支持。',
-  'too-large': '压缩包解压后过大，请先拆分。',
   epub: '这是 EPUB，请作为 EPUB 卷打开。'
 }
 ```
@@ -1933,6 +1931,12 @@ git commit -m "docs: document temporary archive viewing"
 ```
 
 ---
+
+## Final Review Additions (implemented)
+
+- Added `ArchivePageFailure` (`session-full` / `page-too-large` / `unavailable`) and the `archive:pageFailure` channel; `ReaderPage` now shows the session-cap message and the per-page-too-large message.
+- `archive:recent:clear` now calls `archives.closeAll()` before clearing the JSON, so live session temp dirs are removed.
+- Added absolute-path validation, a Chinese archive-picker title, reader-mode-specific blocked notices, recent-dialog error states, and the selected recent-store/session hardening.
 
 ## Self-Review Notes
 
