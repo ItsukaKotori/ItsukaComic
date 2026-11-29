@@ -61,7 +61,7 @@ open /Applications/ItsukaComic.app
 2. 在钥匙串中导出带密码的 `.p12`。
 3. 生成 base64：`base64 -i DeveloperID.p12 | pbcopy`。
 4. 到 GitHub 仓库「Settings → Secrets and variables → Actions」添加上面的 5 个 Secrets。
-5. 重新打标签（例如 `git tag v0.1.2 && git push origin v0.1.2`）。
+5. 重新打标签（例如 `git tag v0.1.0 && git push origin v0.1.0`）。
 
 配置后，打包任务会：
 
