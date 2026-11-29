@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Grid2X2,
+  History,
   Plus,
   RefreshCw,
   Search,
@@ -176,6 +177,7 @@ export function LibraryView(props: {
   loading: boolean
   settingsOpen: boolean
   onSettings(): void
+  onRecentArchives(): void
   onOpenVolume(volumePath: string, returnFocus?: HTMLElement): void
   onEditSeries(series: SeriesSummary): void
   onRemoveVolume(volume: ComicSummary): void
@@ -186,6 +188,7 @@ export function LibraryView(props: {
     loading,
     settingsOpen,
     onSettings,
+    onRecentArchives,
     onOpenVolume,
     onEditSeries,
     onRemoveVolume,
@@ -287,6 +290,17 @@ export function LibraryView(props: {
             />
           ))}
         </nav>
+
+        <div className="flex w-full flex-col items-center gap-[5px] pb-2">
+          <RailButton
+            id="recent-archives-trigger"
+            label="临时"
+            icon={History}
+            onClick={onRecentArchives}
+            ariaLabel="最近临时打开"
+            ariaHasPopup="dialog"
+          />
+        </div>
 
         <div className="flex w-full justify-center">
           <RailButton

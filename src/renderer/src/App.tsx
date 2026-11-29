@@ -1,15 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLibrary, api } from './api'
-import type { ComicSummary, OpenComicResult, SeriesSummary } from '@shared/types'
+import type {
+  ArchiveFailureReason,
+  ComicSummary,
+  OpenArchiveResponse,
+  OpenComicResult,
+  SeriesSummary
+} from '@shared/types'
 import { comicDisplayTitle } from '@shared/comicMeta'
 import { EpubReaderView } from './components/EpubReaderView'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
+import { RecentArchivesDialog } from './components/RecentArchivesDialog'
 import { SettingsView } from './components/SettingsView'
 import { MetadataDialog } from './components/MetadataDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
 
 type Route = { view: 'library' } | { view: 'reader'; detail: OpenComicResult }
+
+const ARCHIVE_MESSAGES: Record<Exclude<ArchiveFailureReason, 'canceled'>, string> = {
+  missing: '文件已移动或删除。',
+  unsupported: '只支持 CBZ/ZIP；CBR/RAR/7z 请先转成 CBZ。',
+  'not-zip': '这个压缩包无法读取，可能已损坏。',
+  corrupt: '这个压缩包无法读取，可能已损坏。',
+  encrypted: '加密压缩包暂不支持。',
+  'no-images': '压缩包里没有可读图片。',
+  'too-many-entries': '压缩包条目过多，暂不支持。',
+  'too-large': '压缩包解压后过大，请先拆分。',
+  epub: '这是 EPUB，请作为 EPUB 卷打开。'
+}
 
 export function App() {
   const { snapshot } = useLibrary()
@@ -17,10 +36,13 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
   const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
+  const [recentOpen, setRecentOpen] = useState(false)
+  const [dropActive, setDropActive] = useState(false)
   const [openNotice, setOpenNotice] = useState<string | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
+  const archiveOpeningRef = useRef(false)
 
   useEffect(() => {
     if (!openNotice) return
@@ -44,7 +66,54 @@ export function App() {
     setOpenNotice('这一卷无法打开，可能已损坏或受 DRM 保护。')
   }
 
+  async function openArchive(response: Promise<OpenArchiveResponse>): Promise<void> {
+    if (route.view === 'reader') {
+      setOpenNotice('请先退出当前临时阅读。')
+      return
+    }
+    if (archiveOpeningRef.current) return
+    archiveOpeningRef.current = true
+    setSettingsOpen(false)
+    setRecentOpen(false)
+    try {
+      const result = await response
+      if (!result.ok) {
+        if (result.reason !== 'canceled') {
+          setOpenNotice(ARCHIVE_MESSAGES[result.reason])
+        }
+        return
+      }
+      returnFocusRef.current = document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+      setRoute({ view: 'reader', detail: result.detail })
+    } finally {
+      archiveOpeningRef.current = false
+    }
+  }
+
+  async function openArchivePath(path: string): Promise<void> {
+    if (route.view === 'reader') {
+      setOpenNotice('请先退出当前临时阅读。')
+      return
+    }
+    if (archiveOpeningRef.current) return
+    await openArchive(api.openArchivePath(path))
+  }
+
+  async function openArchivePicker(): Promise<void> {
+    if (route.view === 'reader') {
+      setOpenNotice('请先退出当前临时阅读。')
+      return
+    }
+    if (archiveOpeningRef.current) return
+    await openArchive(api.openArchiveDialog())
+  }
+
   function closeReader(): void {
+    if (route.view === 'reader' && route.detail.temporary && route.detail.sessionId) {
+      void api.closeArchive(route.detail.sessionId)
+    }
     restoreFocusRef.current = returnFocusRef.current
     setRoute({ view: 'library' })
   }
@@ -57,6 +126,52 @@ export function App() {
     requestAnimationFrame(() => {
       if (target.isConnected) target.focus({ preventScroll: true })
     })
+  }, [route])
+
+  useEffect(() => {
+    return api.onArchiveCommand(command => {
+      if (route.view === 'reader') {
+        setOpenNotice('请先退出当前临时阅读。')
+        return
+      }
+      if (command === 'open') void openArchivePicker()
+      else setRecentOpen(true)
+    })
+  }, [route])
+
+  useEffect(() => {
+    const onDragOver = (event: DragEvent): void => {
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      setDropActive(true)
+    }
+    const onDragLeave = (event: DragEvent): void => {
+      if (event.relatedTarget === null) setDropActive(false)
+    }
+    const onDrop = (event: DragEvent): void => {
+      event.preventDefault()
+      setDropActive(false)
+      if (route.view === 'reader') {
+        setOpenNotice('请先退出当前临时阅读。')
+        return
+      }
+      const files = event.dataTransfer?.files
+      if (!files || files.length === 0) return
+      if (files.length > 1) {
+        setOpenNotice('一次只能打开一个压缩包。')
+        return
+      }
+      const path = api.getPathForFile(files[0])
+      void openArchivePath(path)
+    }
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('dragleave', onDragLeave)
+    window.addEventListener('drop', onDrop)
+    return () => {
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('dragleave', onDragLeave)
+      window.removeEventListener('drop', onDrop)
+    }
   }, [route])
 
   function editSeries(series: SeriesSummary): void {
@@ -79,6 +194,7 @@ export function App() {
           loading={snapshot === null}
           settingsOpen={settingsOpen}
           onSettings={() => setSettingsOpen(true)}
+          onRecentArchives={() => setRecentOpen(true)}
           onOpenVolume={(folderPath, returnFocus) => void openVolume(folderPath, returnFocus)}
           onEditSeries={editSeries}
           onRemoveVolume={setRemovingVolume}
@@ -107,6 +223,24 @@ export function App() {
       {settingsOpen && (
         <SettingsView snapshot={snapshot} onClose={() => setSettingsOpen(false)} />
       )}
+      {recentOpen && (
+        <RecentArchivesDialog
+          onClose={() => {
+            setRecentOpen(false)
+            requestAnimationFrame(() =>
+              document.getElementById('recent-archives-trigger')?.focus()
+            )
+          }}
+          onOpenArchive={path => {
+            setRecentOpen(false)
+            void openArchivePath(path)
+          }}
+          onOpenPicker={() => {
+            setRecentOpen(false)
+            void openArchivePicker()
+          }}
+        />
+      )}
       {editingSeries && (
         <MetadataDialog series={editingSeries} onClose={closeMetadata} />
       )}
@@ -118,6 +252,14 @@ export function App() {
           onConfirm={() => api.removeComic(removingVolume.folderPath)}
           onClose={() => setRemovingVolume(null)}
         />
+      )}
+      {dropActive && (
+        <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center bg-ink/60">
+          <div className="rounded-[4px] border border-paper/30 bg-paper-2 px-10 py-8 text-center shadow-sheet">
+            <div className="font-display text-[24px] text-ink">松开以临时查看压缩包</div>
+            <div className="mt-2 text-[11px] text-muted">只支持 CBZ / ZIP，不会加入书架</div>
+          </div>
+        </div>
       )}
       {openNotice && (
         <div
