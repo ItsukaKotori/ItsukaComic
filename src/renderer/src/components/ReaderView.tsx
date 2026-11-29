@@ -23,6 +23,7 @@ import {
 } from '@shared/readerMath'
 import type { OpenComicResult, PageSize } from '@shared/types'
 import { isDocRef } from '@shared/pageRef'
+import { saveReaderProgress } from '@shared/readerPersistence'
 import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 import { ReaderPage } from './ReaderPage'
@@ -85,6 +86,7 @@ export function ReaderView(props: {
   onOpenVolume(volumePath: string): void
 }) {
   const { detail, onExit, onOpenVolume } = props
+  const temporary = detail.temporary === true
   const total = detail.imagePaths.length
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const initialIndex = Math.min(
@@ -105,7 +107,7 @@ export function ReaderView(props: {
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({})
   const [coverNotice, setCoverNotice] = useState<string | null>(null)
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
-  const [progress, setProgress] = useState(0)
+  const [progress, setProgress] = useState(detail.progress)
   const [zoom, setZoom] = useState(() => initialZoom(detail.folderPath))
   const [bookmarks, setBookmarks] = useState<number[]>(() =>
     detail.bookmarks.map(item => item.pageIndex)
@@ -374,7 +376,34 @@ export function ReaderView(props: {
     const index =
       modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
     const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
-    void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
+    void saveReaderProgress(api, detail, index, progressRef.current, finished)
+  }
+
+  async function exitReader(): Promise<void> {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    try {
+      if (scrolledRef.current) {
+        const index =
+          modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
+        const finished = isFinishedAt(
+          endIndexRef.current,
+          detail.imagePaths.length,
+          progressRef.current
+        )
+        await saveReaderProgress(
+          api,
+          detail,
+          index,
+          progressRef.current,
+          finished
+        )
+      }
+    } finally {
+      onExit()
+    }
   }
 
   function goToPage(target: number): void {
@@ -492,6 +521,10 @@ export function ReaderView(props: {
   }
 
   async function setCover(): Promise<void> {
+    if (temporary) {
+      showNotice('临时查看不保存封面')
+      return
+    }
     const index =
       mode === 'double'
         ? (activeSpread?.start ?? pageIndexRef.current)
@@ -503,6 +536,10 @@ export function ReaderView(props: {
   }
 
   async function toggleCurrentBookmark(): Promise<void> {
+    if (temporary) {
+      showNotice('临时查看不保存书签')
+      return
+    }
     const index = currentBookmarkIndex()
     const next = await api.toggleBookmark(detail.folderPath, index)
     setBookmarks(next.map(item => item.pageIndex))
@@ -513,6 +550,10 @@ export function ReaderView(props: {
   }
 
   async function removeBookmark(index: number): Promise<void> {
+    if (temporary) {
+      showNotice('临时查看不保存书签')
+      return
+    }
     if (!bookmarks.includes(index)) return
     const next = await api.toggleBookmark(detail.folderPath, index)
     setBookmarks(next.map(item => item.pageIndex))
@@ -575,7 +616,11 @@ export function ReaderView(props: {
         }
         if (e.key.toLowerCase() === 'b') {
           e.preventDefault()
-          void toggleCurrentBookmark()
+          if (temporary) {
+            showNotice('临时查看不保存书签')
+          } else {
+            void toggleCurrentBookmark()
+          }
           return
         }
       }
@@ -628,8 +673,7 @@ export function ReaderView(props: {
             else goToPage(total - 1)
             break
           case 'Escape':
-            flushSave()
-            onExit()
+            void exitReader()
             break
         }
         return
@@ -662,8 +706,7 @@ export function ReaderView(props: {
           })
           break
         case 'Escape':
-          flushSave()
-          onExit()
+          void exitReader()
           break
       }
     }
@@ -679,7 +722,7 @@ export function ReaderView(props: {
       const index =
         modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
       const finished = isFinishedAt(endIndexRef.current, detail.imagePaths.length, progressRef.current)
-      void api.saveProgress(detail.folderPath, index, progressRef.current, finished)
+      void saveReaderProgress(api, detail, index, progressRef.current, finished)
     }
   }, [detail])
 
@@ -698,7 +741,7 @@ export function ReaderView(props: {
   }, [detail])
 
   if (detail.imagePaths.length === 0) {
-    void onExit()
+    void exitReader()
     return null
   }
 
@@ -857,16 +900,22 @@ export function ReaderView(props: {
               aria-label="返回书架"
               onClick={event => {
                 event.stopPropagation()
-                flushSave()
-                onExit()
+                void exitReader()
               }}
             >
               <ArrowLeft aria-hidden="true" strokeWidth={1.7} className="size-4" />
             </button>
 
             <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="truncate font-display text-[16px] tracking-[.1em]">
-                {detail.seriesTitle} · {detail.volumeTitle}
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-display text-[16px] tracking-[.1em]">
+                  {detail.seriesTitle} · {detail.volumeTitle}
+                </span>
+                {temporary && (
+                  <span className="flex-none rounded-[2px] border border-tea-soft/40 bg-tea/20 px-1.5 py-0.5 text-[8.5px] tracking-[.1em] text-tea-soft">
+                    临时
+                  </span>
+                )}
               </span>
               <span className="truncate text-[10px] text-[#B7AA96]">
                 {detail.author ? `${detail.author} · ` : ''}
@@ -994,36 +1043,40 @@ export function ReaderView(props: {
                   </button>
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => void setCover()}
-                aria-label="将当前页设为封面"
-                title="设为封面"
-                className="app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
-              >
-                <ImageIcon aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void toggleCurrentBookmark()}
-                aria-label={bookmarked ? '移除当前页书签' : '为当前页加书签'}
-                aria-pressed={bookmarked}
-                title={bookmarked ? '移除书签（B）' : '加书签（B）'}
-                className={cn(
-                  'app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border transition-colors focus-visible:outline-paper',
-                  bookmarked
-                    ? 'border-tea-soft/50 bg-tea/25 text-tea-soft'
-                    : 'border-paper/20 text-paper/70 hover:bg-paper/10 hover:text-paper'
-                )}
-              >
-                <BookmarkIcon
-                  aria-hidden="true"
-                  strokeWidth={1.6}
-                  fill={bookmarked ? 'currentColor' : 'none'}
-                  className="size-3.5"
-                />
-              </button>
-              {nextVolume && (
+              {!temporary && (
+                <button
+                  type="button"
+                  onClick={() => void setCover()}
+                  aria-label="将当前页设为封面"
+                  title="设为封面"
+                  className="app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+                >
+                  <ImageIcon aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+                </button>
+              )}
+              {!temporary && (
+                <button
+                  type="button"
+                  onClick={() => void toggleCurrentBookmark()}
+                  aria-label={bookmarked ? '移除当前页书签' : '为当前页加书签'}
+                  aria-pressed={bookmarked}
+                  title={bookmarked ? '移除书签（B）' : '加书签（B）'}
+                  className={cn(
+                    'app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border transition-colors focus-visible:outline-paper',
+                    bookmarked
+                      ? 'border-tea-soft/50 bg-tea/25 text-tea-soft'
+                      : 'border-paper/20 text-paper/70 hover:bg-paper/10 hover:text-paper'
+                  )}
+                >
+                  <BookmarkIcon
+                    aria-hidden="true"
+                    strokeWidth={1.6}
+                    fill={bookmarked ? 'currentColor' : 'none'}
+                    className="size-3.5"
+                  />
+                </button>
+              )}
+              {!temporary && nextVolume && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1060,18 +1113,20 @@ export function ReaderView(props: {
               >
                 第 {pageLabel} 页
               </button>
-              <button
-                type="button"
-                onClick={event => {
-                  event.stopPropagation()
-                  openBookmarks()
-                }}
-                title="书签列表（B）"
-                className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
-              >
-                <BookmarkIcon aria-hidden="true" strokeWidth={1.6} className="size-3" />
-                书签 {bookmarks.length}
-              </button>
+              {!temporary && (
+                <button
+                  type="button"
+                  onClick={event => {
+                    event.stopPropagation()
+                    openBookmarks()
+                  }}
+                  title="书签列表（B）"
+                  className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
+                >
+                  <BookmarkIcon aria-hidden="true" strokeWidth={1.6} className="size-3" />
+                  书签 {bookmarks.length}
+                </button>
+              )}
             </div>
             <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
               <span>
