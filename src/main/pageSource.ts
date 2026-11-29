@@ -14,6 +14,19 @@ export interface ResolvedAsset {
   height: number
 }
 
+export type ArchivePageResolver = (
+  sessionId: string,
+  page: number
+) => Promise<string | null>
+
+let archiveResolver: ArchivePageResolver | null = null
+
+export function configureArchiveResolver(
+  resolver: ArchivePageResolver | null
+): void {
+  archiveResolver = resolver
+}
+
 export async function resolveAsset(
   ref: string,
   opts: { width?: number } = {}
@@ -34,7 +47,18 @@ export async function resolveAsset(
     )
   }
 
-  if (parsed.kind === 'archive') return null
+  if (parsed.kind === 'archive') {
+    if (!archiveResolver) return null
+    const filePath = await archiveResolver(parsed.sessionId, parsed.page)
+    if (!filePath) return null
+    try {
+      const meta = await sharp(filePath).metadata()
+      if (!meta.width || !meta.height) return null
+      return { filePath, width: meta.width, height: meta.height }
+    } catch {
+      return null
+    }
+  }
 
   return cacheImage(
     ref,

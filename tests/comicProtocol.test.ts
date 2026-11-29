@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { join } from 'path'
 import sharp from 'sharp'
-import { pdfPageRef } from '@shared/pageRef'
+import { archivePageRef, pdfPageRef } from '@shared/pageRef'
 import { makeTempRoot, makeComicDir } from './helpers/fixtures'
 
 const mocks = vi.hoisted(() => {
@@ -134,6 +134,14 @@ describe('comic protocol', () => {
     covers.add(ref)
     const cover = await request(`comic://d/${encodeURIComponent(ref)}`)
     expect(cover.status).toBe(200)
+  })
+
+  it('serves authorized archive refs through the document host', async () => {
+    const ref = archivePageRef('session-1', 0)
+    allowed.add(ref)
+    const res = await request(`comic://d/${encodeURIComponent(ref)}`)
+    expect(res.status).toBe(200)
+    expect(mocks.resolveAsset).toHaveBeenCalledWith(ref, {})
   })
 
   it('rejects unauthorized document refs', async () => {

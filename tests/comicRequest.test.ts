@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { parseComicRequest } from '../src/main/comicRequest'
-import { pdfPageRef } from '@shared/pageRef'
+import { archivePageRef, pdfPageRef } from '@shared/pageRef'
 
 describe('parseComicRequest', () => {
   it('parses comic://f/ absolute paths', () => {
@@ -41,6 +41,14 @@ describe('parseComicRequest', () => {
     expect(
       parseComicRequest(`comic://d/${encodeURIComponent(ref)}?tile=0&w=480`)
     ).toEqual({ kind: 'asset', ref, tile: 0, width: 480 })
+  })
+
+  it('parses archive refs', () => {
+    const ref = archivePageRef('session-1', 2)
+    expect(parseComicRequest(`comic://d/${encodeURIComponent(ref)}`)).toEqual({
+      kind: 'asset',
+      ref
+    })
   })
 
   it('rejects invalid document refs and widths', () => {
