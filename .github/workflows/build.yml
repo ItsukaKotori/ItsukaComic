@@ -74,6 +74,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          # GitHub 会把未配置的 secrets 设成空字符串；删掉它们，避免
+          # electron-builder 误以为要走签名并去读一个空路径。
+          if [ -z "${CSC_LINK:-}" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          fi
+
           if [ -n "${CSC_LINK:-}" ]; then
             if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
               echo "CSC_LINK is set but Apple notarization secrets are incomplete." >&2
