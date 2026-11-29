@@ -280,6 +280,119 @@ describe('RecentArchivesStore', () => {
     expect(entries[1].lastPageIndex).toBe(3)
   })
 
+  it('dedupes loaded paths and sorts by last opened time', () => {
+    const base = {
+      displayName: 'base.cbz',
+      pageCount: 5,
+      lastPageIndex: 0,
+      size: 1,
+      mtimeMs: 2
+    }
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            ...base,
+            path: '/comics/a.cbz',
+            displayName: 'first.cbz',
+            lastOpenedAt: '2026-11-29T09:00:00.000Z'
+          },
+          {
+            ...base,
+            path: '/comics/b.cbz',
+            lastOpenedAt: '2026-11-29T11:00:00.000Z'
+          },
+          {
+            ...base,
+            path: '/comics/a.cbz',
+            displayName: 'second.cbz',
+            lastOpenedAt: '2026-11-29T12:00:00.000Z'
+          }
+        ]
+      })
+    )
+
+    const entries = store().list()
+    expect(entries.map(entry => entry.path)).toEqual([
+      '/comics/b.cbz',
+      '/comics/a.cbz'
+    ])
+    expect(entries[1].displayName).toBe('first.cbz')
+  })
+
+  it('clamps loaded pages to the page count', () => {
+    const base = {
+      displayName: 'a.cbz',
+      lastOpenedAt: '2026-11-29T10:00:00.000Z',
+      size: 1,
+      mtimeMs: 2
+    }
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            ...base,
+            path: '/comics/a.cbz',
+            pageCount: 2,
+            lastPageIndex: 9
+          },
+          {
+            ...base,
+            path: '/comics/b.cbz',
+            pageCount: 0,
+            lastPageIndex: 4
+          }
+        ]
+      })
+    )
+
+    expect(store().list().map(entry => entry.lastPageIndex)).toEqual([1, 0])
+  })
+
+  it('falls back to a sane limit for non-finite entry counts', () => {
+    const s = new RecentArchivesStore({
+      filePath: file,
+      maxEntries: Number.POSITIVE_INFINITY,
+      now: () => clock
+    })
+    for (let i = 0; i < 21; i += 1) {
+      clock = new Date(`2026-11-29T10:${String(i).padStart(2, '0')}:00.000Z`)
+      s.recordOpen({
+        path: `/comics/${i}.cbz`,
+        displayName: `${i}.cbz`,
+        pageCount: 1,
+        size: 1,
+        mtimeMs: 1
+      })
+    }
+    expect(s.list()).toHaveLength(20)
+
+    const minimum = new RecentArchivesStore({
+      filePath: join(root, 'minimum.json'),
+      maxEntries: 0,
+      now: () => clock
+    })
+    minimum.recordOpen({
+      path: '/comics/one.cbz',
+      displayName: 'one.cbz',
+      pageCount: 1,
+      size: 1,
+      mtimeMs: 1
+    })
+    minimum.recordOpen({
+      path: '/comics/two.cbz',
+      displayName: 'two.cbz',
+      pageCount: 1,
+      size: 1,
+      mtimeMs: 1
+    })
+    expect(minimum.list()).toHaveLength(1)
+  })
+
   it('honors a custom entry limit', () => {
     const s = new RecentArchivesStore({
       filePath: file,

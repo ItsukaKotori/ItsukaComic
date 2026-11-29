@@ -13,6 +13,7 @@ export function RecentArchivesDialog(props: {
 }) {
   const { onClose, onOpenArchive, onOpenPicker } = props
   const [entries, setEntries] = useState<RecentArchive[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
 
@@ -21,15 +22,34 @@ export function RecentArchivesDialog(props: {
     void api
       .getRecentArchives()
       .then(list => {
-        if (mounted) setEntries(list)
+        if (!mounted) return
+        setEntries(list)
+        setError(null)
       })
       .catch(() => {
-        if (mounted) setEntries([])
+        if (!mounted) return
+        setEntries(null)
+        setError('无法读取最近记录。')
       })
     return () => {
       mounted = false
     }
   }, [])
+
+  async function retry(): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    setEntries(null)
+    try {
+      setEntries(await api.getRecentArchives())
+    } catch {
+      setEntries(null)
+      setError('无法读取最近记录。')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function reload(): Promise<void> {
     setEntries(await api.getRecentArchives())
@@ -38,9 +58,12 @@ export function RecentArchivesDialog(props: {
   async function remove(path: string): Promise<void> {
     if (busy) return
     setBusy(true)
+    setError(null)
     try {
       await api.removeRecentArchive(path)
       await reload()
+    } catch {
+      setError('无法更新最近记录。')
     } finally {
       setBusy(false)
     }
@@ -49,10 +72,13 @@ export function RecentArchivesDialog(props: {
   async function clearAll(): Promise<void> {
     if (busy) return
     setBusy(true)
+    setError(null)
     try {
       await api.clearRecentArchives()
       await reload()
       setConfirmClear(false)
+    } catch {
+      setError('无法更新最近记录。')
     } finally {
       setBusy(false)
     }
@@ -90,11 +116,27 @@ export function RecentArchivesDialog(props: {
             <span className="text-[10px] text-muted">也可以把 CBZ / ZIP 拖进窗口</span>
           </div>
 
+          {error && (
+            <div className="mx-6 mt-4 flex items-center justify-between gap-3 rounded-[3px] border border-tea/35 bg-tea/10 px-3 py-2 text-[10.5px] text-tea">
+              <span>{error}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void retry()}
+                className="flex-none text-[10px] underline underline-offset-2 transition-colors hover:text-tea-hi disabled:pointer-events-none disabled:opacity-50"
+              >
+                重试
+              </button>
+            </div>
+          )}
+
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-line">
             {entries === null ? (
-              <div className="flex h-[184px] items-center justify-center font-display text-[13px] tracking-[.06em] text-muted">
-                正在读取最近记录…
-              </div>
+              error ? null : (
+                <div className="flex h-[184px] items-center justify-center font-display text-[13px] tracking-[.06em] text-muted">
+                  正在读取最近记录…
+                </div>
+              )
             ) : entries.length === 0 ? (
               <div className="flex flex-col items-center justify-center px-10 py-12 text-center">
                 <Archive

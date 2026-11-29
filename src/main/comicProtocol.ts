@@ -19,7 +19,7 @@ export function registerComicScheme(): void {
   ])
 }
 
-/** app ready 之后调用;access 限定为库内页面/封面引用 */
+/** app ready 之后调用;access 覆盖库内页面/封面和活跃临时压缩包页面 */
 export function installComicProtocol(access: ComicAccess): void {
   protocol.handle(SCHEME, async req => {
     const parsed = parseComicRequest(req.url)

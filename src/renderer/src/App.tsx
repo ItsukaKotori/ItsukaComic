@@ -26,7 +26,6 @@ const ARCHIVE_MESSAGES: Record<Exclude<ArchiveFailureReason, 'canceled'>, string
   encrypted: '加密压缩包暂不支持。',
   'no-images': '压缩包里没有可读图片。',
   'too-many-entries': '压缩包条目过多，暂不支持。',
-  'too-large': '压缩包解压后过大，请先拆分。',
   epub: '这是 EPUB，请作为 EPUB 卷打开。'
 }
 
@@ -50,6 +49,12 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [openNotice])
 
+  function blockedNotice(): string {
+    return route.view === 'reader' && route.detail.temporary
+      ? '请先退出当前临时阅读。'
+      : '请先退出当前阅读。'
+  }
+
   async function openVolume(
     folderPath: string,
     returnFocus?: HTMLElement
@@ -68,13 +73,15 @@ export function App() {
 
   async function openArchive(response: Promise<OpenArchiveResponse>): Promise<void> {
     if (route.view === 'reader') {
-      setOpenNotice('请先退出当前临时阅读。')
+      setOpenNotice(blockedNotice())
       return
     }
     if (archiveOpeningRef.current) return
     archiveOpeningRef.current = true
     setSettingsOpen(false)
     setRecentOpen(false)
+    setEditingSeries(null)
+    setRemovingVolume(null)
     try {
       const result = await response
       if (!result.ok) {
@@ -87,6 +94,8 @@ export function App() {
         ? document.activeElement
         : null
       setRoute({ view: 'reader', detail: result.detail })
+    } catch {
+      setOpenNotice('无法打开压缩包。')
     } finally {
       archiveOpeningRef.current = false
     }
@@ -94,7 +103,7 @@ export function App() {
 
   async function openArchivePath(path: string): Promise<void> {
     if (route.view === 'reader') {
-      setOpenNotice('请先退出当前临时阅读。')
+      setOpenNotice(blockedNotice())
       return
     }
     if (archiveOpeningRef.current) return
@@ -103,7 +112,7 @@ export function App() {
 
   async function openArchivePicker(): Promise<void> {
     if (route.view === 'reader') {
-      setOpenNotice('请先退出当前临时阅读。')
+      setOpenNotice(blockedNotice())
       return
     }
     if (archiveOpeningRef.current) return
@@ -112,7 +121,7 @@ export function App() {
 
   function closeReader(): void {
     if (route.view === 'reader' && route.detail.temporary && route.detail.sessionId) {
-      void api.closeArchive(route.detail.sessionId)
+      void api.closeArchive(route.detail.sessionId).catch(() => {})
     }
     restoreFocusRef.current = returnFocusRef.current
     setRoute({ view: 'library' })
@@ -131,7 +140,7 @@ export function App() {
   useEffect(() => {
     return api.onArchiveCommand(command => {
       if (route.view === 'reader') {
-        setOpenNotice('请先退出当前临时阅读。')
+        setOpenNotice(blockedNotice())
         return
       }
       if (command === 'open') void openArchivePicker()
@@ -152,7 +161,7 @@ export function App() {
       event.preventDefault()
       setDropActive(false)
       if (route.view === 'reader') {
-        setOpenNotice('请先退出当前临时阅读。')
+        setOpenNotice(blockedNotice())
         return
       }
       const files = event.dataTransfer?.files

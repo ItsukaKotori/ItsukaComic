@@ -5,6 +5,7 @@ import { join } from 'path'
 import { Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { parseAssetRef } from '@shared/pageRef'
+import type { ArchivePageFailure } from '@shared/types'
 import {
   ARCHIVE_LIMITS,
   openArchiveListing,
@@ -33,6 +34,8 @@ interface ArchiveSession {
   tempDir: string
   /** 已完成或进行中的页面提取，并发请求共享同一个 Promise */
   pages: Map<number, Promise<string | null>>
+  /** 最近一次提取失败的原因，成功提取后清除 */
+  failures: Map<number, ArchivePageFailure>
   totalBytes: number
   closed: boolean
   lastPageIndex: number
@@ -61,13 +64,23 @@ export class ArchiveSessionManager {
     const listing = await openArchiveListing(filePath, this.limits)
     const id = randomUUID()
     const tempDir = join(this.tempRoot, id)
-    mkdirSync(tempDir, { recursive: true })
+    try {
+      mkdirSync(tempDir, { recursive: true })
+    } catch (error) {
+      try {
+        listing.zip.close()
+      } catch {
+        // 已经关闭时忽略
+      }
+      throw error
+    }
 
     const session: ArchiveSession = {
       id,
       listing,
       tempDir,
       pages: new Map(),
+      failures: new Map(),
       totalBytes: 0,
       closed: false,
       lastPageIndex: 0,
@@ -114,6 +127,16 @@ export class ArchiveSessionManager {
     return parsed.page < session.listing.entries.length
   }
 
+  getPageFailure(ref: string): ArchivePageFailure | null {
+    const parsed = parseAssetRef(ref)
+    if (!parsed || parsed.kind !== 'archive') return null
+
+    const session = this.sessions.get(parsed.sessionId)
+    if (!session || session.closed) return null
+    if (parsed.page >= session.listing.entries.length) return null
+    return session.failures.get(parsed.page) ?? null
+  }
+
   getInfo(id: string): ArchiveSessionInfo | null {
     const session = this.sessions.get(id)
     if (!session || session.closed) return null
@@ -143,7 +166,11 @@ export class ArchiveSessionManager {
     } catch {
       // 已经关闭时忽略
     }
-    rmSync(session.tempDir, { recursive: true, force: true })
+    try {
+      rmSync(session.tempDir, { recursive: true, force: true })
+    } catch {
+      // 清理临时目录失败时忽略，closeAll 不应中断
+    }
   }
 
   closeAll(): void {
@@ -158,11 +185,15 @@ export class ArchiveSessionManager {
     if (!image) return null
 
     const entry = image.entry
-    if (entry.uncompressedSize > this.limits.maxPageBytes) return null
+    if (entry.uncompressedSize > this.limits.maxPageBytes) {
+      session.failures.set(pageIndex, 'page-too-large')
+      return null
+    }
     if (
       session.totalBytes + entry.uncompressedSize >
       this.limits.maxSessionBytes
     ) {
+      session.failures.set(pageIndex, 'session-full')
       return null
     }
 
@@ -189,8 +220,10 @@ export class ArchiveSessionManager {
 
       await pipeline(input, limiter, createWriteStream(target))
       session.totalBytes += bytes
+      session.failures.delete(pageIndex)
       return target
     } catch {
+      session.failures.set(pageIndex, 'unavailable')
       if (target) {
         try {
           rmSync(target, { force: true })

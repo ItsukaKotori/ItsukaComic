@@ -53,9 +53,11 @@ function mocksFor() {
   const archives = {
     open: vi.fn().mockResolvedValue(info),
     close: vi.fn(),
+    closeAll: vi.fn(),
     getInfo: vi.fn(() => info),
     setLastPageIndex: vi.fn(),
-    hasPage: vi.fn(() => true)
+    hasPage: vi.fn(() => true),
+    getPageFailure: vi.fn((_ref: string): string | null => null)
   }
   const recent = {
     recordOpen: vi.fn(() => entry),
@@ -122,6 +124,10 @@ describe('archive IPC', () => {
       ok: false,
       reason: 'unsupported'
     })
+    expect(await call('archive:openPath', 'relative/a.cbz')).toEqual({
+      ok: false,
+      reason: 'missing'
+    })
     expect(await call('archive:openPath', '/comics/missing.cbz')).toEqual({
       ok: false,
       reason: 'missing'
@@ -157,7 +163,25 @@ describe('archive IPC', () => {
     call('archive:recent:remove', '/comics/a.cbz')
     expect(recent.remove).toHaveBeenCalledWith('/comics/a.cbz')
     call('archive:recent:clear')
+    expect(archives.closeAll).toHaveBeenCalled()
     expect(recent.clear).toHaveBeenCalled()
+    expect(archives.closeAll.mock.invocationCallOrder[0]).toBeLessThan(
+      recent.clear.mock.invocationCallOrder[0]
+    )
+  })
+
+  it('returns typed page failures and rejects non-string refs', () => {
+    const { archives, recent } = mocksFor()
+    archives.getPageFailure.mockReturnValue('session-full')
+    registerArchiveIpc({ archives: archives as never, recent: recent as never })
+
+    expect(call('archive:pageFailure', 'archive:session-1#2')).toBe(
+      'session-full'
+    )
+    expect(call('archive:pageFailure', 42)).toBeNull()
+    expect(call('archive:pageFailure', null)).toBeNull()
+    expect(archives.getPageFailure).toHaveBeenCalledWith('archive:session-1#2')
+    expect(archives.getPageFailure).toHaveBeenCalledTimes(1)
   })
 
   it('uses the open dialog and maps cancel', async () => {
@@ -179,6 +203,7 @@ describe('archive IPC', () => {
     expect(await call('archive:openDialog')).toMatchObject({ ok: true })
     expect(mocks.showOpenDialog).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        title: '打开压缩包',
         properties: ['openFile'],
         filters: [{ name: '漫画压缩包', extensions: ['cbz', 'zip'] }]
       })

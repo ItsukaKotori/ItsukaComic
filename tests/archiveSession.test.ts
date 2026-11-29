@@ -91,7 +91,11 @@ describe('ArchiveSessionManager', () => {
     })
     const info = await manager.open(file)
     expect(await manager.materializePage(info.id, 0)).toBeNull()
+    expect(manager.getPageFailure(archivePageRef(info.id, 0))).toBe(
+      'page-too-large'
+    )
     manager.close(info.id)
+    expect(manager.getPageFailure(archivePageRef(info.id, 0))).toBeNull()
   })
 
   it('does not materialize pages beyond the session byte budget', async () => {
@@ -107,8 +111,15 @@ describe('ArchiveSessionManager', () => {
     })
     const info = await manager.open(file)
     expect(await manager.materializePage(info.id, 0)).not.toBeNull()
+    expect(manager.getPageFailure(archivePageRef(info.id, 0))).toBeNull()
     expect(await manager.materializePage(info.id, 1)).toBeNull()
-    manager.close(info.id)
+    expect(manager.getPageFailure(archivePageRef(info.id, 1))).toBe(
+      'session-full'
+    )
+    expect(manager.getPageFailure(archivePageRef(info.id, 2))).toBeNull()
+    expect(manager.getPageFailure('not-a-ref')).toBeNull()
+    manager.closeAll()
+    expect(manager.getPageFailure(archivePageRef(info.id, 1))).toBeNull()
   })
 
   it('materializes only requested pages', async () => {

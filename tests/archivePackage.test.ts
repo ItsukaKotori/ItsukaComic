@@ -85,6 +85,19 @@ describe('openArchiveListing', () => {
     ).rejects.toMatchObject({ reason: 'too-many-entries' })
   })
 
+  it('enforces the entry count override', async () => {
+    const root = makeTempRoot()
+    const file = join(root, 'many.cbz')
+    await writeZip(file, [
+      { name: '1.png', data: png },
+      { name: '2.png', data: png },
+      { name: '3.png', data: png }
+    ])
+    await expect(
+      openArchiveListing(file, { maxEntries: 2 })
+    ).rejects.toMatchObject({ reason: 'too-many-entries' })
+  })
+
   it('reports encrypted image entries', async () => {
     const fixture = join(process.cwd(), 'tests/fixtures/encrypted.zip')
     await expect(listing(fixture)).rejects.toMatchObject({ reason: 'encrypted' })

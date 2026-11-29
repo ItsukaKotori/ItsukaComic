@@ -90,8 +90,12 @@ export type ArchiveFailureReason =
   | 'encrypted'
   | 'no-images'
   | 'too-many-entries'
-  | 'too-large'
   | 'epub'
+
+export type ArchivePageFailure =
+  | 'session-full'
+  | 'page-too-large'
+  | 'unavailable'
 
 export type OpenArchiveResponse =
   | { ok: true; detail: OpenComicResult }
@@ -146,6 +150,7 @@ export interface ComicApi {
     label?: string | null
   ): Promise<Bookmark[]>
   getPageSize(folderPath: string): Promise<PageSize | null>
+  getPageFailure(pageRef: string): Promise<ArchivePageFailure | null>
   readEpub(folderPath: string): Promise<ArrayBuffer | null>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>
   relinkComic(folderPath: string): Promise<RelinkResult>

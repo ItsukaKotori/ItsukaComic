@@ -42,10 +42,10 @@ export class RecentArchivesStore {
     now?: () => Date
   }) {
     this.filePath = options.filePath
-    this.maxEntries = Math.max(
-      1,
-      Math.trunc(options.maxEntries ?? DEFAULT_MAX_ENTRIES)
-    )
+    const requestedMaxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
+    this.maxEntries = Number.isFinite(requestedMaxEntries)
+      ? Math.max(1, Math.trunc(requestedMaxEntries))
+      : DEFAULT_MAX_ENTRIES
     this.now = options.now ?? (() => new Date())
     this.load()
   }
@@ -149,10 +149,14 @@ export class RecentArchivesStore {
     }
 
     const entries: RecentArchiveEntry[] = []
+    const seen = new Set<string>()
     for (const raw of parsed.entries) {
       const entry = sanitizeEntry(raw)
-      if (entry) entries.push(entry)
+      if (!entry || seen.has(entry.path)) continue
+      seen.add(entry.path)
+      entries.push(entry)
     }
+    entries.sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt))
     this.entries = entries.slice(0, this.maxEntries)
   }
 
@@ -219,11 +223,12 @@ function sanitizeEntry(value: unknown): RecentArchiveEntry | null {
     return null
   }
 
+  const pageCount = Math.max(0, entry.pageCount)
   return {
     path: entry.path,
     displayName: entry.displayName,
-    pageCount: Math.max(0, entry.pageCount),
-    lastPageIndex: Math.max(0, entry.lastPageIndex),
+    pageCount,
+    lastPageIndex: clampPage(entry.lastPageIndex, pageCount),
     lastOpenedAt: entry.lastOpenedAt,
     size: Math.max(0, entry.size),
     mtimeMs: Math.max(0, entry.mtimeMs)

@@ -104,7 +104,6 @@ export function ReaderView(props: {
     initialReadingDirection(detail.folderPath)
   )
   const [pageIndex, setPageIndex] = useState(initialIndex)
-  const [failedPages, setFailedPages] = useState<Record<number, boolean>>({})
   const [coverNotice, setCoverNotice] = useState<string | null>(null)
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(detail.progress)
@@ -205,10 +204,6 @@ export function ReaderView(props: {
       // localStorage may be unavailable; the session default still works
     }
   }, [zoom, detail.folderPath])
-
-  useEffect(() => {
-    setFailedPages({})
-  }, [detail.folderPath, pageIndex])
 
   useEffect(() => {
     const onResize = (): void => {
@@ -815,23 +810,14 @@ export function ReaderView(props: {
                 className="m-auto animate-page-in"
                 style={{ width: pagedLayout.width, height: pagedLayout.height }}
               >
-                {failedPages[pageIndex] ? (
-                  <div className="flex h-full w-full items-center justify-center border border-paper/10 bg-paper text-[12px] tracking-[.06em] text-muted">
-                    这一页无法加载
-                  </div>
-                ) : (
-                  <ReaderPage
-                    path={detail.imagePaths[pageIndex]}
-                    size={pageSizes[pageIndex] ?? null}
-                    alt={`第 ${pageIndex + 1} 页`}
-                    className="h-full w-full shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
-                    imageClassName="h-full w-full object-contain"
-                    onSize={size => handlePageSize(pageIndex, size)}
-                    onError={() =>
-                      setFailedPages(current => ({ ...current, [pageIndex]: true }))
-                    }
-                  />
-                )}
+                <ReaderPage
+                  path={detail.imagePaths[pageIndex]}
+                  size={pageSizes[pageIndex] ?? null}
+                  alt={`第 ${pageIndex + 1} 页`}
+                  className="h-full w-full shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
+                  imageClassName="h-full w-full object-contain"
+                  onSize={size => handlePageSize(pageIndex, size)}
+                />
               </div>
             ) : (
               <div
@@ -852,26 +838,14 @@ export function ReaderView(props: {
                       className="relative h-full overflow-hidden bg-paper"
                       style={{ width: page.width }}
                     >
-                      {failedPages[page.index] ? (
-                        <div className="flex h-full w-full items-center justify-center text-[11px] tracking-[.06em] text-muted">
-                          这一页无法加载
-                        </div>
-                      ) : (
-                        <ReaderPage
-                          path={detail.imagePaths[page.index]}
-                          size={pageSizes[page.index] ?? null}
-                          alt={`第 ${page.index + 1} 页`}
-                          className="h-full w-full"
-                          imageClassName="h-full w-full object-contain"
-                          onSize={size => handlePageSize(page.index, size)}
-                          onError={() =>
-                            setFailedPages(current => ({
-                              ...current,
-                              [page.index]: true
-                            }))
-                          }
-                        />
-                      )}
+                      <ReaderPage
+                        path={detail.imagePaths[page.index]}
+                        size={pageSizes[page.index] ?? null}
+                        alt={`第 ${page.index + 1} 页`}
+                        className="h-full w-full"
+                        imageClassName="h-full w-full object-contain"
+                        onSize={size => handlePageSize(page.index, size)}
+                      />
                     </div>
                   ))}
                 </div>
@@ -1141,10 +1115,14 @@ export function ReaderView(props: {
                   G
                 </kbd>
                 跳页
-                <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                  B
-                </kbd>
-                书签
+                {!temporary && (
+                  <>
+                    <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                      B
+                    </kbd>
+                    书签
+                  </>
+                )}
               </span>
               <span>
                 <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">

@@ -1,4 +1,5 @@
 import { statSync } from 'fs'
+import { isAbsolute } from 'path'
 import { dialog, ipcMain } from 'electron'
 import { archivePageRef } from '@shared/pageRef'
 import type { OpenArchiveResponse, OpenComicResult } from '@shared/types'
@@ -52,6 +53,7 @@ export function registerArchiveIpc(deps: {
     if (typeof path !== 'string' || !isSupportedArchivePath(path)) {
       return { ok: false, reason: 'unsupported' }
     }
+    if (!isAbsolute(path)) return { ok: false, reason: 'missing' }
 
     try {
       if (!statSync(path).isFile()) return { ok: false, reason: 'missing' }
@@ -82,6 +84,7 @@ export function registerArchiveIpc(deps: {
 
   ipcMain.handle('archive:openDialog', async () => {
     const result = await dialog.showOpenDialog({
+      title: '打开压缩包',
       properties: ['openFile'],
       filters: ARCHIVE_FILTERS
     })
@@ -112,6 +115,11 @@ export function registerArchiveIpc(deps: {
     deps.recent.flush()
   })
 
+  ipcMain.handle('archive:pageFailure', (_event, ref: string) => {
+    if (typeof ref !== 'string') return null
+    return deps.archives.getPageFailure(ref)
+  })
+
   ipcMain.handle('archive:recent:list', () => deps.recent.list())
 
   ipcMain.handle('archive:recent:remove', (_event, path: string) => {
@@ -119,5 +127,8 @@ export function registerArchiveIpc(deps: {
     deps.recent.remove(path)
   })
 
-  ipcMain.handle('archive:recent:clear', () => deps.recent.clear())
+  ipcMain.handle('archive:recent:clear', () => {
+    deps.archives.closeAll()
+    deps.recent.clear()
+  })
 }

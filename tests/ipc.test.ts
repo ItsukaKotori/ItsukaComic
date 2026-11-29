@@ -422,6 +422,17 @@ describe('page size IPC', () => {
     })
     expect(mocks.assetSize).toHaveBeenCalledWith(ref)
   })
+
+  it('rejects archive refs when neither store nor session grants access', async () => {
+    const { ctx, store, archives } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    store.hasPage.mockReturnValue(false)
+    archives.hasPage.mockReturnValue(false)
+    expect(
+      await mocks.handlers.get('page:size')!({}, archivePageRef('missing', 0))
+    ).toBeNull()
+    expect(mocks.assetSize).not.toHaveBeenCalled()
+  })
 })
 
 describe('document volume open IPC', () => {
