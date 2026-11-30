@@ -1306,3 +1306,296 @@ describe('document volume sources', () => {
     expect(comic.imagePaths).toEqual([])
   })
 })
+
+function makeV5Db(dbFile: string, options: { empty?: boolean } = {}): void {
+  const db = new DatabaseSync(dbFile)
+  db.exec(`
+    CREATE TABLE watched_folders (path TEXT PRIMARY KEY);
+    CREATE TABLE series (
+      series_path TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE comics (
+      folder_path TEXT PRIMARY KEY,
+      series_path TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      custom_title TEXT,
+      author TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'images',
+      epub_mode TEXT,
+      locator TEXT,
+      issue TEXT,
+      cover_path TEXT,
+      page_count INTEGER NOT NULL DEFAULT 0,
+      last_page_index INTEGER NOT NULL DEFAULT 0,
+      progress REAL NOT NULL DEFAULT 0,
+      last_read_at TEXT,
+      is_finished INTEGER NOT NULL DEFAULT 0,
+      is_missing INTEGER NOT NULL DEFAULT 0,
+      added_at TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE comic_pages (
+      folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
+      page_index INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (folder_path, page_index)
+    );
+    CREATE TABLE bookmarks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+      page_index INTEGER NOT NULL,
+      locator TEXT,
+      label TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX idx_bookmarks_page
+      ON bookmarks(volume_path, page_index) WHERE locator IS NULL;
+    CREATE UNIQUE INDEX idx_bookmarks_locator
+      ON bookmarks(volume_path, locator) WHERE locator IS NOT NULL;
+    CREATE INDEX idx_bookmarks_volume ON bookmarks(volume_path);
+    CREATE INDEX idx_comic_pages_path ON comic_pages(path);
+    CREATE INDEX idx_comics_series ON comics(series_path);
+    PRAGMA user_version = 5;
+  `)
+  if (!options.empty) {
+    db.prepare('INSERT INTO watched_folders(path) VALUES (?)').run('/comics')
+    const insertSeries = db.prepare(
+      'INSERT INTO series(series_path, title, custom_title, author) VALUES (?, ?, ?, ?)'
+    )
+    insertSeries.run('/comics/SeriesA', 'SeriesA', '自定义系列', '作者甲')
+    insertSeries.run('/comics/SeriesB', 'SeriesB', null, '舊作者')
+
+    const insertComic = db.prepare(`
+      INSERT INTO comics (
+        folder_path, series_path, title, custom_title, author, kind, epub_mode,
+        locator, issue, cover_path, page_count, last_page_index, progress,
+        last_read_at, is_finished, is_missing, added_at, sort_order
+      ) VALUES (?, ?, ?, ?, ?, 'images', NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `)
+    insertComic.run(
+      '/comics/SeriesA/Vol1',
+      '/comics/SeriesA',
+      'Vol1',
+      '第一卷',
+      '卷作者',
+      '/comics/SeriesA/Vol1/1.webp',
+      3,
+      1,
+      0.5,
+      '2026-02-01T00:00:00.000Z',
+      0,
+      '2026-01-01T00:00:00.000Z',
+      0
+    )
+    insertComic.run(
+      '/comics/SeriesB/Vol1',
+      '/comics/SeriesB',
+      'Vol1',
+      null,
+      '',
+      '/comics/SeriesB/Vol1/1.webp',
+      5,
+      4,
+      1,
+      '2026-02-02T00:00:00.000Z',
+      1,
+      '2026-01-01T00:00:00.000Z',
+      0
+    )
+    const insertPage = db.prepare(
+      'INSERT INTO comic_pages(folder_path, page_index, path) VALUES (?, ?, ?)'
+    )
+    for (let index = 0; index < 3; index++) {
+      insertPage.run('/comics/SeriesA/Vol1', index, `/comics/SeriesA/Vol1/${index + 1}.webp`)
+    }
+    db.prepare(
+      'INSERT INTO bookmarks(volume_path, page_index, created_at) VALUES (?, ?, ?)'
+    ).run('/comics/SeriesA/Vol1', 2, '2026-01-02T00:00:00.000Z')
+  }
+  db.close()
+}
+
+function tableColumns(db: DatabaseSync, table: string): string[] {
+  return (
+    db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[]
+  ).map(row => row.name)
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('schema v6', () => {
+  it('creates a new database at version 6 with metadata tables and columns', () => {
+    const store = new LibraryStore(dbFile)
+    store.close()
+
+    const db = new DatabaseSync(dbFile)
+    const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    expect(version.user_version).toBe(6)
+
+    expect(tableColumns(db, 'series')).toEqual(
+      expect.arrayContaining([
+        'series_id',
+        'folder_id',
+        'last_seen_at',
+        'year',
+        'year_auto',
+        'status',
+        'author_auto',
+        'tags_manual'
+      ])
+    )
+    expect(tableColumns(db, 'comics')).toEqual(
+      expect.arrayContaining(['year_auto', 'author_auto'])
+    )
+    expect(tableColumns(db, 'tags')).toEqual(
+      expect.arrayContaining(['id', 'name'])
+    )
+    expect(tableColumns(db, 'series_tags')).toEqual(
+      expect.arrayContaining(['series_path', 'tag_id', 'source'])
+    )
+    expect(tableColumns(db, 'comic_tags')).toEqual(
+      expect.arrayContaining(['volume_path', 'tag_id'])
+    )
+    const objects = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')").all() as unknown as {
+        name: string
+      }[]
+    ).map(row => row.name)
+    expect(objects).toEqual(
+      expect.arrayContaining([
+        'tags',
+        'series_tags',
+        'comic_tags',
+        'idx_series_identity',
+        'idx_series_folder',
+        'idx_series_tags_tag',
+        'idx_comic_tags_tag'
+      ])
+    )
+    db.close()
+  })
+
+  it('migrates a v5 database and preserves existing data', () => {
+    makeV5Db(dbFile)
+    expect(existsSync(`${dbFile}.v5.bak`)).toBe(false)
+
+    const store = new LibraryStore(dbFile)
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series.map(item => item.seriesPath)).toEqual([
+      '/comics/SeriesA',
+      '/comics/SeriesB'
+    ])
+    const seriesA = snapshot.series.find(item => item.seriesPath === '/comics/SeriesA')!
+    expect(seriesA.customTitle).toBe('自定义系列')
+    expect(seriesA.author).toBe('作者甲')
+    const comicA = snapshot.comics.find(
+      item => item.folderPath === '/comics/SeriesA/Vol1'
+    )!
+    expect(comicA.customTitle).toBe('第一卷')
+    expect(comicA.author).toBe('卷作者')
+    expect(comicA.progress).toBe(0.5)
+    expect(comicA.lastPageIndex).toBe(1)
+    expect(comicA.isFinished).toBe(false)
+    expect(store.getBookmarks('/comics/SeriesA/Vol1').map(item => item.pageIndex)).toEqual([2])
+    store.close()
+
+    expect(existsSync(`${dbFile}.v5.bak`)).toBe(true)
+    const backup = new DatabaseSync(`${dbFile}.v5.bak`)
+    const backupVersion = backup.prepare('PRAGMA user_version').get() as {
+      user_version: number
+    }
+    expect(backupVersion.user_version).toBe(5)
+    expect(tableColumns(backup, 'series')).not.toContain('series_id')
+    backup.close()
+
+    const db = new DatabaseSync(dbFile)
+    const dbVersion = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    expect(dbVersion.user_version).toBe(6)
+
+    const seriesRows = db
+      .prepare(
+        `SELECT series_path, series_id, folder_id, last_seen_at, year, year_auto,
+                status, author_auto, tags_manual
+         FROM series ORDER BY series_path`
+      )
+      .all() as unknown as {
+      series_path: string
+      series_id: string | null
+      folder_id: string | null
+      last_seen_at: string | null
+      year: number | null
+      year_auto: number | null
+      status: string | null
+      author_auto: string
+      tags_manual: number
+    }[]
+    expect(seriesRows).toHaveLength(2)
+    for (const row of seriesRows) {
+      expect(row.series_id).toMatch(UUID_PATTERN)
+      expect(row.folder_id).toBeNull()
+      expect(row.last_seen_at).toBeTruthy()
+      expect(row.year).toBeNull()
+      expect(row.year_auto).toBeNull()
+      expect(row.status).toBeNull()
+      expect(row.author_auto).toBe('')
+      expect(row.tags_manual).toBe(0)
+    }
+    expect(new Set(seriesRows.map(row => row.series_id)).size).toBe(2)
+
+    const comicRows = db
+      .prepare('SELECT folder_path, year_auto, author_auto FROM comics ORDER BY folder_path')
+      .all() as unknown as {
+      folder_path: string
+      year_auto: number | null
+      author_auto: string
+    }[]
+    expect(comicRows).toHaveLength(2)
+    for (const row of comicRows) {
+      expect(row.year_auto).toBeNull()
+      expect(row.author_auto).toBe('')
+    }
+
+    const tagTables = (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('tags', 'series_tags', 'comic_tags')"
+        )
+        .all() as unknown as { name: string }[]
+    ).map(row => row.name)
+    expect(tagTables).toHaveLength(3)
+    db.close()
+  })
+
+  it('migrates an existing empty v5 database without throwing', () => {
+    makeV5Db(dbFile, { empty: true })
+    const store = new LibraryStore(dbFile)
+    expect(store.getSnapshot()).toEqual({ watchedFolders: [], comics: [], series: [] })
+    store.close()
+
+    expect(existsSync(`${dbFile}.v5.bak`)).toBe(true)
+    const db = new DatabaseSync(dbFile)
+    const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    expect(version.user_version).toBe(6)
+    expect(tableColumns(db, 'series')).toContain('series_id')
+    db.close()
+  })
+
+  it('chains older migrations to v6', () => {
+    makeV4Db(dbFile)
+    const store = new LibraryStore(dbFile)
+    store.close()
+
+    expect(existsSync(`${dbFile}.v5.bak`)).toBe(true)
+    const db = new DatabaseSync(dbFile)
+    const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    expect(version.user_version).toBe(6)
+    const row = db
+      .prepare('SELECT series_id FROM series WHERE series_path = ?')
+      .get('/comics/SeriesA') as unknown as { series_id: string | null }
+    expect(row.series_id).toMatch(UUID_PATTERN)
+    db.close()
+  })
+})

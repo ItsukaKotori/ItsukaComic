@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'fs'
 import { basename, dirname, join, resolve } from 'path'
+import { randomUUID } from 'crypto'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   ComicKind,
@@ -19,7 +20,7 @@ import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
-const SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 6
 
 interface LegacyComicRecord {
   folderPath: string
@@ -207,7 +208,15 @@ export class LibraryStore {
         series_path TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         custom_title TEXT,
-        author TEXT NOT NULL DEFAULT ''
+        author TEXT NOT NULL DEFAULT '',
+        series_id TEXT,
+        folder_id TEXT,
+        last_seen_at TEXT,
+        year INTEGER,
+        year_auto INTEGER,
+        status TEXT,
+        author_auto TEXT NOT NULL DEFAULT '',
+        tags_manual INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS comics (
         folder_path TEXT PRIMARY KEY,
@@ -227,7 +236,9 @@ export class LibraryStore {
         is_finished INTEGER NOT NULL DEFAULT 0,
         is_missing INTEGER NOT NULL DEFAULT 0,
         added_at TEXT NOT NULL,
-        sort_order INTEGER NOT NULL DEFAULT 0
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        year_auto INTEGER,
+        author_auto TEXT NOT NULL DEFAULT ''
       );
       CREATE TABLE IF NOT EXISTS comic_pages (
         folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
@@ -250,6 +261,27 @@ export class LibraryStore {
       CREATE INDEX IF NOT EXISTS idx_bookmarks_volume ON bookmarks(volume_path);
       CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
       CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_series_identity ON series(series_id);
+      CREATE INDEX IF NOT EXISTS idx_series_folder ON series(folder_id);
+      CREATE TABLE IF NOT EXISTS tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE
+      );
+      CREATE TABLE IF NOT EXISTS series_tags (
+        series_path TEXT NOT NULL REFERENCES series(series_path)
+          ON DELETE CASCADE ON UPDATE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        source TEXT NOT NULL CHECK (source IN ('manual', 'auto')),
+        PRIMARY KEY (series_path, tag_id, source)
+      );
+      CREATE INDEX IF NOT EXISTS idx_series_tags_tag ON series_tags(tag_id);
+      CREATE TABLE IF NOT EXISTS comic_tags (
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path)
+          ON DELETE CASCADE ON UPDATE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (volume_path, tag_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_tags_tag ON comic_tags(tag_id);
     `)
   }
 
@@ -259,6 +291,8 @@ export class LibraryStore {
     if (version > SCHEMA_VERSION) {
       throw new Error(`unsupported database version ${version}`)
     }
+
+    if (version > 0) this.backupBeforeV6()
 
     this.db.exec('BEGIN IMMEDIATE')
     let legacyImported = false
@@ -284,15 +318,21 @@ export class LibraryStore {
         this.migrateSortOrder()
         this.migrateBookmarks()
         this.migrateV5()
+        this.migrateV6()
       } else if (version === 2) {
         this.migrateSortOrder()
         this.migrateBookmarks()
         this.migrateV5()
+        this.migrateV6()
       } else if (version === 3) {
         this.migrateBookmarks()
         this.migrateV5()
+        this.migrateV6()
       } else if (version === 4) {
         this.migrateV5()
+        this.migrateV6()
+      } else if (version === 5) {
+        this.migrateV6()
       }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       this.db.exec('COMMIT')
@@ -411,6 +451,74 @@ export class LibraryStore {
       CREATE UNIQUE INDEX idx_bookmarks_locator
         ON bookmarks(volume_path, locator) WHERE locator IS NOT NULL;
       CREATE INDEX idx_bookmarks_volume ON bookmarks(volume_path);
+    `)
+  }
+
+  /**
+   * v5 → v6 best-effort backup. Runs before the migration transaction because
+   * SQLite cannot checkpoint the WAL while the same connection holds a write
+   * transaction. Backup failures are logged and never block migration.
+   */
+  private backupBeforeV6(): void {
+    try {
+      const row = this.db.prepare('PRAGMA journal_mode').get() as
+        | { journal_mode: string }
+        | undefined
+      if ((row?.journal_mode ?? '').toLowerCase() === 'wal') {
+        this.db.exec('PRAGMA wal_checkpoint(FULL)')
+      }
+      copyFileSync(this.filePath, `${this.filePath}.v5.bak`)
+    } catch (error) {
+      console.error('failed to back up library database before v6 migration', error)
+    }
+  }
+
+  /** v5 → v6: 系列身份/元数据字段与标签表 */
+  private migrateV6(): void {
+    this.db.exec(`
+      ALTER TABLE series ADD COLUMN series_id TEXT;
+      ALTER TABLE series ADD COLUMN folder_id TEXT;
+      ALTER TABLE series ADD COLUMN last_seen_at TEXT;
+      ALTER TABLE series ADD COLUMN year INTEGER;
+      ALTER TABLE series ADD COLUMN year_auto INTEGER;
+      ALTER TABLE series ADD COLUMN status TEXT;
+      ALTER TABLE series ADD COLUMN author_auto TEXT NOT NULL DEFAULT '';
+      ALTER TABLE series ADD COLUMN tags_manual INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE comics ADD COLUMN year_auto INTEGER;
+      ALTER TABLE comics ADD COLUMN author_auto TEXT NOT NULL DEFAULT '';
+      CREATE TABLE tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE
+      );
+      CREATE TABLE series_tags (
+        series_path TEXT NOT NULL REFERENCES series(series_path)
+          ON DELETE CASCADE ON UPDATE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        source TEXT NOT NULL CHECK (source IN ('manual', 'auto')),
+        PRIMARY KEY (series_path, tag_id, source)
+      );
+      CREATE TABLE comic_tags (
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path)
+          ON DELETE CASCADE ON UPDATE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (volume_path, tag_id)
+      );
+    `)
+
+    const now = new Date().toISOString()
+    const series = this.db
+      .prepare('SELECT series_path FROM series')
+      .all() as unknown as { series_path: string }[]
+    const update = this.db.prepare(
+      'UPDATE series SET series_id = ?, last_seen_at = ? WHERE series_path = ?'
+    )
+    for (const row of series) update.run(randomUUID(), now, row.series_path)
+
+    this.db.exec(`
+      CREATE UNIQUE INDEX idx_series_identity ON series(series_id);
+      CREATE INDEX idx_series_folder ON series(folder_id);
+      CREATE INDEX idx_series_tags_tag ON series_tags(tag_id);
+      CREATE INDEX idx_comic_tags_tag ON comic_tags(tag_id);
     `)
   }
 
