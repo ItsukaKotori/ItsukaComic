@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLibrary, api } from './api'
 import type {
   ArchiveFailureReason,
@@ -42,6 +42,13 @@ export function App() {
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
   const archiveOpeningRef = useRef(false)
+  const tagSuggestions = useMemo(() => {
+    const tags = new Set<string>()
+    for (const item of snapshot?.series ?? []) {
+      for (const tag of item.tags) tags.add(tag)
+    }
+    return [...tags].sort((a, b) => a.localeCompare(b, 'zh-Hans'))
+  }, [snapshot])
 
   useEffect(() => {
     if (!openNotice) return
@@ -251,7 +258,11 @@ export function App() {
         />
       )}
       {editingSeries && (
-        <MetadataDialog series={editingSeries} onClose={closeMetadata} />
+        <MetadataDialog
+          series={editingSeries}
+          tagSuggestions={tagSuggestions}
+          onClose={closeMetadata}
+        />
       )}
       {removingVolume && (
         <ConfirmDialog
