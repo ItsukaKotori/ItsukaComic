@@ -221,12 +221,13 @@ export interface SeriesMetadataDetail {
   autoTags: string[]
 }
 export interface SeriesMetadataUpdate {
-  customTitle: string | null
-  author: string
-  year: number | null
-  status: SeriesStatus
-  tags: string[]
-  tagsMode: 'manual' | 'auto'
+  // undefined = leave the field unchanged (backward-compatible with the old dialog)
+  customTitle?: string | null
+  author?: string
+  year?: number | null
+  status?: SeriesStatus
+  tags?: string[]
+  tagsMode?: 'manual' | 'auto'
 }
 ```
 
