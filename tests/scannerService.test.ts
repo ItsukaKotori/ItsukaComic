@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import {
   scanComicFolder,
+  scanSeriesFolder,
   scanVolumePath,
   scanWatchedRoot,
   rescanDirs,
@@ -256,6 +257,62 @@ describe('scanComicFolder', () => {
     const root = makeTempRoot()
     expect(scanComicFolder(makeDir(root, 'Empty'))).toBeNull()
     expect(scanComicFolder(join(root, 'missing'))).toBeNull()
+  })
+})
+
+describe('scanSeriesFolder', () => {
+  it('scans direct image folders and pdf/epub files as volumes', async () => {
+    const root = makeTempRoot()
+    const series = makeDir(root, 'Series')
+    const vol1 = makeComicDir(series, 'Vol 1', ['10.webp', '2.webp'])
+    const vol2 = makeComicDir(series, 'Vol 2', ['1.webp'])
+    const nested = makeComicDir(vol1, 'Nested', ['1.webp'])
+    makeDir(series, 'Empty')
+    writeFileSync(join(series, 'ignore.txt'), 'x')
+    const pdf = join(series, 'Book 1.pdf')
+    const epub = join(series, 'Book 2.epub')
+    await writePdf(pdf, [{ width: 100, height: 100 }])
+    await writeImageEpub(epub)
+
+    const comics = await scanSeriesFolder(series)
+    expect(comics).toHaveLength(4)
+    expect(comics.every(comic => comic.seriesPath === series)).toBe(true)
+    expect(comics.some(comic => comic.folderPath === nested)).toBe(false)
+    expect(comics.some(comic => comic.folderPath.endsWith('Empty'))).toBe(false)
+
+    const image = comics.find(comic => comic.folderPath === vol1)!
+    expect(image.kind).toBe('images')
+    expect(image.imagePaths.map(path => path.split('/').pop())).toEqual([
+      '2.webp',
+      '10.webp'
+    ])
+    const image2 = comics.find(comic => comic.folderPath === vol2)!
+    expect(image2.kind).toBe('images')
+    expect(image2.pageCount).toBe(1)
+
+    const pdfComic = comics.find(comic => comic.folderPath === pdf)!
+    expect(pdfComic.kind).toBe('pdf')
+    expect(pdfComic.title).toBe('Book 1')
+    expect(pdfComic.pageCount).toBe(1)
+    expect(pdfComic.imagePaths[0]).toMatch(/^pdf:/)
+
+    const epubComic = comics.find(comic => comic.folderPath === epub)!
+    expect(epubComic.kind).toBe('epub')
+    expect(epubComic.title).toBe('Book 2')
+    expect(epubComic.pageCount).toBe(1)
+    expect(epubComic.imagePaths[0]).toMatch(/^epub:/)
+  })
+
+  it('does not treat loose images in the series folder as a volume', async () => {
+    const root = makeTempRoot()
+    const series = makeDir(root, 'Series')
+    writeFileSync(join(series, 'loose.webp'), 'x')
+
+    expect(await scanSeriesFolder(series)).toEqual([])
+  })
+
+  it('returns an empty array for a missing directory', async () => {
+    expect(await scanSeriesFolder('/nonexistent-itsuka-series-xyz')).toEqual([])
   })
 })
 

@@ -6,6 +6,7 @@ import type {
   ComicSummary,
   LibrarySnapshot,
   SeriesMetadataDetail,
+  SeriesRelinkResult,
   SeriesSummary
 } from '@shared/types'
 import { writeFileSync } from 'fs'
@@ -144,6 +145,7 @@ function makeCtx(lib: LibrarySnapshot) {
     updateSeries: vi.fn(),
     getSeriesMetadata: vi.fn(),
     reorderVolumes: vi.fn(() => true),
+    relinkSeries: vi.fn((): SeriesRelinkResult => ({ ok: true, movedVolumes: 1 })),
     getBookmarks: vi.fn((): Bookmark[] => []),
     toggleBookmark: vi.fn((): Bookmark[] => []),
     hasPage: vi.fn((_ref?: string) => true),
@@ -389,6 +391,145 @@ describe('series reorder', () => {
 
     expect(handler({}, '/r/Series', ['/r/Series/Vol 1', 1])).toBe(false)
     expect(store.reorderVolumes).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('series relink IPC', () => {
+  function oldSeriesSnapshot(): LibrarySnapshot {
+    const comics = [
+      comicRecord('/old/Series/Vol 1', true, '/old/Series'),
+      comicRecord('/old/Series/Vol 2', true, '/old/Series')
+    ]
+    return snapshot(comics, [seriesRecord('/old/Series', comics)])
+  }
+
+  it('scans the selected folder and broadcasts on success', async () => {
+    const root = makeTempRoot()
+    const newSeries = makeDir(root, 'Series')
+    const vol1 = makeComicDir(newSeries, 'Vol 1', ['1.webp'])
+    const vol2 = makeComicDir(newSeries, 'Vol 2', ['2.webp'])
+    const lib = oldSeriesSnapshot()
+    const { ctx, store } = makeCtx(lib)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [newSeries] })
+    store.relinkSeries.mockReturnValue({ ok: true, movedVolumes: 2 })
+
+    const handler = mocks.handlers.get('series:relink')!
+    expect(await handler({}, '/old/Series')).toEqual({ ok: true, movedVolumes: 2 })
+
+    expect(openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        properties: ['openDirectory'],
+        defaultPath: '/old'
+      })
+    )
+    expect(store.relinkSeries).toHaveBeenCalledWith(
+      '/old/Series',
+      expect.arrayContaining([
+        expect.objectContaining({ folderPath: vol1, seriesPath: newSeries }),
+        expect.objectContaining({ folderPath: vol2, seriesPath: newSeries })
+      ])
+    )
+    const relinkCall = store.relinkSeries.mock.calls[0] as unknown as [
+      string,
+      { folderPath: string; seriesPath: string }[]
+    ]
+    expect(relinkCall[1]).toHaveLength(2)
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
+  })
+
+  it('treats a selected folder with direct images as a single volume', async () => {
+    const root = makeTempRoot()
+    const newComic = makeComicDir(root, 'Moved', ['1.webp'])
+    const lib = oldSeriesSnapshot()
+    const { ctx, store } = makeCtx(lib)
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [newComic] })
+    store.relinkSeries.mockReturnValue({ ok: true, movedVolumes: 1 })
+
+    expect(await mocks.handlers.get('series:relink')!({}, '/old/Series')).toEqual({
+      ok: true,
+      movedVolumes: 1
+    })
+    expect(store.relinkSeries).toHaveBeenCalledWith('/old/Series', [
+      expect.objectContaining({ folderPath: newComic, seriesPath: newComic })
+    ])
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
+  })
+
+  it('returns canceled without scanning or broadcasting', async () => {
+    const { ctx, store } = makeCtx(oldSeriesSnapshot())
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: true, filePaths: [] })
+
+    expect(await mocks.handlers.get('series:relink')!({}, '/old/Series')).toEqual({
+      ok: false,
+      reason: 'canceled'
+    })
+    expect(store.relinkSeries).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('maps store failures without broadcasting', async () => {
+    const root = makeTempRoot()
+    const newSeries = makeDir(root, 'Series')
+    const { ctx, store } = makeCtx(oldSeriesSnapshot())
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [newSeries] })
+    store.relinkSeries.mockReturnValue({
+      ok: false,
+      reason: 'no-matching-volumes'
+    })
+
+    expect(await mocks.handlers.get('series:relink')!({}, '/old/Series')).toEqual({
+      ok: false,
+      reason: 'no-matching-volumes'
+    })
+    expect(store.relinkSeries).toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('returns missing when the selected folder is unavailable', async () => {
+    const missing = join(makeTempRoot(), 'gone')
+    const { ctx, store } = makeCtx(oldSeriesSnapshot())
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [missing] })
+
+    expect(await mocks.handlers.get('series:relink')!({}, '/old/Series')).toEqual({
+      ok: false,
+      reason: 'missing'
+    })
+    expect(store.relinkSeries).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('maps a not-found store result without broadcasting', async () => {
+    const root = makeTempRoot()
+    const directory = makeDir(root, 'Series')
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    openDialog.mockResolvedValue({ canceled: false, filePaths: [directory] })
+    store.relinkSeries.mockReturnValue({ ok: false, reason: 'not-found' })
+
+    expect(await mocks.handlers.get('series:relink')!({}, '/old/Series')).toEqual({
+      ok: false,
+      reason: 'not-found'
+    })
+    expect(store.relinkSeries).toHaveBeenCalledWith('/old/Series', [])
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('rejects a non-string series path without opening the picker', async () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+
+    expect(await mocks.handlers.get('series:relink')!({}, 42)).toEqual({
+      ok: false,
+      reason: 'not-found'
+    })
+    expect(openDialog).not.toHaveBeenCalled()
+    expect(store.relinkSeries).not.toHaveBeenCalled()
   })
 })
 

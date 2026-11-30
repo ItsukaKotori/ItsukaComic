@@ -156,6 +156,17 @@ export type RelinkFailureReason =
 
 export type RelinkResult = { ok: true } | { ok: false; reason: RelinkFailureReason }
 
+export type SeriesRelinkFailure =
+  | 'canceled'
+  | 'missing'
+  | 'not-found'
+  | 'duplicate'
+  | 'no-matching-volumes'
+
+export type SeriesRelinkResult =
+  | { ok: true; movedVolumes: number }
+  | { ok: false; reason: SeriesRelinkFailure }
+
 export interface ComicApi {
   getLibrary(): Promise<LibrarySnapshot>
   addWatchedFolder(): Promise<string | null>
@@ -166,6 +177,7 @@ export interface ComicApi {
   getSeriesMetadata(seriesPath: string): Promise<SeriesMetadataDetail | null>
   updateSeries(seriesPath: string, metadata: SeriesMetadataUpdate): Promise<void>
   reorderVolumes(seriesPath: string, volumePaths: string[]): Promise<boolean>
+  relinkSeries(seriesPath: string): Promise<SeriesRelinkResult>
   getBookmarks(folderPath: string): Promise<Bookmark[]>
   toggleBookmark(
     folderPath: string,

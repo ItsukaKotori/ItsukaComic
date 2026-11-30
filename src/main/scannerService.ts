@@ -179,6 +179,23 @@ export function scanComicFolder(dir: string): ScannedComic | null {
   return comicForDir(dir, images, [dir])
 }
 
+/**
+ * 扫描一个系列目录的直接子卷：图片文件夹和 PDF/EPUB 文件。
+ * 不递归进入卷内部，也不把系列目录自身的散图当成卷。
+ */
+export async function scanSeriesFolder(dir: string): Promise<ScannedComic[]> {
+  const { documents, subdirs } = listDir(dir)
+  const out: ScannedComic[] = []
+  for (const subdir of subdirs) {
+    const { images } = listDir(subdir)
+    if (images.length > 0) out.push(comicForDir(subdir, images, [dir]))
+  }
+  for (const document of documents) {
+    out.push(await docComicForFile(document))
+  }
+  return out
+}
+
 /** 扫描一个卷路径：文档文件或图片目录 */
 export async function scanVolumePath(
   path: string

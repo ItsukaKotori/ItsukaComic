@@ -14,6 +14,7 @@ const api: ComicApi = {
     ipcRenderer.invoke('series:update', seriesPath, metadata),
   reorderVolumes: (seriesPath, volumePaths) =>
     ipcRenderer.invoke('series:reorderVolumes', seriesPath, volumePaths),
+  relinkSeries: seriesPath => ipcRenderer.invoke('series:relink', seriesPath),
   getBookmarks: folderPath => ipcRenderer.invoke('bookmarks:get', folderPath),
   toggleBookmark: (folderPath, pageIndex, locator, label) =>
     ipcRenderer.invoke('bookmarks:toggle', folderPath, pageIndex, locator, label),

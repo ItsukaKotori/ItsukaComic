@@ -1,16 +1,18 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { statSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { dirname } from 'path'
 import type {
   ComicMetadata,
   LibrarySnapshot,
   RelinkResult,
-  SeriesMetadataUpdate
+  SeriesMetadataUpdate,
+  SeriesRelinkResult
 } from '@shared/types'
 import { seriesDisplayAuthor, seriesDisplayTitle, volumeDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
-import { scanVolumePath, scanWatchedRoot } from './scannerService'
+import { scanSeriesFolder, scanComicFolder, scanVolumePath, scanWatchedRoot } from './scannerService'
 import { getAssetSize } from './pageSource'
 
 export interface MainContext {
@@ -183,6 +185,45 @@ export function registerIpc(ctx: MainContext): void {
       const ok = ctx.store.reorderVolumes(seriesPath, volumePaths)
       if (ok) broadcastLibraryChanged(ctx.store.getSnapshot())
       return ok
+    }
+  )
+
+  ipcMain.handle(
+    'series:relink',
+    async (_e, oldPath: string): Promise<SeriesRelinkResult> => {
+      if (typeof oldPath !== 'string') {
+        return { ok: false, reason: 'not-found' }
+      }
+      const result = await dialog.showOpenDialog({
+        title: '选择系列的新文件夹',
+        properties: ['openDirectory'],
+        defaultPath: dirname(oldPath)
+      })
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: false, reason: 'canceled' }
+      }
+
+      const directory = result.filePaths[0]
+      let isDirectory = false
+      try {
+        isDirectory = statSync(directory).isDirectory()
+      } catch {
+        return { ok: false, reason: 'missing' }
+      }
+      if (!isDirectory) return { ok: false, reason: 'missing' }
+
+      // A series can be its own single volume (e.g. a watched comic folder).
+      // In that case the selected folder has images directly, not child volumes.
+      const scanned = await scanSeriesFolder(directory)
+      if (scanned.length === 0) {
+        const single = scanComicFolder(directory)
+        if (single) scanned.push(single)
+      }
+
+      const relink = ctx.store.relinkSeries(oldPath, scanned)
+      if (!relink.ok) return relink
+      broadcastLibraryChanged(ctx.store.getSnapshot())
+      return relink
     }
   )
 
