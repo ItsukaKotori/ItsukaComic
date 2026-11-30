@@ -2,17 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   ArrowRight,
-  Bookmark,
   BookOpen,
   Check,
-  CheckCircle2,
   ChevronDown,
   Grid2X2,
   History,
   Plus,
   RefreshCw,
   Search,
-  Settings
+  Settings,
+  SlidersHorizontal
 } from 'lucide-react'
 import type { ComicSummary, RelinkFailureReason, SeriesSummary } from '@shared/types'
 import {
@@ -23,31 +22,40 @@ import {
 import {
   formatRelative,
   getSeriesCounts,
-  getShelfView,
   seriesReadCount,
-  type ContinueTarget,
-  type SeriesShelfFilter,
-  type SeriesSortKey
+  type ContinueTarget
 } from '@shared/seriesView'
+import {
+  filterCounts,
+  getShelfView,
+  type SeriesFilterState,
+  type SeriesSortKey
+} from '@shared/libraryFilters'
 import { api } from '../api'
 import { useImageFallback } from '../lib/useImageFallback'
 import { cn } from '../lib/cn'
 import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
+import { activeFilterCount } from './FilterChips'
+import { FilterSidebar } from './FilterSidebar'
 import { SeriesCard } from './SeriesCard'
 import { SeriesVolumesDialog } from './SeriesVolumesDialog'
 import { Button } from './ui/Button'
 
-const FILTERS: { key: SeriesShelfFilter; label: string; icon: typeof Grid2X2 }[] = [
-  { key: 'all', label: '书架', icon: Grid2X2 },
-  { key: 'reading', label: '在读', icon: Bookmark },
-  { key: 'finished', label: '读完', icon: CheckCircle2 }
-]
+const FILTER_STORAGE_KEY = 'itsuka.library-filters'
+const SIDEBAR_STORAGE_KEY = 'itsuka.library-filters-collapsed'
+
+const READING_VALUES = ['unread', 'reading', 'finished'] as const
+const FORMAT_VALUES = ['images', 'pdf', 'epub', 'mixed'] as const
+const STATUS_VALUES = ['ongoing', 'completed', 'unknown'] as const
+const YEAR_MIN = 1900
+const YEAR_MAX = 2100
 
 const SORT_OPTIONS: { key: SeriesSortKey; label: string }[] = [
   { key: 'lastRead', label: '最近阅读' },
   { key: 'addedAt', label: '添加时间' },
-  { key: 'title', label: '标题' }
+  { key: 'title', label: '标题' },
+  { key: 'year', label: '年份（新→旧）' }
 ]
 
 const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
@@ -56,6 +64,111 @@ const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
   duplicate: '这个文件夹已经在书架里了。',
   'not-missing': '这一卷已经恢复，无需重新定位。',
   'not-found': '找不到这一卷的记录。'
+}
+
+function emptyFilters(): SeriesFilterState {
+  return {
+    query: '',
+    tags: [],
+    yearMin: null,
+    yearMax: null,
+    includeUnknownYear: false,
+    includeUntagged: false,
+    reading: [],
+    formats: [],
+    authors: [],
+    includeUnknownAuthor: false,
+    statuses: []
+  }
+}
+
+function uniqueStrings(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const key = trimmed.replace(/\s+/g, ' ').toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function enumList<T extends string>(value: unknown, allowed: readonly T[]): T[] {
+  if (!Array.isArray(value)) return []
+  const allowedSet = new Set<string>(allowed)
+  const result: T[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !allowedSet.has(item)) continue
+    if (result.includes(item as T)) continue
+    result.push(item as T)
+  }
+  return result
+}
+
+function storedYear(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < YEAR_MIN ||
+    value > YEAR_MAX
+  ) {
+    return null
+  }
+  return value
+}
+
+function loadStoredFilters(): SeriesFilterState {
+  try {
+    const raw = localStorage.getItem(FILTER_STORAGE_KEY)
+    if (!raw) return emptyFilters()
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return emptyFilters()
+    const value = parsed as Record<string, unknown>
+    return {
+      query: typeof value.query === 'string' ? value.query : '',
+      tags: uniqueStrings(value.tags),
+      yearMin: storedYear(value.yearMin),
+      yearMax: storedYear(value.yearMax),
+      includeUnknownYear: value.includeUnknownYear === true,
+      includeUntagged: value.includeUntagged === true,
+      reading: enumList(value.reading, READING_VALUES),
+      formats: enumList(value.formats, FORMAT_VALUES),
+      authors: uniqueStrings(value.authors),
+      includeUnknownAuthor: value.includeUnknownAuthor === true,
+      statuses: enumList(value.statuses, STATUS_VALUES)
+    }
+  } catch {
+    return emptyFilters()
+  }
+}
+
+function loadStoredCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function useNarrowLayout(): boolean {
+  const [narrow, setNarrow] = useState(() =>
+    window.matchMedia('(max-width: 1099px)').matches
+  )
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1099px)')
+    const update = (event: MediaQueryListEvent): void => setNarrow(event.matches)
+    setNarrow(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  return narrow
 }
 
 function ContinueCard({
@@ -194,9 +307,10 @@ export function LibraryView(props: {
     onRemoveVolume,
     onRelinkVolume
   } = props
-  const [filter, setFilter] = useState<SeriesShelfFilter>('all')
+  const [filters, setFilters] = useState<SeriesFilterState>(loadStoredFilters)
   const [sort, setSort] = useState<SeriesSortKey>('lastRead')
-  const [search, setSearch] = useState('')
+  const [collapsed, setCollapsed] = useState(loadStoredCollapsed)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [picker, setPicker] = useState<{
@@ -204,22 +318,89 @@ export function LibraryView(props: {
     anchorEl: HTMLElement
     triggerEl: HTMLElement
   } | null>(null)
+  const narrow = useNarrowLayout()
   const searchRef = useRef<HTMLInputElement>(null)
+  const filterToggleRef = useRef<HTMLButtonElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  const counts = useMemo(() => getSeriesCounts(series), [series])
+  const { current, target, bandVisible, visible, visibleCount } = useMemo(
+    () => getShelfView(series, { filters, sort }),
+    [series, filters, sort]
+  )
+  const counts = useMemo(() => filterCounts(visible), [visible])
+  const allCounts = useMemo(() => filterCounts(series), [series])
+  const shelfCounts = useMemo(() => getSeriesCounts(series), [series])
   const totalVolumes = useMemo(
     () => series.reduce((sum, item) => sum + item.volumes.length, 0),
     [series]
   )
-  const { current, target, bandVisible, visible, visibleCount } = useMemo(
-    () => getShelfView(series, { filter, query: search, sort }),
-    [series, filter, search, sort]
-  )
+  const filterCount = activeFilterCount(filters)
+  const filtersActive = filterCount > 0 || filters.query.trim().length > 0
   const pickerSeries = picker
     ? series.find(item => item.seriesPath === picker.seriesPath) ?? null
     : null
   const hasAny = series.length > 0
+  const sidebarOpen = narrow ? drawerOpen : !collapsed
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(filters))
+    } catch {
+      // localStorage may be unavailable; the session state still works
+    }
+  }, [filters])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0')
+    } catch {
+      // localStorage may be unavailable; the session state still works
+    }
+  }, [collapsed])
+
+  useEffect(() => {
+    if (!narrow) setDrawerOpen(false)
+  }, [narrow])
+
+  useEffect(() => {
+    if (!narrow || !drawerOpen) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (document.querySelector('[role="dialog"]')) return
+      event.preventDefault()
+      setDrawerOpen(false)
+      requestAnimationFrame(() => filterToggleRef.current?.focus())
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [narrow, drawerOpen])
+
+  useEffect(() => {
+    if (!narrow || !drawerOpen) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab') return
+      const sidebar = document.getElementById('library-filter-sidebar')
+      if (!sidebar) return
+      const focusables = sidebar.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+      if (focusables.length === 0) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !sidebar.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !sidebar.contains(active)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [narrow, drawerOpen])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -240,9 +421,48 @@ export function LibraryView(props: {
     return () => window.clearTimeout(timer)
   }, [notice])
 
-  function changeFilter(next: SeriesShelfFilter): void {
-    setFilter(next)
+  function changeFilters(next: SeriesFilterState): void {
+    setFilters(next)
     scrollRef.current?.scrollTo({ top: 0 })
+  }
+
+  function clearFilters(): void {
+    setFilters(emptyFilters())
+    scrollRef.current?.scrollTo({ top: 0 })
+  }
+
+  function closeDrawer(): void {
+    setDrawerOpen(false)
+    requestAnimationFrame(() => filterToggleRef.current?.focus())
+  }
+
+  function closeSidebar(): void {
+    if (narrow) {
+      closeDrawer()
+      return
+    }
+    setCollapsed(true)
+    requestAnimationFrame(() => filterToggleRef.current?.focus())
+  }
+
+  function toggleSidebar(): void {
+    if (narrow) {
+      setDrawerOpen(open => !open)
+      return
+    }
+    if (collapsed) {
+      setCollapsed(false)
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLButtonElement>(
+            '#library-filter-sidebar button[aria-label="收起筛选栏"]'
+          )
+          ?.focus()
+      )
+      return
+    }
+    setCollapsed(true)
+    requestAnimationFrame(() => filterToggleRef.current?.focus())
   }
 
   async function relink(volumePath: string): Promise<void> {
@@ -261,34 +481,30 @@ export function LibraryView(props: {
     }
   }
 
-  const shelfTitle = filter === 'reading' ? '在读' : filter === 'finished' ? '读完' : '书架'
   const shelfMeta = loading
     ? '正在整理书架…'
     : !hasAny
       ? '还没有系列'
-      : filter === 'reading'
-        ? `${counts.reading} 个系列在读 · 回到上次那卷`
-        : filter === 'finished'
-          ? `${counts.finished} 个系列已读完`
-          : `${counts.total} 个系列 · ${totalVolumes} 卷 · ${counts.reading} 个在读`
-  const sectionTitle =
-    filter === 'reading' ? '正在读' : filter === 'finished' ? '已读完' : '全部系列'
+      : filtersActive
+        ? `${visibleCount} 个系列 · 共 ${shelfCounts.total} 个`
+        : `${shelfCounts.total} 个系列 · ${totalVolumes} 卷 · ${shelfCounts.reading} 个在读`
+  const sectionTitle = filtersActive ? '筛选结果' : '全部系列'
 
   return (
     <div className="flex h-full animate-enter overflow-hidden bg-paper">
       <aside className="app-drag flex w-[84px] flex-none flex-col items-center bg-ink pb-[22px] pt-[54px] text-paper/60">
         <BrandMark />
 
-        <nav aria-label="书架筛选" className="my-auto flex w-full flex-col items-center gap-[5px]">
-          {FILTERS.map(item => (
-            <RailButton
-              key={item.key}
-              active={filter === item.key}
-              label={item.label}
-              icon={item.icon}
-              onClick={() => changeFilter(item.key)}
-            />
-          ))}
+        <nav
+          aria-label="书架导航"
+          className="my-auto flex w-full flex-col items-center gap-[5px]"
+        >
+          <RailButton
+            active
+            label="书架"
+            icon={Grid2X2}
+            onClick={() => scrollRef.current?.scrollTo({ top: 0 })}
+          />
         </nav>
 
         <div className="flex w-full flex-col items-center gap-[5px] pb-2">
@@ -315,202 +531,283 @@ export function LibraryView(props: {
         </div>
       </aside>
 
-      <div className="relative flex min-w-0 flex-1 flex-col paper-grain">
-        <header className="app-drag flex flex-none items-end justify-between gap-6 px-12 pb-[18px] pt-[34px]">
-          <div className="min-w-0">
-            <h1 className="font-display text-[42px] font-semibold leading-none tracking-[.03em] text-ink">
-              {shelfTitle}
-            </h1>
-            <p className="mt-2 text-[11.5px] text-muted">{shelfMeta}</p>
-          </div>
+      <div className="relative flex min-w-0 flex-1">
+        {!narrow && !collapsed && (
+          <FilterSidebar
+            filters={filters}
+            counts={counts}
+            allCounts={allCounts}
+            visible={visible}
+            visibleCount={visibleCount}
+            totalCount={shelfCounts.total}
+            mobile={false}
+            onChange={changeFilters}
+            onClear={clearFilters}
+            onCollapse={closeSidebar}
+          />
+        )}
 
-          {hasAny && !loading && (
-            <div className="app-no-drag flex items-center gap-[15px] pb-1">
-              <label className="flex h-9 w-[222px] items-center gap-2 border-b border-line-2 text-muted transition-colors focus-within:border-tea">
-                <Search aria-hidden="true" strokeWidth={1.7} className="size-3.5 flex-none" />
-                <input
-                  ref={searchRef}
-                  value={search}
-                  onChange={event => setSearch(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key === 'Escape') {
-                      setSearch('')
-                      event.currentTarget.blur()
-                    }
-                  }}
-                  placeholder="搜索系列或作者"
-                  aria-label="搜索系列或作者"
-                  autoComplete="off"
-                  className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted"
-                />
-                <kbd className="flex-none rounded-[2px] border border-line px-1 py-0.5 font-mono text-[9px] leading-none text-muted">
-                  ⌘F
-                </kbd>
-              </label>
-
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="group flex h-9 items-center gap-1.5 bg-transparent px-0.5 text-[12.5px] text-ink-2 transition-colors hover:text-ink"
-                  >
-                    <span>{SORT_OPTIONS.find(item => item.key === sort)?.label}</span>
-                    <ChevronDown
-                      aria-hidden="true"
-                      strokeWidth={1.8}
-                      className="size-3 transition-transform duration-150 group-data-[state=open]:rotate-180"
-                    />
-                  </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.Content
-                    align="end"
-                    sideOffset={6}
-                    aria-label="排序方式"
-                    className="z-50 w-[154px] rounded-[2px] border border-line bg-paper-2 p-[5px] shadow-menu data-[state=open]:animate-menu-in"
-                  >
-                    <DropdownMenu.RadioGroup
-                      value={sort}
-                      onValueChange={value => setSort(value as SeriesSortKey)}
-                    >
-                      {SORT_OPTIONS.map(item => (
-                        <DropdownMenu.RadioItem
-                          key={item.key}
-                          value={item.key}
-                          className="flex cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-2 text-[12px] text-ink-2 outline-none transition-colors data-[highlighted]:bg-ink/5 data-[highlighted]:text-ink data-[highlighted]:outline data-[highlighted]:outline-1 data-[highlighted]:outline-tea/35 data-[state=checked]:text-tea"
-                        >
-                          {item.label}
-                          <DropdownMenu.ItemIndicator>
-                            <Check aria-hidden="true" strokeWidth={1.8} className="size-3" />
-                          </DropdownMenu.ItemIndicator>
-                        </DropdownMenu.RadioItem>
-                      ))}
-                    </DropdownMenu.RadioGroup>
-                  </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Root>
-
-              <Button
-                variant="icon"
-                onClick={() => void refresh()}
-                aria-label="重新扫描文件夹"
-                title="重新扫描"
-                aria-busy={refreshing}
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  strokeWidth={1.6}
-                  className={cn('size-[18px]', refreshing && 'animate-spin')}
-                />
-              </Button>
-            </div>
-          )}
-        </header>
-
-        <div ref={scrollRef} className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5">
-          {bandVisible && current && target && (
-            <ContinueCard
-              series={current}
-              target={target}
-              onOpen={() => onOpenVolume(target.volume.folderPath)}
+        {narrow && drawerOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-30 animate-fade-in bg-ink/25 backdrop-blur-[1px]"
+              onClick={closeDrawer}
+              aria-hidden="true"
             />
-          )}
+            <FilterSidebar
+              filters={filters}
+              counts={counts}
+              allCounts={allCounts}
+              visible={visible}
+              visibleCount={visibleCount}
+              totalCount={shelfCounts.total}
+              mobile
+              autoFocusClose
+              onChange={changeFilters}
+              onClear={clearFilters}
+              onCollapse={closeSidebar}
+            />
+          </>
+        )}
 
-          {hasAny && !loading && (
-            <div className="mt-[34px] flex items-baseline justify-between gap-4 border-b border-line pb-3">
-              <h2 className="font-display text-[19px] font-semibold tracking-[.05em] text-ink">
-                {sectionTitle}
-              </h2>
-              <span className="text-[11px] text-muted">{visibleCount} 个系列</span>
+        <div className="relative flex min-w-0 flex-1 flex-col paper-grain">
+          <header className="app-drag flex flex-none items-end justify-between gap-6 px-12 pb-[18px] pt-[34px]">
+            <div className="min-w-0">
+              <h1 className="font-display text-[42px] font-semibold leading-none tracking-[.03em] text-ink">
+                书架
+              </h1>
+              <p className="mt-2 text-[11.5px] text-muted">{shelfMeta}</p>
             </div>
-          )}
 
-          {loading ? (
-            <div className="flex min-h-full items-center justify-center">
-              <span className="font-display text-[14px] tracking-[.08em] text-muted">
-                正在整理书架…
-              </span>
-            </div>
-          ) : !hasAny ? (
-            <div className="relative flex min-h-full items-center justify-center overflow-hidden">
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute select-none font-display text-[280px] leading-none text-ink/[.045]"
-              >
-                空
-              </span>
-              <div className="relative max-w-[410px] pb-5 text-center">
-                <CatStamp className="mx-auto" />
-                <h2 className="mt-4 font-display text-[30px] font-semibold tracking-[.1em] text-ink">
-                  书架还是空的
-                </h2>
-                <p className="mx-auto mt-3 max-w-[350px] text-[12.5px] leading-[1.8] text-muted">
-                  把系列文件夹交给它。一个系列就是一部作品，系列下的每个图片文件夹、单个 PDF 或单个 EPUB 都是一卷。
-                </p>
-                <Button variant="ink" className="mt-6" onClick={onSettings}>
-                  <Plus aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
-                  添加第一个系列文件夹
+            {hasAny && !loading && (
+              <div className="app-no-drag flex items-center gap-[15px] pb-1">
+                {(narrow || collapsed) && (
+                  <button
+                    ref={filterToggleRef}
+                    type="button"
+                    onClick={toggleSidebar}
+                    aria-label={sidebarOpen ? '收起筛选栏' : '展开筛选栏'}
+                    aria-expanded={sidebarOpen}
+                    aria-controls="library-filter-sidebar"
+                    className={cn(
+                      'app-no-drag flex h-9 items-center gap-1.5 rounded-[2px] px-2 text-[12px] transition-colors',
+                      sidebarOpen
+                        ? 'bg-ink/5 text-ink'
+                        : 'text-ink-2 hover:bg-ink/5 hover:text-ink'
+                    )}
+                  >
+                    <SlidersHorizontal
+                      aria-hidden="true"
+                      strokeWidth={1.7}
+                      className="size-[17px] text-muted"
+                    />
+                    <span>筛选</span>
+                    {filterCount > 0 && (
+                      <span className="rounded-[2px] bg-tea px-1 py-0.5 font-mono text-[8.5px] leading-none text-paper-2">
+                        {filterCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                <label className="flex h-9 w-[222px] items-center gap-2 border-b border-line-2 text-muted transition-colors focus-within:border-tea">
+                  <Search aria-hidden="true" strokeWidth={1.7} className="size-3.5 flex-none" />
+                  <input
+                    ref={searchRef}
+                    value={filters.query}
+                    onChange={event =>
+                      setFilters(current => ({ ...current, query: event.target.value }))
+                    }
+                    onKeyDown={event => {
+                      if (event.key === 'Escape') {
+                        setFilters(current => ({ ...current, query: '' }))
+                        event.currentTarget.blur()
+                      }
+                    }}
+                    placeholder="搜索系列、作者或标签"
+                    aria-label="搜索系列、作者或标签"
+                    autoComplete="off"
+                    className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-muted"
+                  />
+                  <kbd className="flex-none rounded-[2px] border border-line px-1 py-0.5 font-mono text-[9px] leading-none text-muted">
+                    ⌘F
+                  </kbd>
+                </label>
+
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="group flex h-9 items-center gap-1.5 bg-transparent px-0.5 text-[12.5px] text-ink-2 transition-colors hover:text-ink"
+                    >
+                      <span>{SORT_OPTIONS.find(item => item.key === sort)?.label}</span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        strokeWidth={1.8}
+                        className="size-3 transition-transform duration-150 group-data-[state=open]:rotate-180"
+                      />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      align="end"
+                      sideOffset={6}
+                      aria-label="排序方式"
+                      className="z-50 w-[154px] rounded-[2px] border border-line bg-paper-2 p-[5px] shadow-menu data-[state=open]:animate-menu-in"
+                    >
+                      <DropdownMenu.RadioGroup
+                        value={sort}
+                        onValueChange={value => setSort(value as SeriesSortKey)}
+                      >
+                        {SORT_OPTIONS.map(item => (
+                          <DropdownMenu.RadioItem
+                            key={item.key}
+                            value={item.key}
+                            className="flex cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-2 text-[12px] text-ink-2 outline-none transition-colors data-[highlighted]:bg-ink/5 data-[highlighted]:text-ink data-[highlighted]:outline data-[highlighted]:outline-1 data-[highlighted]:outline-tea/35 data-[state=checked]:text-tea"
+                          >
+                            {item.label}
+                            <DropdownMenu.ItemIndicator>
+                              <Check aria-hidden="true" strokeWidth={1.8} className="size-3" />
+                            </DropdownMenu.ItemIndicator>
+                          </DropdownMenu.RadioItem>
+                        ))}
+                      </DropdownMenu.RadioGroup>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+
+                <Button
+                  variant="icon"
+                  onClick={() => void refresh()}
+                  aria-label="重新扫描文件夹"
+                  title="重新扫描"
+                  aria-busy={refreshing}
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    strokeWidth={1.6}
+                    className={cn('size-[18px]', refreshing && 'animate-spin')}
+                  />
                 </Button>
-                <div className="mt-3.5 text-[10px] text-muted">
-                  卷会按名称自然排序，之后可自定义顺序
+              </div>
+            )}
+          </header>
+
+          <div ref={scrollRef} className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5">
+            {bandVisible && current && target && (
+              <ContinueCard
+                series={current}
+                target={target}
+                onOpen={() => onOpenVolume(target.volume.folderPath)}
+              />
+            )}
+
+            {hasAny && !loading && (
+              <div className="mt-[34px] flex items-baseline justify-between gap-4 border-b border-line pb-3">
+                <h2 className="font-display text-[19px] font-semibold tracking-[.05em] text-ink">
+                  {sectionTitle}
+                </h2>
+                <span className="text-[11px] text-muted">{visibleCount} 个系列</span>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="flex min-h-full items-center justify-center">
+                <span className="font-display text-[14px] tracking-[.08em] text-muted">
+                  正在整理书架…
+                </span>
+              </div>
+            ) : !hasAny ? (
+              <div className="relative flex min-h-full items-center justify-center overflow-hidden">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute select-none font-display text-[280px] leading-none text-ink/[.045]"
+                >
+                  空
+                </span>
+                <div className="relative max-w-[410px] pb-5 text-center">
+                  <CatStamp className="mx-auto" />
+                  <h2 className="mt-4 font-display text-[30px] font-semibold tracking-[.1em] text-ink">
+                    书架还是空的
+                  </h2>
+                  <p className="mx-auto mt-3 max-w-[350px] text-[12.5px] leading-[1.8] text-muted">
+                    把系列文件夹交给它。一个系列就是一部作品，系列下的每个图片文件夹、单个 PDF 或单个 EPUB 都是一卷。
+                  </p>
+                  <Button variant="ink" className="mt-6" onClick={onSettings}>
+                    <Plus aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
+                    添加第一个系列文件夹
+                  </Button>
+                  <div className="mt-3.5 text-[10px] text-muted">
+                    卷会按名称自然排序，之后可自定义顺序
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : visibleCount === 0 ? (
-            <div className="flex min-h-[240px] items-center justify-center font-display text-[14px] tracking-[.06em] text-muted">
-              没有匹配的系列。
-            </div>
-          ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-x-[26px] gap-y-[32px] pt-[22px]">
-              {visible.map(item => (
-                <SeriesCard
-                  key={item.seriesPath}
-                  series={item}
-                  onOpenVolume={onOpenVolume}
-                  onEdit={() => onEditSeries(item)}
-                  onOpenVolumes={(anchor, trigger) =>
-                    setPicker({
-                      seriesPath: item.seriesPath,
-                      anchorEl: anchor,
-                      triggerEl: trigger
-                    })
-                  }
-                />
-              ))}
+            ) : visibleCount === 0 ? (
+              <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 text-center">
+                <span className="font-display text-[22px] font-semibold tracking-[.06em] text-ink">
+                  没有符合条件的系列
+                </span>
+                <p className="text-[11.5px] leading-[1.7] text-muted">
+                  试试减少筛选条件，或清空全部筛选。
+                </p>
+                <Button variant="ghost" onClick={clearFilters}>
+                  清空筛选
+                </Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-x-[26px] gap-y-[32px] pt-[22px]">
+                {visible.map(item => (
+                  <SeriesCard
+                    key={item.seriesPath}
+                    series={item}
+                    onOpenVolume={onOpenVolume}
+                    onEdit={() => onEditSeries(item)}
+                    onOpenVolumes={(anchor, trigger) =>
+                      setPicker({
+                        seriesPath: item.seriesPath,
+                        anchorEl: anchor,
+                        triggerEl: trigger
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <SeriesVolumesDialog
+            series={pickerSeries}
+            open={pickerSeries !== null}
+            anchorEl={picker?.anchorEl ?? null}
+            triggerEl={picker?.triggerEl ?? null}
+            onClose={() => setPicker(null)}
+            onOpenVolume={volumePath => {
+              const trigger = picker?.triggerEl
+              setPicker(null)
+              onOpenVolume(volumePath, trigger ?? undefined)
+            }}
+            onRelinkVolume={volumePath => {
+              void (onRelinkVolume ? onRelinkVolume(volumePath) : relink(volumePath))
+            }}
+            onRemoveVolume={volumePath => {
+              const volume = pickerSeries?.volumes.find(
+                item => item.folderPath === volumePath
+              )
+              setPicker(null)
+              if (volume) onRemoveVolume(volume)
+            }}
+            onReordered={() => setNotice('卷顺序已保存')}
+          />
+
+          {notice && (
+            <div
+              role="status"
+              className="absolute bottom-6 left-12 z-50 rounded-[3px] border border-line-2 bg-paper-2 px-4 py-2.5 text-[11px] text-ink shadow-menu"
+            >
+              {notice}
             </div>
           )}
         </div>
-
-        <SeriesVolumesDialog
-          series={pickerSeries}
-          open={pickerSeries !== null}
-          anchorEl={picker?.anchorEl ?? null}
-          triggerEl={picker?.triggerEl ?? null}
-          onClose={() => setPicker(null)}
-          onOpenVolume={volumePath => {
-            const trigger = picker?.triggerEl
-            setPicker(null)
-            onOpenVolume(volumePath, trigger ?? undefined)
-          }}
-          onRelinkVolume={volumePath => {
-            void (onRelinkVolume ? onRelinkVolume(volumePath) : relink(volumePath))
-          }}
-          onRemoveVolume={volumePath => {
-            const volume = pickerSeries?.volumes.find(item => item.folderPath === volumePath)
-            setPicker(null)
-            if (volume) onRemoveVolume(volume)
-          }}
-          onReordered={() => setNotice('卷顺序已保存')}
-        />
-
-        {notice && (
-          <div
-            role="status"
-            className="absolute bottom-6 left-12 z-50 rounded-[3px] border border-line-2 bg-paper-2 px-4 py-2.5 text-[11px] text-ink shadow-menu"
-          >
-            {notice}
-          </div>
-        )}
       </div>
     </div>
   )
