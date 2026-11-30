@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, readdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import { LibraryStore, isInside } from '../src/main/libraryStore'
 import { scanComicFolder, type ScannedComic } from '../src/main/scannerService'
-import { epubPageRef, pdfPageRef } from '@shared/pageRef'
+import { epubCoverRef, epubPageRef, pdfPageRef } from '@shared/pageRef'
 import { makeTempRoot, makeComicDir, makeDir } from './helpers/fixtures'
 
 let root: string
@@ -41,6 +41,20 @@ function resetDb(): void {
   for (const suffix of ['', '-wal', '-shm']) {
     rmSync(`${dbFile}${suffix}`, { force: true })
   }
+}
+
+function readSeriesIdentity(
+  dbPath: string,
+  seriesPath: string
+): { series_id: string | null; folder_id: string | null } | undefined {
+  const db = new DatabaseSync(dbPath)
+  const row = db
+    .prepare('SELECT series_id, folder_id FROM series WHERE series_path = ?')
+    .get(seriesPath) as
+    | { series_id: string | null; folder_id: string | null }
+    | undefined
+  db.close()
+  return row
 }
 
 function legacyRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1425,6 +1439,315 @@ function tableColumns(db: DatabaseSync, table: string): string[] {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('series identity and path remap', () => {
+  it('keeps one series with metadata, progress, bookmark, cover and page refs after a rename', () => {
+    const fsRoot = makeTempRoot()
+    const oldSeries = makeDir(fsRoot, 'old/Series')
+    const oldVol = makeComicDir(oldSeries, 'Vol 1', ['1.webp', '2.webp'])
+    const oldVol2 = makeComicDir(oldSeries, 'Vol 2', ['1.webp'])
+    const dbPath = join(fsRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.applyScan(
+      [
+        scanned(oldVol, [join(oldVol, '1.webp'), join(oldVol, '2.webp')], oldSeries),
+        scanned(oldVol2, [join(oldVol2, '1.webp')], oldSeries)
+      ],
+      [fsRoot]
+    )
+    store.updateSeries(oldSeries, { customTitle: '海境物语', author: '作者甲' })
+    store.updateComic(oldVol, { customTitle: '第一卷', author: '卷作者' })
+    store.saveProgress(oldVol, 1, 0.6, false)
+    store.toggleBookmark(oldVol, 1)
+    expect(store.setComicCover(oldVol, join(oldVol, '2.webp'))).toBe(true)
+    expect(store.reorderVolumes(oldSeries, [oldVol2, oldVol])).toBe(true)
+
+    const before = readSeriesIdentity(dbPath, oldSeries)!
+    expect(before.series_id).toMatch(UUID_PATTERN)
+    expect(before.folder_id).toMatch(/^\d+:\d+$/)
+
+    const newParent = makeDir(fsRoot, 'new')
+    const newSeries = join(newParent, 'Series')
+    renameSync(oldSeries, newSeries)
+    const newVol = join(newSeries, 'Vol 1')
+    const newVol2 = join(newSeries, 'Vol 2')
+
+    store.applyScan(
+      [
+        scanned(newVol, [join(newVol, '1.webp'), join(newVol, '2.webp')], newSeries),
+        scanned(newVol2, [join(newVol2, '1.webp')], newSeries)
+      ],
+      [fsRoot]
+    )
+
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe(newSeries)
+    expect(snapshot.series[0].customTitle).toBe('海境物语')
+    expect(snapshot.series[0].author).toBe('作者甲')
+    expect(snapshot.series[0].volumes.map(volume => volume.title)).toEqual([
+      'Vol 2',
+      'Vol 1'
+    ])
+    expect(snapshot.comics).toHaveLength(2)
+
+    const comic = snapshot.comics.find(item => item.folderPath === newVol)!
+    expect(comic.seriesPath).toBe(newSeries)
+    expect(comic.customTitle).toBe('第一卷')
+    expect(comic.author).toBe('卷作者')
+    expect(comic.lastPageIndex).toBe(1)
+    expect(comic.progress).toBe(0.6)
+    expect(comic.coverPath).toBe(join(newVol, '2.webp'))
+    expect(store.getComic(newVol)?.imagePaths).toEqual([
+      join(newVol, '1.webp'),
+      join(newVol, '2.webp')
+    ])
+    expect(store.getBookmarks(newVol).map(item => item.pageIndex)).toEqual([1])
+    expect(store.hasImage(join(newVol, '1.webp'))).toBe(true)
+    expect(store.hasImage(join(oldVol, '1.webp'))).toBe(false)
+
+    const after = readSeriesIdentity(dbPath, newSeries)!
+    expect(after.series_id).toBe(before.series_id)
+    expect(after.folder_id).toMatch(/^\d+:\d+$/)
+    expect(readSeriesIdentity(dbPath, oldSeries)).toBeUndefined()
+  })
+
+  it('rewrites PDF page refs when the series folder moves', () => {
+    const fsRoot = makeTempRoot()
+    const oldSeries = makeDir(fsRoot, 'old/Series')
+    const oldPdf = join(oldSeries, 'Book.pdf')
+    writeFileSync(oldPdf, 'pdf')
+    const dbPath = join(fsRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.applyScan(
+      [
+        scanned(oldPdf, [pdfPageRef(oldPdf, 0), pdfPageRef(oldPdf, 1)], oldSeries, {
+          kind: 'pdf',
+          pageCount: 2
+        })
+      ],
+      [fsRoot]
+    )
+    store.saveProgress(oldPdf, 1, 0.5, false)
+    store.toggleBookmark(oldPdf, 1)
+    const before = readSeriesIdentity(dbPath, oldSeries)!
+
+    const newParent = makeDir(fsRoot, 'new')
+    const newSeries = join(newParent, 'Series')
+    renameSync(oldSeries, newSeries)
+    const newPdf = join(newSeries, 'Book.pdf')
+
+    store.applyScan(
+      [
+        scanned(newPdf, [pdfPageRef(newPdf, 0), pdfPageRef(newPdf, 1)], newSeries, {
+          kind: 'pdf',
+          pageCount: 2
+        })
+      ],
+      [fsRoot]
+    )
+
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe(newSeries)
+    const comic = snapshot.comics[0]
+    expect(comic.folderPath).toBe(newPdf)
+    expect(comic.kind).toBe('pdf')
+    expect(comic.lastPageIndex).toBe(1)
+    expect(comic.progress).toBe(0.5)
+    expect(comic.coverPath).toBe(pdfPageRef(newPdf, 0))
+    expect(store.getComic(newPdf)?.imagePaths).toEqual([
+      pdfPageRef(newPdf, 0),
+      pdfPageRef(newPdf, 1)
+    ])
+    expect(store.getBookmarks(newPdf).map(item => item.pageIndex)).toEqual([1])
+    expect(readSeriesIdentity(dbPath, newSeries)?.series_id).toBe(before.series_id)
+  })
+
+  it('rewrites EPUB page and cover refs when the series folder moves', () => {
+    const fsRoot = makeTempRoot()
+    const oldSeries = makeDir(fsRoot, 'old/Series')
+    const oldEpub = join(oldSeries, 'Book.epub')
+    writeFileSync(oldEpub, 'epub')
+    const dbPath = join(fsRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.applyScan(
+      [
+        scanned(
+          oldEpub,
+          [epubPageRef(oldEpub, 0), epubPageRef(oldEpub, 1)],
+          oldSeries,
+          {
+            kind: 'epub',
+            epubMode: 'fixed',
+            pageCount: 2,
+            coverPath: epubCoverRef(oldEpub)
+          }
+        )
+      ],
+      [fsRoot]
+    )
+    const before = readSeriesIdentity(dbPath, oldSeries)!
+
+    const newParent = makeDir(fsRoot, 'new')
+    const newSeries = join(newParent, 'Series')
+    renameSync(oldSeries, newSeries)
+    const newEpub = join(newSeries, 'Book.epub')
+
+    store.applyScan(
+      [
+        scanned(
+          newEpub,
+          [epubPageRef(newEpub, 0), epubPageRef(newEpub, 1)],
+          newSeries,
+          {
+            kind: 'epub',
+            epubMode: 'fixed',
+            pageCount: 2,
+            coverPath: epubCoverRef(newEpub)
+          }
+        )
+      ],
+      [fsRoot]
+    )
+
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series).toHaveLength(1)
+    expect(snapshot.series[0].seriesPath).toBe(newSeries)
+    const comic = snapshot.comics[0]
+    expect(comic.folderPath).toBe(newEpub)
+    expect(comic.coverPath).toBe(epubCoverRef(newEpub))
+    expect(store.getComic(newEpub)?.imagePaths).toEqual([
+      epubPageRef(newEpub, 0),
+      epubPageRef(newEpub, 1)
+    ])
+    expect(readSeriesIdentity(dbPath, newSeries)?.series_id).toBe(before.series_id)
+  })
+
+  it('rewrites series and comic tag references when the series folder moves', () => {
+    const fsRoot = makeTempRoot()
+    const oldSeries = makeDir(fsRoot, 'old/Series')
+    const oldVol = makeComicDir(oldSeries, 'Vol 1', ['1.webp'])
+    const dbPath = join(fsRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.applyScan([scanned(oldVol, [join(oldVol, '1.webp')], oldSeries)], [fsRoot])
+
+    const tagDb = new DatabaseSync(dbPath)
+    tagDb.prepare('INSERT INTO tags(name) VALUES (?)').run('奇幻')
+    const tagId = Number(
+      (
+        tagDb.prepare('SELECT id FROM tags WHERE name = ?').get('奇幻') as unknown as {
+          id: number
+        }
+      ).id
+    )
+    tagDb
+      .prepare('INSERT INTO series_tags(series_path, tag_id, source) VALUES (?, ?, ?)')
+      .run(oldSeries, tagId, 'manual')
+    tagDb
+      .prepare('INSERT INTO comic_tags(volume_path, tag_id) VALUES (?, ?)')
+      .run(oldVol, tagId)
+    tagDb.close()
+
+    const newParent = makeDir(fsRoot, 'new')
+    const newSeries = join(newParent, 'Series')
+    renameSync(oldSeries, newSeries)
+    const newVol = join(newSeries, 'Vol 1')
+    store.applyScan([scanned(newVol, [join(newVol, '1.webp')], newSeries)], [fsRoot])
+
+    const verify = new DatabaseSync(dbPath)
+    const seriesTag = verify
+      .prepare('SELECT series_path FROM series_tags WHERE tag_id = ?')
+      .get(tagId) as unknown as { series_path: string }
+    const comicTag = verify
+      .prepare('SELECT volume_path FROM comic_tags WHERE tag_id = ?')
+      .get(tagId) as unknown as { volume_path: string }
+    verify.close()
+    expect(seriesTag.series_path).toBe(newSeries)
+    expect(comicTag.volume_path).toBe(newVol)
+  })
+
+  it('retains a zero-volume series row but omits it from the snapshot', () => {
+    const fsRoot = makeTempRoot()
+    const seriesDir = makeDir(fsRoot, 'Series')
+    const vol = makeComicDir(seriesDir, 'Vol 1', ['1.webp'])
+    const dbPath = join(fsRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.applyScan([scanned(vol, [join(vol, '1.webp')], seriesDir)], [fsRoot])
+    const identity = readSeriesIdentity(dbPath, seriesDir)!
+    expect(identity.series_id).toMatch(UUID_PATTERN)
+
+    rmSync(join(vol, '1.webp'))
+    expect(existsSync(seriesDir)).toBe(true)
+    store.applyScan([], [fsRoot])
+
+    expect(store.getSnapshot().comics).toHaveLength(1)
+    expect(store.getSnapshot().comics[0].isMissing).toBe(true)
+    expect(store.removeMissingComics()).toBe(1)
+
+    const snapshot = store.getSnapshot()
+    expect(snapshot.comics).toEqual([])
+    expect(snapshot.series).toEqual([])
+    expect(existsSync(seriesDir)).toBe(true)
+    expect(readSeriesIdentity(dbPath, seriesDir)?.series_id).toBe(identity.series_id)
+
+    store.close()
+    const reloaded = new LibraryStore(dbPath)
+    expect(reloaded.getSnapshot().series).toEqual([])
+    expect(readSeriesIdentity(dbPath, seriesDir)?.series_id).toBe(identity.series_id)
+    reloaded.close()
+  })
+
+  it('creates a new series and leaves the old one missing when no identity matches', () => {
+    const fsRoot = makeTempRoot()
+    const oldSeries = makeDir(fsRoot, 'old/Series')
+    const oldVol = makeComicDir(oldSeries, 'Vol 1', ['1.webp'])
+    const dbPath = join(fsRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.applyScan([scanned(oldVol, [join(oldVol, '1.webp')], oldSeries)], [fsRoot])
+    const before = readSeriesIdentity(dbPath, oldSeries)!
+    expect(before.series_id).toMatch(UUID_PATTERN)
+    expect(before.folder_id).toMatch(/^\d+:\d+$/)
+
+    rmSync(join(fsRoot, 'old'), { recursive: true, force: true })
+    const newSeries = makeDir(fsRoot, 'new/Series')
+    const newVol = makeComicDir(newSeries, 'Vol 1', ['1.webp'])
+
+    store.applyScan([scanned(newVol, [join(newVol, '1.webp')], newSeries)], [fsRoot])
+
+    const snapshot = store.getSnapshot()
+    expect(snapshot.series).toHaveLength(2)
+    const oldEntry = snapshot.series.find(item => item.seriesPath === oldSeries)!
+    expect(oldEntry.volumes).toHaveLength(1)
+    expect(oldEntry.volumes[0].isMissing).toBe(true)
+    const newEntry = snapshot.series.find(item => item.seriesPath === newSeries)!
+    expect(newEntry.volumes).toHaveLength(1)
+    expect(newEntry.volumes[0].isMissing).toBe(false)
+
+    const oldAfter = readSeriesIdentity(dbPath, oldSeries)!
+    const newAfter = readSeriesIdentity(dbPath, newSeries)!
+    expect(oldAfter.series_id).toBe(before.series_id)
+    expect(newAfter.series_id).toMatch(UUID_PATTERN)
+    expect(newAfter.series_id).not.toBe(before.series_id)
+    expect(newAfter.folder_id).not.toBe(before.folder_id)
+  })
+
+  it('assigns a series_id to v0 legacy imports', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        watchedFolders: ['/r'],
+        comics: [legacyRecord()]
+      })
+    )
+    const store = new LibraryStore(dbFile)
+    expect(store.getSnapshot().series).toHaveLength(1)
+    const identity = readSeriesIdentity(dbFile, '/r')!
+    expect(identity.series_id).toMatch(UUID_PATTERN)
+    expect(identity.folder_id).toBeNull()
+  })
+})
 
 describe('schema v6', () => {
   it('creates a new database at version 6 with metadata tables and columns', () => {

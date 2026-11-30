@@ -17,6 +17,7 @@ import type {
 import { pageStepProgress } from '@shared/readerMath'
 import { naturalCompare } from '@shared/naturalSort'
 import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
+import { folderIdFor, relativeVolumePath, rewritePageRef } from './seriesIdentity'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
@@ -82,6 +83,21 @@ interface PathRow {
 
 interface FolderRow {
   folder_path: string
+}
+
+interface SeriesIdentityRow {
+  series_path: string
+  folder_id: string | null
+}
+
+interface OldComicRow {
+  folder_path: string
+  cover_path: string | null
+}
+
+interface OldPageRow {
+  page_index: number
+  path: string
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -373,10 +389,20 @@ export class LibraryStore {
     const updateComic = this.db.prepare(
       'UPDATE comics SET series_path = ? WHERE folder_path = ?'
     )
-    const insertSeries = this.db.prepare(`
-      INSERT OR IGNORE INTO series(series_path, title, custom_title, author)
-      VALUES (?, ?, ?, ?)
-    `)
+    const hasIdentityColumns = (
+      this.db.prepare('PRAGMA table_info(series)').all() as unknown as { name: string }[]
+    ).some(row => row.name === 'series_id')
+    const insertSeries = hasIdentityColumns
+      ? this.db.prepare(`
+          INSERT OR IGNORE INTO series(
+            series_path, title, custom_title, author, series_id, last_seen_at
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `)
+      : this.db.prepare(`
+          INSERT OR IGNORE INTO series(series_path, title, custom_title, author)
+          VALUES (?, ?, ?, ?)
+        `)
+    const seenAt = new Date().toISOString()
     const deleteWatched = this.db.prepare('DELETE FROM watched_folders WHERE path = ?')
     const insertWatched = this.db.prepare(
       'INSERT OR IGNORE INTO watched_folders(path) VALUES (?)'
@@ -391,7 +417,11 @@ export class LibraryStore {
       const title = basename(seriesPath)
       const customTitle = singleVolume ? group[0].custom_title : null
       const author = singleVolume ? group[0].author : ''
-      insertSeries.run(seriesPath, title, customTitle, author)
+      if (hasIdentityColumns) {
+        insertSeries.run(seriesPath, title, customTitle, author, randomUUID(), seenAt)
+      } else {
+        insertSeries.run(seriesPath, title, customTitle, author)
+      }
       for (const comic of group) {
         updateComic.run(seriesPath, comic.folder_path)
       }
@@ -613,12 +643,12 @@ export class LibraryStore {
     this.knownCovers = new Set(covers.map(row => row.path))
   }
 
+  /**
+   * Zero-volume series rows are retained so manual metadata can return if the
+   * folder reappears. getSnapshot() hides them from the shelf instead.
+   */
   private deleteEmptySeries(): void {
-    this.db
-      .prepare(
-        'DELETE FROM series WHERE series_path NOT IN (SELECT DISTINCT series_path FROM comics)'
-      )
-      .run()
+    // retention: intentionally no deletion
   }
 
   hasPage(ref: string): boolean {
@@ -667,10 +697,12 @@ export class LibraryStore {
       )
     }
 
-    const series: SeriesSummary[] = seriesRows.map(row => ({
-      ...rowToSeriesMeta(row),
-      volumes: (bySeries.get(row.series_path) ?? []).map(rowToSummary)
-    }))
+    const series: SeriesSummary[] = seriesRows
+      .map(row => ({
+        ...rowToSeriesMeta(row),
+        volumes: (bySeries.get(row.series_path) ?? []).map(rowToSummary)
+      }))
+      .filter(item => item.volumes.length > 0)
 
     return {
       watchedFolders: folders.map(row => row.path),
@@ -736,9 +768,174 @@ export class LibraryStore {
     return removed
   }
 
+  private reconcileSeriesIdentities(
+    incoming: Map<string, ScannedComic[]>,
+    seenAt: string
+  ): void {
+    const findExact = this.db.prepare(
+      'SELECT series_path, folder_id FROM series WHERE series_path = ?'
+    )
+    const findByFolder = this.db.prepare(
+      'SELECT series_path FROM series WHERE folder_id = ? AND series_path <> ? LIMIT 1'
+    )
+    const updateIdentity = this.db.prepare(`
+      UPDATE series
+      SET folder_id = COALESCE(?, folder_id), last_seen_at = ?
+      WHERE series_path = ?
+    `)
+    const insertSeries = this.db.prepare(`
+      INSERT INTO series(series_path, title, series_id, folder_id, last_seen_at)
+      VALUES (?, ?, ?, ?, ?)
+    `)
+
+    for (const [seriesPath, volumes] of incoming) {
+      const folderId = folderIdFor(seriesPath)
+      const exact = findExact.get(seriesPath) as unknown as
+        | SeriesIdentityRow
+        | undefined
+      if (exact) {
+        updateIdentity.run(folderId, seenAt, seriesPath)
+        continue
+      }
+      if (folderId) {
+        const moved = findByFolder.get(folderId, seriesPath) as unknown as
+          | { series_path: string }
+          | undefined
+        if (moved) {
+          this.remapSeriesPathsWithinTransaction(
+            moved.series_path,
+            seriesPath,
+            volumes
+          )
+          updateIdentity.run(folderId, seenAt, seriesPath)
+          continue
+        }
+      }
+      insertSeries.run(
+        seriesPath,
+        basename(seriesPath),
+        randomUUID(),
+        folderId,
+        seenAt
+      )
+    }
+  }
+
+  /**
+   * Rewrites every stored reference from `oldSeriesPath` to `newSeriesPath`.
+   * Volumes are matched by their series-relative path so renamed volume folders
+   * keep progress, bookmarks, covers, tags and manual metadata.
+   */
+  remapSeriesPaths(
+    oldSeriesPath: string,
+    newSeriesPath: string,
+    volumes: ScannedComic[]
+  ): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.remapSeriesPathsWithinTransaction(oldSeriesPath, newSeriesPath, volumes)
+      this.db
+        .prepare(
+          'UPDATE series SET folder_id = COALESCE(?, folder_id), last_seen_at = ? WHERE series_path = ?'
+        )
+        .run(folderIdFor(newSeriesPath), new Date().toISOString(), newSeriesPath)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.rebuildKnownImages()
+  }
+
+  private remapSeriesPathsWithinTransaction(
+    oldSeriesPath: string,
+    newSeriesPath: string,
+    volumes: ScannedComic[]
+  ): void {
+    if (resolve(oldSeriesPath) === resolve(newSeriesPath)) return
+
+    const newVolumeByRelative = new Map<string, string>()
+    for (const volume of volumes) {
+      const volumeSeries = volume.seriesPath || dirname(volume.folderPath)
+      if (resolve(volumeSeries) !== resolve(newSeriesPath)) continue
+      const key = relativeVolumePath(newSeriesPath, volume.folderPath)
+      if (key !== null) newVolumeByRelative.set(key, volume.folderPath)
+    }
+
+    const oldComics = this.db
+      .prepare('SELECT folder_path, cover_path FROM comics WHERE series_path = ?')
+      .all(oldSeriesPath) as unknown as OldComicRow[]
+
+    // comic_pages has no ON UPDATE CASCADE and a parent key changes before its
+    // children, so resolve foreign keys at COMMIT instead of per statement.
+    this.db.exec('PRAGMA defer_foreign_keys = ON')
+
+    this.db
+      .prepare('UPDATE series SET series_path = ? WHERE series_path = ?')
+      .run(newSeriesPath, oldSeriesPath)
+    // Explicit as well as cascading: foreign_keys may be off for old databases.
+    this.db
+      .prepare('UPDATE series_tags SET series_path = ? WHERE series_path = ?')
+      .run(newSeriesPath, oldSeriesPath)
+
+    const updateComic = this.db.prepare(
+      'UPDATE comics SET folder_path = ?, series_path = ?, cover_path = ? WHERE folder_path = ?'
+    )
+    const moveSeries = this.db.prepare(
+      'UPDATE comics SET series_path = ? WHERE folder_path = ?'
+    )
+    const readPages = this.db.prepare(
+      'SELECT page_index, path FROM comic_pages WHERE folder_path = ?'
+    )
+    const movePage = this.db.prepare(
+      `UPDATE comic_pages SET folder_path = ?, path = ?
+       WHERE folder_path = ? AND page_index = ?`
+    )
+    const moveBookmarks = this.db.prepare(
+      'UPDATE bookmarks SET volume_path = ? WHERE volume_path = ?'
+    )
+    const moveComicTags = this.db.prepare(
+      'UPDATE comic_tags SET volume_path = ? WHERE volume_path = ?'
+    )
+
+    for (const comic of oldComics) {
+      const key = relativeVolumePath(oldSeriesPath, comic.folder_path)
+      const newFolder = key === null ? undefined : newVolumeByRelative.get(key)
+      if (newFolder === undefined) {
+        // The volume is gone after the move; keep it in the same series as missing.
+        moveSeries.run(newSeriesPath, comic.folder_path)
+        continue
+      }
+
+      const cover = comic.cover_path
+        ? rewritePageRef(comic.cover_path, comic.folder_path, newFolder)
+        : null
+      updateComic.run(newFolder, newSeriesPath, cover, comic.folder_path)
+
+      const pages = readPages.all(comic.folder_path) as unknown as OldPageRow[]
+      for (const page of pages) {
+        movePage.run(
+          newFolder,
+          rewritePageRef(page.path, comic.folder_path, newFolder),
+          comic.folder_path,
+          page.page_index
+        )
+      }
+      moveBookmarks.run(newFolder, comic.folder_path)
+      moveComicTags.run(newFolder, comic.folder_path)
+    }
+  }
+
   applyScan(partial: ScannedComic[], affectedDirectories: string[]): void {
     const scannedPaths = new Set(partial.map(item => item.folderPath))
     const affected = affectedDirectories.map(dir => resolve(dir))
+    const incomingBySeries = new Map<string, ScannedComic[]>()
+    for (const scanned of partial) {
+      const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
+      const list = incomingBySeries.get(seriesPath) ?? []
+      list.push(scanned)
+      incomingBySeries.set(seriesPath, list)
+    }
     const find = this.db.prepare(
       'SELECT cover_path FROM comics WHERE folder_path = ?'
     )
@@ -764,40 +961,44 @@ export class LibraryStore {
       'INSERT INTO comic_pages(folder_path, page_index, path) VALUES (?, ?, ?)'
     )
 
-    const orderRows = this.db
-      .prepare('SELECT folder_path, series_path, sort_order FROM comics')
-      .all() as unknown as {
-      folder_path: string
-      series_path: string
-      sort_order: number
-    }[]
-    const existingPaths = new Set(orderRows.map(row => row.folder_path))
-    const maxOrder = new Map<string, number>()
-    for (const row of orderRows) {
-      maxOrder.set(
-        row.series_path,
-        Math.max(maxOrder.get(row.series_path) ?? -1, row.sort_order)
-      )
-    }
-    const newBySeries = new Map<string, ScannedComic[]>()
-    for (const scanned of partial) {
-      if (existingPaths.has(scanned.folderPath)) continue
-      const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
-      const list = newBySeries.get(seriesPath) ?? []
-      list.push(scanned)
-      newBySeries.set(seriesPath, list)
-    }
-    const newOrder = new Map<string, number>()
-    for (const [seriesPath, list] of newBySeries) {
-      list.sort(
-        (a, b) => naturalCompare(a.title, b.title) || a.folderPath.localeCompare(b.folderPath)
-      )
-      let next = (maxOrder.get(seriesPath) ?? -1) + 1
-      for (const item of list) newOrder.set(item.folderPath, next++)
-    }
-
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      this.reconcileSeriesIdentities(incomingBySeries, new Date().toISOString())
+
+      const orderRows = this.db
+        .prepare('SELECT folder_path, series_path, sort_order FROM comics')
+        .all() as unknown as {
+        folder_path: string
+        series_path: string
+        sort_order: number
+      }[]
+      const existingPaths = new Set(orderRows.map(row => row.folder_path))
+      const maxOrder = new Map<string, number>()
+      for (const row of orderRows) {
+        maxOrder.set(
+          row.series_path,
+          Math.max(maxOrder.get(row.series_path) ?? -1, row.sort_order)
+        )
+      }
+      const newBySeries = new Map<string, ScannedComic[]>()
+      for (const scanned of partial) {
+        if (existingPaths.has(scanned.folderPath)) continue
+        const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
+        const list = newBySeries.get(seriesPath) ?? []
+        list.push(scanned)
+        newBySeries.set(seriesPath, list)
+      }
+      const newOrder = new Map<string, number>()
+      for (const [seriesPath, list] of newBySeries) {
+        list.sort(
+          (a, b) =>
+            naturalCompare(a.title, b.title) ||
+            a.folderPath.localeCompare(b.folderPath)
+        )
+        let next = (maxOrder.get(seriesPath) ?? -1) + 1
+        for (const item of list) newOrder.set(item.folderPath, next++)
+      }
+
       for (const scanned of partial) {
         const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
         upsertSeries.run(seriesPath, basename(seriesPath))
