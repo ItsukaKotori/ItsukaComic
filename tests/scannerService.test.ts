@@ -59,6 +59,40 @@ async function writeImageEpub(filePath: string): Promise<void> {
   })
 }
 
+function metadataOpf(metadata: {
+  author: string
+  year: number
+  tags: string[]
+}): string {
+  const tags = metadata.tags.map(tag => `<dc:subject>${tag}</dc:subject>`).join('')
+  return `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Metadata Book</dc:title>
+    <dc:creator>${metadata.author}</dc:creator>
+    <dc:date>${metadata.year}-01-01T00:00:00Z</dc:date>
+    ${tags}
+  </metadata>
+  <manifest>
+    <item id="page1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="page1"/></spine>
+</package>`
+}
+
+async function writeMetadataEpub(
+  filePath: string,
+  metadata: { author: string; year: number; tags: string[] }
+): Promise<void> {
+  await writeEpub(filePath, {
+    mimetype: 'application/epub+zip',
+    'META-INF/container.xml': containerXml(),
+    'OEBPS/content.opf': metadataOpf(metadata),
+    'OEBPS/p1.xhtml': '<html><body><img src="images/1.png"/></body></html>',
+    'OEBPS/images/1.png': 'x'
+  })
+}
+
 describe('scanWatchedRoot documents', () => {
   it('scans image folders and pdf/epub files into one series', async () => {
     const root = makeTempRoot()
@@ -222,6 +256,98 @@ describe('scanComicFolder', () => {
     const root = makeTempRoot()
     expect(scanComicFolder(makeDir(root, 'Empty'))).toBeNull()
     expect(scanComicFolder(join(root, 'missing'))).toBeNull()
+  })
+})
+
+describe('volume metadata', () => {
+  it('reads ComicInfo.xml for image folders', () => {
+    const root = makeTempRoot()
+    const comic = makeComicDir(root, 'Vol 2016', ['1.webp'])
+    writeFileSync(
+      join(comic, 'ComicInfo.xml'),
+      `<ComicInfo><Year>2018</Year><Writer>Author X</Writer><Genre>Fantasy, Adventure</Genre><Tags>Magic</Tags></ComicInfo>`
+    )
+    const result = scanComicFolder(comic)!
+    expect(result.metadata).toEqual({
+      year: 2018,
+      author: 'Author X',
+      tags: ['Fantasy', 'Adventure', 'Magic']
+    })
+  })
+
+  it('falls back to the folder year when no structured year exists', () => {
+    const root = makeTempRoot()
+    const noInfo = makeComicDir(root, 'Vol 2019', ['1.webp'])
+    expect(scanComicFolder(noInfo)!.metadata).toEqual({
+      year: 2019,
+      author: '',
+      tags: []
+    })
+
+    const partialInfo = makeComicDir(root, 'Vol 2020', ['1.webp'])
+    writeFileSync(
+      join(partialInfo, 'ComicInfo.xml'),
+      '<ComicInfo><Writer>Only Author</Writer></ComicInfo>'
+    )
+    expect(scanComicFolder(partialInfo)!.metadata).toEqual({
+      year: 2020,
+      author: 'Only Author',
+      tags: []
+    })
+  })
+
+  it('copies document metadata without exposing the cached object', async () => {
+    const root = makeTempRoot()
+    const epub = join(root, '第01卷.epub')
+    await writeMetadataEpub(epub, {
+      author: 'Doc Author',
+      year: 2017,
+      tags: ['DocTag']
+    })
+
+    const first = await scanVolumePath(epub)
+    expect(first?.metadata).toEqual({
+      year: 2017,
+      author: 'Doc Author',
+      tags: ['DocTag']
+    })
+
+    first!.metadata.tags.push('Mutated')
+    first!.metadata.author = 'Changed'
+
+    const second = await scanVolumePath(epub)
+    expect(second?.metadata).toEqual({
+      year: 2017,
+      author: 'Doc Author',
+      tags: ['DocTag']
+    })
+  })
+
+  it('scans document metadata through scanWatchedRoot and rescanDirs', async () => {
+    const root = makeTempRoot()
+    const series = makeDir(root, 'SeriesA')
+    const epub = join(series, '第01卷.epub')
+    await writeMetadataEpub(epub, {
+      author: 'Doc Author',
+      year: 2015,
+      tags: ['DocTag']
+    })
+
+    const scanned = await scanWatchedRoot(root)
+    expect(scanned).toHaveLength(1)
+    expect(scanned[0].metadata).toEqual({
+      year: 2015,
+      author: 'Doc Author',
+      tags: ['DocTag']
+    })
+
+    const rescanned = await rescanDirs([epub], [root])
+    expect(rescanned).toHaveLength(1)
+    expect(rescanned[0].metadata).toEqual({
+      year: 2015,
+      author: 'Doc Author',
+      tags: ['DocTag']
+    })
   })
 })
 

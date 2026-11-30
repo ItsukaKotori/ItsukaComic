@@ -27,6 +27,7 @@ function scanned(
     epubMode: null,
     coverPath: images[0] ?? null,
     issue: null,
+    metadata: { year: null, author: '', tags: [] },
     ...overrides
   }
 }
@@ -1653,7 +1654,11 @@ describe('series identity and path remap', () => {
     const newSeries = join(newParent, 'Series')
     renameSync(oldSeries, newSeries)
     const newVol = join(newSeries, 'Vol 1')
-    store.applyScan([scanned(newVol, [join(newVol, '1.webp')], newSeries)], [fsRoot])
+    // applyScan now rewrites the volume tags from scanned metadata, so exercise
+    // the lower-level remap directly to verify tag references move with the folder.
+    store.remapSeriesPaths(oldSeries, newSeries, [
+      scanned(newVol, [join(newVol, '1.webp')], newSeries)
+    ])
 
     const verify = new DatabaseSync(dbPath)
     const seriesTag = verify
@@ -2125,5 +2130,300 @@ describe('series metadata', () => {
       tags: ['奇幻'],
       tagsManual: true
     })
+  })
+})
+
+function comicTags(dbPath: string, volumePath: string): string[] {
+  const db = new DatabaseSync(dbPath)
+  const rows = db
+    .prepare(
+      `SELECT t.name AS name
+       FROM comic_tags ct
+       JOIN tags t ON t.id = ct.tag_id
+       WHERE ct.volume_path = ?
+       ORDER BY t.name COLLATE NOCASE`
+    )
+    .all(volumePath) as unknown as { name: string }[]
+  db.close()
+  return rows.map(row => row.name)
+}
+
+function volumeAutoRows(
+  dbPath: string
+): { folder_path: string; year_auto: number | null; author_auto: string }[] {
+  const db = new DatabaseSync(dbPath)
+  const rows = db
+    .prepare(
+      'SELECT folder_path, year_auto, author_auto FROM comics ORDER BY folder_path'
+    )
+    .all() as unknown as {
+    folder_path: string
+    year_auto: number | null
+    author_auto: string
+  }[]
+  db.close()
+  return rows.map(row => ({ ...row }))
+}
+
+describe('volume metadata aggregation', () => {
+  it('writes volume auto metadata and aggregates series values', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: {
+            year: 2020,
+            author: 'Author A',
+            tags: ['Adventure', 'Fantasy']
+          }
+        }),
+        scanned('/r/Series/Vol2', ['/r/Series/Vol2/1.webp'], '/r/Series', {
+          metadata: {
+            year: 2018,
+            author: 'Author B',
+            tags: ['Fantasy', 'SciFi']
+          }
+        })
+      ],
+      ['/r']
+    )
+
+    expect(volumeAutoRows(dbFile)).toEqual([
+      { folder_path: '/r/Series/Vol1', year_auto: 2020, author_auto: 'Author A' },
+      { folder_path: '/r/Series/Vol2', year_auto: 2018, author_auto: 'Author B' }
+    ])
+    expect(comicTags(dbFile, '/r/Series/Vol1')).toEqual([
+      'Adventure',
+      'Fantasy'
+    ])
+    expect(comicTags(dbFile, '/r/Series/Vol2')).toEqual(['Fantasy', 'SciFi'])
+
+    const detail = store.getSeriesMetadata('/r/Series')!
+    expect(detail.autoYear).toBe(2018)
+    expect(detail.autoAuthor).toBe('Author A')
+    expect(detail.autoTags).toEqual(['Adventure', 'Fantasy', 'SciFi'])
+    expect(detail.tags).toEqual([])
+    expect(detail.tagsManual).toBe(false)
+
+    const series = store.getSnapshot().series[0]
+    expect(series).toMatchObject({
+      year: 2018,
+      author: 'Author A',
+      tags: ['Adventure', 'Fantasy', 'SciFi']
+    })
+    store.close()
+  })
+
+  it('keeps missing volumes contributing their stored auto metadata', () => {
+    const store = new LibraryStore(dbFile)
+    const vol1 = scanned(
+      '/r/Series/Vol1',
+      ['/r/Series/Vol1/1.webp'],
+      '/r/Series',
+      {
+        metadata: { year: 2020, author: 'Author A', tags: ['Adventure'] }
+      }
+    )
+    const vol2 = scanned(
+      '/r/Series/Vol2',
+      ['/r/Series/Vol2/1.webp'],
+      '/r/Series',
+      {
+        metadata: { year: 2018, author: 'Author B', tags: ['SciFi'] }
+      }
+    )
+    store.applyScan([vol1, vol2], ['/r'])
+
+    store.applyScan([vol1], ['/r'])
+
+    expect(
+      store.getSnapshot().comics.find(comic => comic.folderPath === '/r/Series/Vol2')
+    ).toMatchObject({ isMissing: true })
+    const detail = store.getSeriesMetadata('/r/Series')!
+    expect(detail.autoYear).toBe(2018)
+    expect(detail.autoAuthor).toBe('Author A')
+    expect(detail.autoTags).toEqual(['Adventure', 'SciFi'])
+    expect(volumeAutoRows(dbFile)).toEqual([
+      { folder_path: '/r/Series/Vol1', year_auto: 2020, author_auto: 'Author A' },
+      { folder_path: '/r/Series/Vol2', year_auto: 2018, author_auto: 'Author B' }
+    ])
+    store.close()
+  })
+
+  it('replaces auto values on rescan while preserving manual series values', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: {
+            year: 2020,
+            author: 'Author A',
+            tags: ['Adventure', 'Fantasy']
+          }
+        }),
+        scanned('/r/Series/Vol2', ['/r/Series/Vol2/1.webp'], '/r/Series', {
+          metadata: { year: 2018, author: 'Author B', tags: ['SciFi'] }
+        })
+      ],
+      ['/r']
+    )
+    store.updateSeries('/r/Series', {
+      year: 1999,
+      author: 'Manual Series',
+      status: 'completed',
+      tags: ['ManualTag'],
+      tagsMode: 'manual'
+    })
+
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: { year: 2022, author: 'New Author', tags: ['NewTag'] }
+        }),
+        scanned('/r/Series/Vol2', ['/r/Series/Vol2/1.webp'], '/r/Series', {
+          metadata: { year: 2021, author: 'Second Author', tags: ['OtherTag'] }
+        })
+      ],
+      ['/r']
+    )
+
+    expect(comicTags(dbFile, '/r/Series/Vol1')).toEqual(['NewTag'])
+    expect(comicTags(dbFile, '/r/Series/Vol2')).toEqual(['OtherTag'])
+    const detail = store.getSeriesMetadata('/r/Series')!
+    expect(detail.autoYear).toBe(2021)
+    expect(detail.autoAuthor).toBe('New Author')
+    expect(detail.autoTags).toEqual(['NewTag', 'OtherTag'])
+    expect(detail.year).toBe(1999)
+    expect(detail.author).toBe('Manual Series')
+    expect(detail.status).toBe('completed')
+    expect(detail.tags).toEqual(['ManualTag'])
+    expect(detail.tagsManual).toBe(true)
+    expect(store.getSnapshot().series[0].tags).toEqual(['ManualTag'])
+    store.close()
+  })
+
+  it('lets manual tags override auto tags and restores auto tags on demand', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: { year: 2018, author: 'Author', tags: ['AutoTag'] }
+        })
+      ],
+      ['/r']
+    )
+    expect(store.getSnapshot().series[0].tags).toEqual(['AutoTag'])
+
+    store.updateSeries('/r/Series', { tags: [], tagsMode: 'manual' })
+
+    expect(store.getSeriesMetadata('/r/Series')).toMatchObject({
+      tags: [],
+      tagsManual: true,
+      autoTags: ['AutoTag']
+    })
+    expect(store.getSnapshot().series[0].tags).toEqual([])
+
+    store.updateSeries('/r/Series', { tagsMode: 'auto' })
+
+    expect(store.getSeriesMetadata('/r/Series')).toMatchObject({
+      tags: [],
+      tagsManual: false,
+      autoTags: ['AutoTag']
+    })
+    expect(store.getSnapshot().series[0].tags).toEqual(['AutoTag'])
+    store.close()
+  })
+
+  it('uses the series folder year when no volume has a structured year', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned(
+          '/r/Series 2016/Vol1',
+          ['/r/Series 2016/Vol1/1.webp'],
+          '/r/Series 2016',
+          { metadata: { year: null, author: '', tags: [] } }
+        )
+      ],
+      ['/r']
+    )
+
+    const detail = store.getSeriesMetadata('/r/Series 2016')!
+    expect(detail.autoYear).toBe(2016)
+    expect(store.getSnapshot().series[0].year).toBe(2016)
+    store.close()
+  })
+
+  it('uses the first non-empty effective volume author, including manual authors', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: { year: 2018, author: 'Auto Author', tags: [] }
+        }),
+        scanned('/r/Series/Vol2', ['/r/Series/Vol2/1.webp'], '/r/Series', {
+          metadata: { year: 2020, author: 'Author B', tags: [] }
+        })
+      ],
+      ['/r']
+    )
+    expect(store.getSeriesMetadata('/r/Series')!.autoAuthor).toBe('Auto Author')
+
+    store.updateComic('/r/Series/Vol1', {
+      customTitle: null,
+      author: 'Manual Volume Author'
+    })
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: { year: 2018, author: 'Auto Author', tags: [] }
+        }),
+        scanned('/r/Series/Vol2', ['/r/Series/Vol2/1.webp'], '/r/Series', {
+          metadata: { year: 2020, author: 'Author B', tags: [] }
+        })
+      ],
+      ['/r']
+    )
+
+    expect(store.getSeriesMetadata('/r/Series')!.autoAuthor).toBe(
+      'Manual Volume Author'
+    )
+    store.close()
+  })
+
+  it('clears auto values but keeps manual metadata on a zero-volume series', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: { year: 2018, author: 'Author A', tags: ['AutoTag'] }
+        })
+      ],
+      ['/r']
+    )
+    store.updateSeries('/r/Series', {
+      year: 1999,
+      status: 'completed',
+      tags: ['ManualTag'],
+      tagsMode: 'manual'
+    })
+
+    store.applyScan([], ['/r'])
+    expect(store.removeComic('/r/Series/Vol1')).toBe(true)
+
+    expect(store.getSnapshot().series).toEqual([])
+    expect(store.getSeriesMetadata('/r/Series')).toMatchObject({
+      year: 1999,
+      status: 'completed',
+      tags: ['ManualTag'],
+      tagsManual: true,
+      autoYear: null,
+      autoAuthor: '',
+      autoTags: []
+    })
+    expect(
+      comicTags(dbFile, '/r/Series/Vol1')
+    ).toEqual([])
+    store.close()
   })
 })

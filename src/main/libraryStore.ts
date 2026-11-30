@@ -20,6 +20,7 @@ import { pageStepProgress } from '@shared/readerMath'
 import { naturalCompare } from '@shared/naturalSort'
 import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
 import { folderIdFor, relativeVolumePath, rewritePageRef } from './seriesIdentity'
+import { parseFolderYear } from './volumeMetadata'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
@@ -105,6 +106,16 @@ interface OldComicRow {
 interface OldPageRow {
   page_index: number
   path: string
+}
+
+interface AutoComicRow {
+  year_auto: number | null
+  author: string
+  author_auto: string
+}
+
+interface SeriesPathRow {
+  series_path: string
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -832,6 +843,77 @@ export class LibraryStore {
     }
   }
 
+  private replaceComicTags(volumePath: string, names: string[]): void {
+    const normalized = normalizeTagNames(names)
+    this.db.prepare('DELETE FROM comic_tags WHERE volume_path = ?').run(volumePath)
+    const insert = this.db.prepare(
+      'INSERT OR IGNORE INTO comic_tags(volume_path, tag_id) VALUES (?, ?)'
+    )
+    for (const id of this.resolveTagIds(normalized)) {
+      insert.run(volumePath, id)
+    }
+  }
+
+  /**
+   * Rebuild series auto values from the volumes currently stored for the
+   * series. Missing volumes keep their rows and therefore keep contributing.
+   * Manual series columns and manual tag rows are never touched; a series with
+   * no volumes gets empty auto values and keeps its manual metadata.
+   */
+  recomputeSeriesAuto(seriesPath: string): void {
+    const exists = this.db
+      .prepare('SELECT 1 AS present FROM series WHERE series_path = ?')
+      .get(seriesPath)
+    if (!exists) return
+
+    const volumes = this.db
+      .prepare(
+        `SELECT year_auto, author, author_auto
+         FROM comics
+         WHERE series_path = ?
+         ORDER BY sort_order, title COLLATE NOCASE, folder_path`
+      )
+      .all(seriesPath) as unknown as AutoComicRow[]
+
+    let year: number | null = null
+    for (const volume of volumes) {
+      if (volume.year_auto === null) continue
+      if (year === null || volume.year_auto < year) year = volume.year_auto
+    }
+    if (year === null && volumes.length > 0) {
+      year = parseFolderYear(basename(seriesPath))
+    }
+
+    let author = ''
+    for (const volume of volumes) {
+      const manual = volume.author.trim()
+      const effective = manual.length > 0 ? manual : volume.author_auto.trim()
+      if (effective.length > 0) {
+        author = effective
+        break
+      }
+    }
+
+    const tagRows = this.db
+      .prepare(
+        `SELECT t.name AS name
+         FROM comic_tags ct
+         JOIN tags t ON t.id = ct.tag_id
+         JOIN comics c ON c.folder_path = ct.volume_path
+         WHERE c.series_path = ?
+         ORDER BY c.sort_order, c.title COLLATE NOCASE, t.name COLLATE NOCASE`
+      )
+      .all(seriesPath) as unknown as { name: string }[]
+    const tags = normalizeTagNames(tagRows.map(row => row.name))
+
+    this.db
+      .prepare(
+        'UPDATE series SET year_auto = ?, author_auto = ? WHERE series_path = ?'
+      )
+      .run(year, author, seriesPath)
+    this.replaceSeriesTags(seriesPath, 'auto', tags)
+  }
+
   getSeriesMetadata(seriesPath: string): SeriesMetadataDetail | null {
     const row = this.db
       .prepare('SELECT * FROM series WHERE series_path = ?')
@@ -1080,15 +1162,15 @@ export class LibraryStore {
     const update = this.db.prepare(`
       UPDATE comics
       SET title = ?, cover_path = ?, page_count = ?, is_missing = 0,
-          kind = ?, epub_mode = ?, issue = ?
+          kind = ?, epub_mode = ?, issue = ?, year_auto = ?, author_auto = ?
       WHERE folder_path = ?
     `)
     const insert = this.db.prepare(`
       INSERT INTO comics (
         folder_path, series_path, title, custom_title, author, kind, epub_mode, issue,
         cover_path, page_count, last_page_index, progress, last_read_at,
-        is_finished, is_missing, added_at, sort_order
-      ) VALUES (?, ?, ?, NULL, '', ?, ?, ?, ?, ?, 0, 0, NULL, 0, 0, ?, ?)
+        is_finished, is_missing, added_at, sort_order, year_auto, author_auto
+      ) VALUES (?, ?, ?, NULL, '', ?, ?, ?, ?, ?, 0, 0, NULL, 0, 0, ?, ?, ?, ?)
     `)
     const deletePages = this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?')
     const insertPage = this.db.prepare(
@@ -1151,6 +1233,8 @@ export class LibraryStore {
             scanned.kind,
             scanned.epubMode,
             scanned.issue,
+            scanned.metadata.year,
+            scanned.metadata.author,
             scanned.folderPath
           )
         } else {
@@ -1164,13 +1248,20 @@ export class LibraryStore {
             cover,
             scanned.pageCount,
             new Date().toISOString(),
-            newOrder.get(scanned.folderPath) ?? 0
+            newOrder.get(scanned.folderPath) ?? 0,
+            scanned.metadata.year,
+            scanned.metadata.author
           )
         }
         deletePages.run(scanned.folderPath)
         scanned.imagePaths.forEach((pagePath, index) =>
           insertPage.run(scanned.folderPath, index, pagePath)
         )
+        this.replaceComicTags(scanned.folderPath, scanned.metadata.tags)
+      }
+
+      for (const seriesPath of incomingBySeries.keys()) {
+        this.recomputeSeriesAuto(seriesPath)
       }
 
       const comics = this.db
@@ -1504,12 +1595,22 @@ export class LibraryStore {
   removeComic(folderPath: string): boolean {
     this.db.exec('BEGIN IMMEDIATE')
     let removed = false
+    let seriesPath: string | null = null
     try {
+      const row = this.db
+        .prepare(
+          'SELECT series_path FROM comics WHERE folder_path = ? AND is_missing = 1'
+        )
+        .get(folderPath) as unknown as SeriesPathRow | undefined
+      seriesPath = row?.series_path ?? null
       const result = this.db
         .prepare('DELETE FROM comics WHERE folder_path = ? AND is_missing = 1')
         .run(folderPath)
       removed = Number(result.changes) > 0
-      if (removed) this.deleteEmptySeries()
+      if (removed) {
+        this.deleteEmptySeries()
+        if (seriesPath) this.recomputeSeriesAuto(seriesPath)
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -1523,9 +1624,19 @@ export class LibraryStore {
     this.db.exec('BEGIN IMMEDIATE')
     let removed = 0
     try {
+      const seriesPaths = (
+        this.db
+          .prepare('SELECT DISTINCT series_path FROM comics WHERE is_missing = 1')
+          .all() as unknown as SeriesPathRow[]
+      ).map(row => row.series_path)
       const result = this.db.prepare('DELETE FROM comics WHERE is_missing = 1').run()
       removed = Number(result.changes)
-      if (removed > 0) this.deleteEmptySeries()
+      if (removed > 0) {
+        this.deleteEmptySeries()
+        for (const seriesPath of seriesPaths) {
+          this.recomputeSeriesAuto(seriesPath)
+        }
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')

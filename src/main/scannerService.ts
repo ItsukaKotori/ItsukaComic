@@ -12,6 +12,12 @@ import {
 import type { ComicKind, EpubMode } from '@shared/types'
 import { naturalCompare } from '@shared/naturalSort'
 import { inspectDocument } from './documentScanner'
+import {
+  applyFolderYear,
+  emptyVolumeMetadata,
+  readComicInfoMetadata,
+  type VolumeMetadata
+} from './volumeMetadata'
 
 export const SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
   '.webp',
@@ -36,6 +42,16 @@ export interface ScannedComic {
   epubMode: EpubMode | null
   coverPath: string | null
   issue: string | null
+  metadata: VolumeMetadata
+}
+
+/** 扫描结果携带独立元数据对象，避免修改 PDF/EPUB 扫描缓存 */
+function copyVolumeMetadata(metadata: VolumeMetadata): VolumeMetadata {
+  return {
+    year: metadata.year,
+    author: metadata.author,
+    tags: [...metadata.tags]
+  }
 }
 
 export function isSupportedImageFile(path: string): boolean {
@@ -107,6 +123,10 @@ function comicForDir(
   const sorted = [...images].sort(
     (a, b) => naturalCompare(basename(a), basename(b)) || (a < b ? -1 : 1)
   )
+  const metadata = applyFolderYear(
+    readComicInfoMetadata(dir) ?? emptyVolumeMetadata(),
+    basename(dir)
+  )
   return {
     folderPath: dir,
     seriesPath: seriesPathForDir(dir, watchedRoots),
@@ -116,7 +136,8 @@ function comicForDir(
     kind: 'images',
     epubMode: null,
     coverPath: sorted[0] ?? null,
-    issue: null
+    issue: null,
+    metadata
   }
 }
 
@@ -131,7 +152,8 @@ async function docComicForFile(filePath: string): Promise<ScannedComic> {
     kind: scan.kind,
     epubMode: scan.epubMode,
     coverPath: scan.coverPath,
-    issue: scan.issue
+    issue: scan.issue,
+    metadata: copyVolumeMetadata(scan.metadata)
   }
 }
 
