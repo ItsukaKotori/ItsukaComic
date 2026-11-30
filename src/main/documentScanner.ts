@@ -10,7 +10,12 @@ import {
   visibleText,
   type EpubSpineItem
 } from './epubPackage'
-import { getPdfIssue, getPdfPageCount } from './pdfDocument'
+import { getPdfIssue, getPdfPageCount, readPdfMetadata } from './pdfDocument'
+import {
+  emptyVolumeMetadata,
+  metadataFromEpubPackage,
+  type VolumeMetadata
+} from './volumeMetadata'
 
 export interface DocumentScan {
   kind: 'pdf' | 'epub'
@@ -19,6 +24,7 @@ export interface DocumentScan {
   coverPath: string | null
   epubMode: EpubMode | null
   issue: string | null
+  metadata: VolumeMetadata
 }
 
 interface CachedScan {
@@ -78,7 +84,8 @@ function emptyScan(kind: 'pdf' | 'epub', issue: string): DocumentScan {
     pageRefs: [],
     coverPath: null,
     epubMode: null,
-    issue
+    issue,
+    metadata: emptyVolumeMetadata()
   }
 }
 
@@ -97,7 +104,8 @@ async function inspectPdf(filePath: string): Promise<DocumentScan> {
     pageRefs,
     coverPath: pageRefs[0] ?? null,
     epubMode: null,
-    issue: null
+    issue: null,
+    metadata: await readPdfMetadata(filePath)
   }
 }
 
@@ -112,6 +120,7 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
   if (pkg.contentEncrypted) return emptyScan('epub', 'epub-drm')
   if (pkg.spine.length === 0) return emptyScan('epub', 'epub-empty')
 
+  const metadata = metadataFromEpubPackage(pkg)
   let textBuffers: Map<string, Buffer | null>
   try {
     const textPaths = pkg.spine
@@ -144,7 +153,8 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
       pageRefs: [],
       coverPath: cover,
       epubMode: pkg.layout === 'pre-paginated' ? 'fixed' : 'reflowable',
-      issue: null
+      issue: null,
+      metadata
     }
   }
 
@@ -182,7 +192,8 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
       pageRefs,
       coverPath: cover ?? pageRefs[0] ?? null,
       epubMode: 'images',
-      issue: null
+      issue: null,
+      metadata
     }
   }
 
@@ -192,7 +203,8 @@ async function inspectEpub(filePath: string): Promise<DocumentScan> {
     pageRefs: [],
     coverPath: cover,
     epubMode: pkg.layout === 'pre-paginated' ? 'fixed' : 'reflowable',
-    issue: null
+    issue: null,
+    metadata
   }
 }
 

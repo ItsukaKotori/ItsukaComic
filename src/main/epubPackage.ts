@@ -2,6 +2,13 @@ import { statSync } from 'fs'
 import { posix } from 'path'
 import { XMLParser } from 'fast-xml-parser'
 import { open as openZip, type Entry, type ZipFile } from 'yauzl'
+import {
+  normalizeVolumeMetadata,
+  normalizeYear,
+  splitTagList,
+  textValues,
+  type VolumeMetadata
+} from './volumeMetadata'
 
 export interface EpubManifestItem {
   id: string
@@ -27,6 +34,9 @@ export interface EpubPackage {
   direction: 'rtl' | 'ltr' | null
   layout: 'pre-paginated' | 'reflowable' | null
   contentEncrypted: boolean
+  author: string
+  year: number | null
+  tags: string[]
 }
 
 interface CachedPackage {
@@ -102,6 +112,7 @@ export async function readEpubPackage(filePath: string): Promise<EpubPackage> {
   const coverPath = findCoverPath(manifest, pkgNode.metadata)
   const layout = findLayout(pkgNode.metadata)
   const direction = findDirection(pkgNode.spine)
+  const metadata = readPackageMetadata(pkgNode.metadata)
   const encryption = packageEntries.get('META-INF/encryption.xml')
   const contentEncrypted = encryption
     ? hasContentEncryption(encryption.toString('utf8'), manifest)
@@ -116,7 +127,10 @@ export async function readEpubPackage(filePath: string): Promise<EpubPackage> {
     coverPath,
     direction,
     layout,
-    contentEncrypted
+    contentEncrypted,
+    author: metadata.author,
+    year: metadata.year,
+    tags: metadata.tags
   }
   packageCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, pkg })
   return pkg
@@ -300,6 +314,23 @@ function findLayout(
     }
   }
   return null
+}
+
+function readPackageMetadata(
+  metadata: Record<string, unknown> | undefined
+): VolumeMetadata {
+  const creator = textValues(metadata?.creator).find(
+    value => value.trim().length > 0
+  )
+  const year = textValues(metadata?.date)
+    .map(value => normalizeYear(value))
+    .find(value => value !== null)
+  const tags = textValues(metadata?.subject).flatMap(splitTagList)
+  return normalizeVolumeMetadata({
+    year: year ?? null,
+    author: creator ?? '',
+    tags
+  })
 }
 
 function findDirection(

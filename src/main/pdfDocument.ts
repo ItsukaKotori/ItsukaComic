@@ -1,6 +1,14 @@
 import './pdfGlobals'
 import { readFileSync, statSync } from 'fs'
 import type { PageSize } from '@shared/types'
+import {
+  emptyVolumeMetadata,
+  normalizeVolumeMetadata,
+  normalizeYear,
+  splitTagList,
+  textValues,
+  type VolumeMetadata
+} from './volumeMetadata'
 
 // WebP 单边上限是 16383px；比它再大 sharp 无法写出缓存
 export const MAX_DOCUMENT_HEIGHT = 16383
@@ -16,9 +24,15 @@ export interface PdfPage {
   }): { promise: Promise<void>; cancel?(): void }
 }
 
+export interface PdfMetadata {
+  info?: Record<string, unknown>
+  metadata?: unknown
+}
+
 export interface PdfDocument {
   numPages: number
   getPage(pageNumber: number): Promise<PdfPage>
+  getMetadata?(): Promise<PdfMetadata>
   destroy(): Promise<void>
 }
 
@@ -38,7 +52,14 @@ interface CachedDocument {
   task: PdfLoadingTask
 }
 
+interface CachedMetadata {
+  mtimeMs: number
+  size: number
+  metadata: VolumeMetadata
+}
+
 const cache = new Map<string, CachedDocument>()
+const metadataCache = new Map<string, CachedMetadata>()
 let pdfjsPromise: Promise<PdfjsModule> | null = null
 let pdfjsAssets: { cMapUrl?: string; standardFontDataUrl?: string } = {}
 
@@ -155,6 +176,112 @@ export async function getPdfIssue(
   return result.ok ? null : result.issue
 }
 
+/** 读取 PDF 元数据；解析失败按空值处理，绝不抛错 */
+export async function readPdfMetadata(
+  filePath: string
+): Promise<VolumeMetadata> {
+  let stat: ReturnType<typeof statSync>
+  try {
+    stat = statSync(filePath)
+    if (!stat.isFile()) return emptyVolumeMetadata()
+  } catch {
+    return emptyVolumeMetadata()
+  }
+
+  const cached = metadataCache.get(filePath)
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.metadata
+  }
+
+  const result = await openDocument(filePath)
+  if (!result.ok) return emptyVolumeMetadata()
+
+  let raw: PdfMetadata | undefined
+  try {
+    raw = (await result.doc.getMetadata?.()) ?? undefined
+  } catch {
+    return emptyVolumeMetadata()
+  }
+
+  let metadata: VolumeMetadata
+  try {
+    metadata = metadataFromPdfInfo(raw?.info, raw?.metadata)
+  } catch {
+    return emptyVolumeMetadata()
+  }
+  metadataCache.set(filePath, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    metadata
+  })
+  return metadata
+}
+
+export function metadataFromPdfInfo(
+  info: Record<string, unknown> | undefined,
+  xmp?: unknown
+): VolumeMetadata {
+  const infoAuthor = textValues(getInfoField(info, 'Author')).find(
+    value => value.trim().length > 0
+  )
+  const infoTags = [
+    ...textValues(getInfoField(info, 'Keywords')).flatMap(splitTagList),
+    ...textValues(getInfoField(info, 'Subject')).flatMap(splitTagList)
+  ]
+  const infoYear =
+    normalizeYear(getInfoField(info, 'CreationDate')) ??
+    normalizeYear(getInfoField(info, 'ModDate'))
+
+  const xmpAuthor = textValues(xmpField(xmp, 'dc:creator')).find(
+    value => value.trim().length > 0
+  )
+  const xmpTags = [
+    ...textValues(xmpField(xmp, 'pdf:keywords')).flatMap(splitTagList),
+    ...textValues(xmpField(xmp, 'dc:subject')).flatMap(splitTagList)
+  ]
+  const xmpYear =
+    normalizeYear(xmpField(xmp, 'xmp:createdate')) ??
+    normalizeYear(xmpField(xmp, 'xmp:modifydate')) ??
+    normalizeYear(xmpField(xmp, 'dc:date'))
+
+  return normalizeVolumeMetadata({
+    year: infoYear ?? xmpYear,
+    author: infoAuthor ?? xmpAuthor ?? '',
+    tags: [...infoTags, ...xmpTags]
+  })
+}
+
+function getInfoField(
+  info: Record<string, unknown> | undefined,
+  name: string
+): unknown {
+  if (!info) return undefined
+  if (name in info) return info[name]
+  const key = Object.keys(info).find(
+    candidate => candidate.toLowerCase() === name.toLowerCase()
+  )
+  return key === undefined ? undefined : info[key]
+}
+
+function xmpField(xmp: unknown, name: string): unknown {
+  if (typeof xmp !== 'object' || xmp === null) return undefined
+  const getter = (xmp as { get?: (key: string) => unknown }).get
+  if (typeof getter === 'function') {
+    try {
+      const value = getter.call(xmp, name)
+      if (value !== null && value !== undefined) return value
+    } catch {
+      // 继续尝试普通对象字段
+    }
+  }
+  const key = Object.keys(xmp as Record<string, unknown>).find(
+    candidate => candidate.toLowerCase() === name.toLowerCase()
+  )
+  return key === undefined
+    ? undefined
+    : (xmp as Record<string, unknown>)[key]
+}
+
 export interface FittedPage {
   scale: number
   width: number
@@ -213,4 +340,5 @@ export function clearPdfDocumentCache(): void {
     void item.task.destroy().catch(() => {})
   }
   cache.clear()
+  metadataCache.clear()
 }
