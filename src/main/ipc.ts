@@ -1,7 +1,12 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { readFile } from 'fs/promises'
 import { dirname } from 'path'
-import type { ComicMetadata, LibrarySnapshot, RelinkResult, SeriesMetadata } from '@shared/types'
+import type {
+  ComicMetadata,
+  LibrarySnapshot,
+  RelinkResult,
+  SeriesMetadataUpdate
+} from '@shared/types'
 import { seriesDisplayAuthor, seriesDisplayTitle, volumeDisplayTitle } from '@shared/comicMeta'
 import type { LibraryStore } from './libraryStore'
 import type { WatcherService } from './watcherService'
@@ -13,6 +18,30 @@ export interface MainContext {
   watcher: WatcherService
   refreshAll(): Promise<void>
   archives?: { hasPage(ref: string): boolean }
+}
+
+function isSeriesMetadataUpdate(value: unknown): value is SeriesMetadataUpdate {
+  if (!value || typeof value !== 'object') return false
+  const update = value as Record<string, unknown>
+  return (
+    (update.customTitle === undefined ||
+      update.customTitle === null ||
+      typeof update.customTitle === 'string') &&
+    (update.author === undefined || typeof update.author === 'string') &&
+    (update.year === undefined ||
+      update.year === null ||
+      Number.isInteger(update.year)) &&
+    (update.status === undefined ||
+      update.status === null ||
+      update.status === 'ongoing' ||
+      update.status === 'completed') &&
+    (update.tags === undefined ||
+      (Array.isArray(update.tags) &&
+        update.tags.every(tag => typeof tag === 'string'))) &&
+    (update.tagsMode === undefined ||
+      update.tagsMode === 'manual' ||
+      update.tagsMode === 'auto')
+  )
 }
 
 export function registerIpc(ctx: MainContext): void {
@@ -125,18 +154,21 @@ export function registerIpc(ctx: MainContext): void {
     broadcastLibraryChanged(ctx.store.getSnapshot())
   })
 
-  ipcMain.handle('series:update', (_e, seriesPath: string, metadata: SeriesMetadata) => {
-    if (
-      typeof seriesPath !== 'string' ||
-      !metadata ||
-      (metadata.customTitle !== null && typeof metadata.customTitle !== 'string') ||
-      typeof metadata.author !== 'string'
-    ) {
-      return
-    }
-    ctx.store.updateSeries(seriesPath, metadata)
-    broadcastLibraryChanged(ctx.store.getSnapshot())
+  ipcMain.handle('series:metadata', (_e, seriesPath: string) => {
+    if (typeof seriesPath !== 'string') return null
+    return ctx.store.getSeriesMetadata(seriesPath)
   })
+
+  ipcMain.handle(
+    'series:update',
+    (_e, seriesPath: string, metadata: SeriesMetadataUpdate) => {
+      if (typeof seriesPath !== 'string' || !isSeriesMetadataUpdate(metadata)) {
+        return
+      }
+      ctx.store.updateSeries(seriesPath, metadata)
+      broadcastLibraryChanged(ctx.store.getSnapshot())
+    }
+  )
 
   ipcMain.handle(
     'series:reorderVolumes',

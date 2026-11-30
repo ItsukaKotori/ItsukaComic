@@ -1922,3 +1922,208 @@ describe('schema v6', () => {
     db.close()
   })
 })
+
+function seedSeriesAutoMetadata(
+  dbPath: string,
+  seriesPath: string,
+  auto: { year?: number | null; author?: string; tags?: string[] }
+): void {
+  const db = new DatabaseSync(dbPath)
+  db.prepare(
+    'UPDATE series SET year_auto = ?, author_auto = ? WHERE series_path = ?'
+  ).run(auto.year ?? null, auto.author ?? '', seriesPath)
+  const insertTag = db.prepare('INSERT OR IGNORE INTO tags(name) VALUES (?)')
+  const findTag = db.prepare('SELECT id FROM tags WHERE name = ?')
+  const link = db.prepare(
+    "INSERT OR IGNORE INTO series_tags(series_path, tag_id, source) VALUES (?, ?, 'auto')"
+  )
+  for (const name of auto.tags ?? []) {
+    insertTag.run(name)
+    const tag = findTag.get(name) as unknown as { id: number }
+    link.run(seriesPath, tag.id)
+  }
+  db.close()
+}
+
+describe('series metadata', () => {
+  it('stores manual year, status and tags and exposes them in the snapshot', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+
+    expect(store.getSeriesMetadata('/missing')).toBeNull()
+
+    store.updateSeries('/r', {
+      customTitle: ' 海境物语 ',
+      author: ' 作者甲 ',
+      year: 2018,
+      status: 'ongoing',
+      tags: [' 奇幻 ', '奇幻', '科幻'],
+      tagsMode: 'manual'
+    })
+
+    expect(store.getSeriesMetadata('/r')).toEqual({
+      seriesPath: '/r',
+      customTitle: '海境物语',
+      author: '作者甲',
+      year: 2018,
+      status: 'ongoing',
+      tags: ['奇幻', '科幻'],
+      tagsManual: true,
+      autoYear: null,
+      autoAuthor: '',
+      autoTags: []
+    })
+
+    const series = store.getSnapshot().series[0]
+    expect(series.customTitle).toBe('海境物语')
+    expect(series.author).toBe('作者甲')
+    expect(series.year).toBe(2018)
+    expect(series.status).toBe('ongoing')
+    expect(series.tags).toEqual(['奇幻', '科幻'])
+  })
+
+  it('falls back to auto values after clearing year and author', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateSeries('/r', {
+      year: 2018,
+      author: '手动作者',
+      status: 'completed',
+      tags: ['奇幻'],
+      tagsMode: 'manual'
+    })
+    store.close()
+
+    seedSeriesAutoMetadata(dbFile, '/r', {
+      year: 2001,
+      author: '自动作者',
+      tags: ['冒险', '奇幻']
+    })
+    const reopened = new LibraryStore(dbFile)
+    expect(reopened.getSeriesMetadata('/r')).toMatchObject({
+      year: 2018,
+      author: '手动作者',
+      status: 'completed',
+      tags: ['奇幻'],
+      tagsManual: true,
+      autoYear: 2001,
+      autoAuthor: '自动作者',
+      autoTags: ['冒险', '奇幻']
+    })
+    expect(reopened.getSnapshot().series[0]).toMatchObject({
+      year: 2018,
+      author: '手动作者',
+      tags: ['奇幻']
+    })
+
+    reopened.updateSeries('/r', { year: null, author: '' })
+
+    expect(reopened.getSeriesMetadata('/r')).toMatchObject({
+      year: null,
+      author: '',
+      autoYear: 2001,
+      autoAuthor: '自动作者'
+    })
+    expect(reopened.getSnapshot().series[0]).toMatchObject({
+      year: 2001,
+      author: '自动作者',
+      status: 'completed',
+      tags: ['奇幻']
+    })
+  })
+
+  it('restores auto tags and replaces manual tags when switching modes', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateSeries('/r', { tags: ['奇幻'], tagsMode: 'manual' })
+    store.close()
+
+    seedSeriesAutoMetadata(dbFile, '/r', { tags: ['冒险', '奇幻'] })
+    const reopened = new LibraryStore(dbFile)
+    expect(reopened.getSnapshot().series[0].tags).toEqual(['奇幻'])
+
+    reopened.updateSeries('/r', { tagsMode: 'auto' })
+
+    expect(reopened.getSeriesMetadata('/r')).toMatchObject({
+      tags: [],
+      tagsManual: false,
+      autoTags: ['冒险', '奇幻']
+    })
+    expect(reopened.getSnapshot().series[0].tags).toEqual(['冒险', '奇幻'])
+    const db = new DatabaseSync(dbFile)
+    const manual = db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM series_tags WHERE series_path = ? AND source = 'manual'"
+      )
+      .get('/r') as unknown as { count: number }
+    expect(manual.count).toBe(0)
+    db.close()
+
+    reopened.updateSeries('/r', {
+      tags: ['奇幻', '科幻'],
+      tagsMode: 'manual'
+    })
+
+    expect(reopened.getSeriesMetadata('/r')).toMatchObject({
+      tags: ['奇幻', '科幻'],
+      tagsManual: true,
+      autoTags: ['冒险', '奇幻']
+    })
+    expect(reopened.getSnapshot().series[0].tags).toEqual(['奇幻', '科幻'])
+    reopened.close()
+  })
+
+  it('ignores out-of-range years and unknown status values', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateSeries('/r', { year: 2018, status: 'ongoing' })
+
+    store.updateSeries('/r', { year: 1800, status: 'bogus' as never })
+
+    const detail = store.getSeriesMetadata('/r')!
+    expect(detail.year).toBe(2018)
+    expect(detail.status).toBe('ongoing')
+  })
+
+  it('keeps v5 series authors manual after migration', () => {
+    makeV5Db(dbFile)
+    const store = new LibraryStore(dbFile)
+    const detail = store.getSeriesMetadata('/comics/SeriesA')!
+
+    expect(detail).toMatchObject({
+      customTitle: '自定义系列',
+      author: '作者甲',
+      year: null,
+      status: null,
+      tags: [],
+      tagsManual: false,
+      autoYear: null,
+      autoAuthor: '',
+      autoTags: []
+    })
+    expect(
+      store.getSnapshot().series.find(item => item.seriesPath === '/comics/SeriesA')
+    ).toMatchObject({ author: '作者甲', year: null, status: null, tags: [] })
+  })
+
+  it('keeps manual metadata on a zero-volume series but hides it from the snapshot', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp'])], ['/r'])
+    store.updateSeries('/r', {
+      year: 1999,
+      status: 'completed',
+      tags: ['奇幻'],
+      tagsMode: 'manual'
+    })
+    store.applyScan([], ['/r'])
+    expect(store.removeComic('/r/A')).toBe(true)
+
+    expect(store.getSnapshot().series).toEqual([])
+    expect(store.getSeriesMetadata('/r')).toMatchObject({
+      year: 1999,
+      status: 'completed',
+      tags: ['奇幻'],
+      tagsManual: true
+    })
+  })
+})

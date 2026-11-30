@@ -61,6 +61,9 @@ function series(
     title,
     customTitle: null,
     author: '',
+    year: null,
+    status: null,
+    tags: [],
     volumes,
     ...overrides
   }

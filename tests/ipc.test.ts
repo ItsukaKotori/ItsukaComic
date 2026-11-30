@@ -5,6 +5,7 @@ import type {
   ComicRecord,
   ComicSummary,
   LibrarySnapshot,
+  SeriesMetadataDetail,
   SeriesSummary
 } from '@shared/types'
 import { writeFileSync } from 'fs'
@@ -93,7 +94,29 @@ function seriesRecord(
     title: seriesPath.split('/').pop() ?? seriesPath,
     customTitle: null,
     author: '',
+    year: null,
+    status: null,
+    tags: [],
     volumes,
+    ...overrides
+  }
+}
+
+function metadataDetail(
+  seriesPath: string,
+  overrides: Partial<SeriesMetadataDetail> = {}
+): SeriesMetadataDetail {
+  return {
+    seriesPath,
+    customTitle: null,
+    author: '',
+    year: null,
+    status: null,
+    tags: [],
+    tagsManual: false,
+    autoYear: null,
+    autoAuthor: '',
+    autoTags: [],
     ...overrides
   }
 }
@@ -119,6 +142,7 @@ function makeCtx(lib: LibrarySnapshot) {
     removeMissingComics: vi.fn(() => 1),
     updateComic: vi.fn(),
     updateSeries: vi.fn(),
+    getSeriesMetadata: vi.fn(),
     reorderVolumes: vi.fn(() => true),
     getBookmarks: vi.fn((): Bookmark[] => []),
     toggleBookmark: vi.fn((): Bookmark[] => []),
@@ -365,6 +389,74 @@ describe('series reorder', () => {
 
     expect(handler({}, '/r/Series', ['/r/Series/Vol 1', 1])).toBe(false)
     expect(store.reorderVolumes).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('series metadata IPC', () => {
+  it('returns metadata detail for a valid path', () => {
+    const detail = metadataDetail('/r/Series', {
+      customTitle: '海境物语',
+      author: '作者甲',
+      year: 2018,
+      status: 'completed',
+      tags: ['奇幻'],
+      tagsManual: true,
+      autoYear: 2017,
+      autoAuthor: '自动作者',
+      autoTags: ['冒险']
+    })
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    store.getSeriesMetadata.mockReturnValue(detail)
+    const handler = mocks.handlers.get('series:metadata')!
+
+    expect(handler({}, '/r/Series')).toEqual(detail)
+    expect(store.getSeriesMetadata).toHaveBeenCalledWith('/r/Series')
+    expect(handler({}, 42)).toBeNull()
+    expect(store.getSeriesMetadata).toHaveBeenCalledTimes(1)
+  })
+
+  it('broadcasts after a full metadata update', () => {
+    const lib = snapshot([], [seriesRecord('/r/Series', [])])
+    const { ctx, store } = makeCtx(lib)
+    registerIpc(ctx)
+    const metadata = {
+      customTitle: '海境物语',
+      author: '作者甲',
+      year: 2018,
+      status: 'completed' as const,
+      tags: ['奇幻', '科幻'],
+      tagsMode: 'manual' as const
+    }
+
+    mocks.handlers.get('series:update')!({}, '/r/Series', metadata)
+
+    expect(store.updateSeries).toHaveBeenCalledWith('/r/Series', metadata)
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
+  })
+
+  it('ignores malformed metadata payloads', () => {
+    const lib = snapshot([], [seriesRecord('/r/Series', [])])
+    const { ctx, store } = makeCtx(lib)
+    registerIpc(ctx)
+    const handler = mocks.handlers.get('series:update')!
+    const invalid = [
+      null,
+      { author: 1 },
+      { customTitle: 1 },
+      { year: '2018' },
+      { year: 2018.5 },
+      { status: 'unknown' },
+      { tags: [1] },
+      { tagsMode: 'both' }
+    ]
+
+    for (const metadata of invalid) handler({}, '/r/Series', metadata)
+    handler({}, 42, { author: '作者' })
+
+    expect(store.updateSeries).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
   })
 })
 

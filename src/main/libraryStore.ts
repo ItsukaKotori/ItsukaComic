@@ -11,7 +11,9 @@ import type {
   EpubMode,
   LibrarySnapshot,
   SeriesMeta,
-  SeriesMetadata,
+  SeriesMetadataDetail,
+  SeriesMetadataUpdate,
+  SeriesStatus,
   SeriesSummary
 } from '@shared/types'
 import { pageStepProgress } from '@shared/readerMath'
@@ -71,6 +73,11 @@ interface SeriesRow {
   title: string
   custom_title: string | null
   author: string
+  year: number | null
+  year_auto: number | null
+  status: string | null
+  author_auto: string
+  tags_manual: number
 }
 
 interface PageRow {
@@ -165,13 +172,50 @@ function rowToSummary(row: ComicRow): ComicSummary {
   }
 }
 
-function rowToSeriesMeta(row: SeriesRow): SeriesMeta {
+function rowToSeriesMeta(row: SeriesRow, tags: string[]): SeriesMeta {
   return {
     seriesPath: row.series_path,
     title: row.title,
     customTitle: row.custom_title,
-    author: row.author
+    author: row.author.trim().length > 0 ? row.author : row.author_auto,
+    year: row.year ?? row.year_auto,
+    status: normalizeSeriesStatus(row.status),
+    tags
   }
+}
+
+const MAX_TAG_LENGTH = 32
+const MAX_TAGS_PER_SERIES = 30
+
+function normalizeTagName(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '')
+    .trim()
+  return Array.from(cleaned)
+    .slice(0, MAX_TAG_LENGTH)
+    .join('')
+    .replace(/[\p{P}\s]+$/gu, '')
+}
+
+function normalizeTagNames(names: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of names) {
+    const name = normalizeTagName(raw)
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(name)
+    if (result.length >= MAX_TAGS_PER_SERIES) break
+  }
+  return result
+}
+
+function normalizeSeriesStatus(value: string | null): SeriesStatus {
+  return value === 'ongoing' || value === 'completed' ? value : null
 }
 
 export class LibraryStore {
@@ -681,6 +725,7 @@ export class LibraryStore {
     const seriesRows = this.db
       .prepare('SELECT * FROM series ORDER BY rowid')
       .all() as unknown as SeriesRow[]
+    const tagsBySeries = this.loadEffectiveTagsBySeries()
 
     const bySeries = new Map<string, ComicRow[]>()
     for (const comic of comics) {
@@ -699,7 +744,7 @@ export class LibraryStore {
 
     const series: SeriesSummary[] = seriesRows
       .map(row => ({
-        ...rowToSeriesMeta(row),
+        ...rowToSeriesMeta(row, tagsBySeries.get(row.series_path) ?? []),
         volumes: (bySeries.get(row.series_path) ?? []).map(rowToSummary)
       }))
       .filter(item => item.volumes.length > 0)
@@ -715,7 +760,96 @@ export class LibraryStore {
     const row = this.db
       .prepare('SELECT * FROM series WHERE series_path = ?')
       .get(seriesPath) as unknown as SeriesRow | undefined
-    return row ? rowToSeriesMeta(row) : null
+    if (!row) return null
+    const tags = this.loadSeriesTags(
+      seriesPath,
+      row.tags_manual === 1 ? 'manual' : 'auto'
+    )
+    return rowToSeriesMeta(row, tags)
+  }
+
+  private loadSeriesTags(seriesPath: string, source: 'manual' | 'auto'): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.name AS name
+         FROM series_tags st
+         JOIN tags t ON t.id = st.tag_id
+         WHERE st.series_path = ? AND st.source = ?
+         ORDER BY t.name COLLATE NOCASE`
+      )
+      .all(seriesPath, source) as unknown as { name: string }[]
+    return rows.map(row => row.name)
+  }
+
+  private loadEffectiveTagsBySeries(): Map<string, string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT st.series_path AS series_path, t.name AS name
+         FROM series_tags st
+         JOIN tags t ON t.id = st.tag_id
+         JOIN series s ON s.series_path = st.series_path
+         WHERE st.source = CASE WHEN s.tags_manual = 1 THEN 'manual' ELSE 'auto' END
+         ORDER BY t.name COLLATE NOCASE`
+      )
+      .all() as unknown as { series_path: string; name: string }[]
+    const bySeries = new Map<string, string[]>()
+    for (const row of rows) {
+      const list = bySeries.get(row.series_path) ?? []
+      list.push(row.name)
+      bySeries.set(row.series_path, list)
+    }
+    return bySeries
+  }
+
+  private resolveTagIds(names: string[]): number[] {
+    const insert = this.db.prepare(
+      'INSERT INTO tags(name) VALUES (?) ON CONFLICT(name) DO NOTHING'
+    )
+    const find = this.db.prepare('SELECT id FROM tags WHERE name = ?')
+    const ids: number[] = []
+    for (const name of names) {
+      insert.run(name)
+      const row = find.get(name) as unknown as { id: number }
+      ids.push(row.id)
+    }
+    return ids
+  }
+
+  private replaceSeriesTags(
+    seriesPath: string,
+    source: 'manual' | 'auto',
+    names: string[]
+  ): void {
+    const normalized = normalizeTagNames(names)
+    this.db
+      .prepare('DELETE FROM series_tags WHERE series_path = ? AND source = ?')
+      .run(seriesPath, source)
+    const insert = this.db.prepare(
+      'INSERT OR IGNORE INTO series_tags(series_path, tag_id, source) VALUES (?, ?, ?)'
+    )
+    for (const id of this.resolveTagIds(normalized)) {
+      insert.run(seriesPath, id, source)
+    }
+  }
+
+  getSeriesMetadata(seriesPath: string): SeriesMetadataDetail | null {
+    const row = this.db
+      .prepare('SELECT * FROM series WHERE series_path = ?')
+      .get(seriesPath) as unknown as SeriesRow | undefined
+    if (!row) return null
+    const tagsManual = row.tags_manual === 1
+    return {
+      seriesPath: row.series_path,
+      customTitle: row.custom_title,
+      author: row.author,
+      year: row.year,
+      status: normalizeSeriesStatus(row.status),
+      tags: tagsManual ? this.loadSeriesTags(seriesPath, 'manual') : [],
+      tagsManual,
+      autoYear: row.year_auto,
+      autoAuthor: row.author_auto,
+      autoTags: this.loadSeriesTags(seriesPath, 'auto')
+    }
   }
 
   /** 打开漫画时再取该卷的页路径，书架快照不带 imagePaths */
@@ -1209,15 +1343,73 @@ export class LibraryStore {
       )
   }
 
-  updateSeries(seriesPath: string, metadata: SeriesMetadata): void {
-    const customTitle = metadata.customTitle?.trim() ?? ''
-    this.db
-      .prepare('UPDATE series SET custom_title = ?, author = ? WHERE series_path = ?')
-      .run(
-        customTitle.length > 0 ? customTitle : null,
-        metadata.author.trim(),
-        seriesPath
-      )
+  updateSeries(seriesPath: string, update: SeriesMetadataUpdate): void {
+    const exists = this.db
+      .prepare('SELECT 1 AS present FROM series WHERE series_path = ?')
+      .get(seriesPath)
+    if (!exists) return
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (update.customTitle !== undefined) {
+        const customTitle = update.customTitle?.trim() ?? ''
+        this.db
+          .prepare('UPDATE series SET custom_title = ? WHERE series_path = ?')
+          .run(customTitle.length > 0 ? customTitle : null, seriesPath)
+      }
+      if (update.author !== undefined) {
+        this.db
+          .prepare('UPDATE series SET author = ? WHERE series_path = ?')
+          .run(update.author.trim(), seriesPath)
+      }
+      if (update.year !== undefined) {
+        if (update.year === null) {
+          this.db
+            .prepare('UPDATE series SET year = NULL WHERE series_path = ?')
+            .run(seriesPath)
+        } else if (
+          Number.isInteger(update.year) &&
+          update.year >= 1900 &&
+          update.year <= 2100
+        ) {
+          this.db
+            .prepare('UPDATE series SET year = ? WHERE series_path = ?')
+            .run(update.year, seriesPath)
+        }
+      }
+      if (update.status !== undefined) {
+        if (update.status === null) {
+          this.db
+            .prepare('UPDATE series SET status = NULL WHERE series_path = ?')
+            .run(seriesPath)
+        } else if (update.status === 'ongoing' || update.status === 'completed') {
+          this.db
+            .prepare('UPDATE series SET status = ? WHERE series_path = ?')
+            .run(update.status, seriesPath)
+        }
+      }
+      if (update.tagsMode === 'auto') {
+        this.db
+          .prepare('UPDATE series SET tags_manual = 0 WHERE series_path = ?')
+          .run(seriesPath)
+        this.db
+          .prepare(
+            "DELETE FROM series_tags WHERE series_path = ? AND source = 'manual'"
+          )
+          .run(seriesPath)
+      } else if (update.tagsMode === 'manual') {
+        this.db
+          .prepare('UPDATE series SET tags_manual = 1 WHERE series_path = ?')
+          .run(seriesPath)
+        this.replaceSeriesTags(seriesPath, 'manual', update.tags ?? [])
+      } else if (update.tags !== undefined) {
+        this.replaceSeriesTags(seriesPath, 'manual', update.tags)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   /** 只允许把本卷已有的页设为封面 */

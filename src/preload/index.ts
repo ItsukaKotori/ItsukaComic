@@ -9,6 +9,7 @@ const api: ComicApi = {
   openComic: folderPath => ipcRenderer.invoke('comic:open', folderPath),
   updateComic: (folderPath, metadata) =>
     ipcRenderer.invoke('comic:update', folderPath, metadata),
+  getSeriesMetadata: seriesPath => ipcRenderer.invoke('series:metadata', seriesPath),
   updateSeries: (seriesPath, metadata) =>
     ipcRenderer.invoke('series:update', seriesPath, metadata),
   reorderVolumes: (seriesPath, volumePaths) =>

@@ -30,11 +30,16 @@ export interface ComicRecord extends ComicSummary {
   locator: string | null
 }
 
+export type SeriesStatus = 'ongoing' | 'completed' | null
+
 export interface SeriesMeta {
   seriesPath: string
   title: string
   customTitle?: string | null
   author?: string
+  year: number | null
+  status: SeriesStatus
+  tags: string[]
 }
 
 export interface SeriesSummary extends SeriesMeta {
@@ -106,9 +111,27 @@ export interface ComicMetadata {
   author: string
 }
 
-export interface SeriesMetadata {
+export interface SeriesMetadataDetail {
+  seriesPath: string
   customTitle: string | null
   author: string
+  year: number | null
+  status: SeriesStatus
+  tags: string[]
+  tagsManual: boolean
+  autoYear: number | null
+  autoAuthor: string
+  autoTags: string[]
+}
+
+export interface SeriesMetadataUpdate {
+  /** undefined = leave the field unchanged (backward-compatible with the old dialog) */
+  customTitle?: string | null
+  author?: string
+  year?: number | null
+  status?: SeriesStatus
+  tags?: string[]
+  tagsMode?: 'manual' | 'auto'
 }
 
 export interface Bookmark {
@@ -140,7 +163,8 @@ export interface ComicApi {
   refreshAll(): Promise<void>
   openComic(folderPath: string): Promise<OpenComicResult | null>
   updateComic(folderPath: string, metadata: ComicMetadata): Promise<void>
-  updateSeries(seriesPath: string, metadata: SeriesMetadata): Promise<void>
+  getSeriesMetadata(seriesPath: string): Promise<SeriesMetadataDetail | null>
+  updateSeries(seriesPath: string, metadata: SeriesMetadataUpdate): Promise<void>
   reorderVolumes(seriesPath: string, volumePaths: string[]): Promise<boolean>
   getBookmarks(folderPath: string): Promise<Bookmark[]>
   toggleBookmark(
