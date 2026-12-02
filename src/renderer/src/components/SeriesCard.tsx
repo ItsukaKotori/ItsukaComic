@@ -80,12 +80,14 @@ export function SeriesCard({
   series,
   onOpenVolume,
   onEdit,
-  onOpenVolumes
+  onOpenVolumes,
+  onRelinkSeries
 }: {
   series: SeriesSummary
   onOpenVolume(volumePath: string): void
   onEdit?(): void
   onOpenVolumes?(anchor: HTMLElement, trigger: HTMLElement): void
+  onRelinkSeries?(): void
 }) {
   const stackRef = useRef<HTMLDivElement>(null)
   const target = continueTarget(series)
@@ -208,22 +210,33 @@ export function SeriesCard({
       </div>
 
       <div className="mt-2.5 flex flex-col items-center gap-1.5">
-        <button
-          type="button"
-          disabled={!target}
-          onClick={() => target && onOpenVolume(target.volume.folderPath)}
-          className={cn(
-            'flex h-8 items-center gap-1.5 rounded-button px-3 text-[10.5px] font-medium transition-colors',
-            target
-              ? 'bg-tea text-paper-2 hover:bg-tea-hi'
-              : 'cursor-default bg-line text-muted'
-          )}
-        >
-          {primaryLabel}
-          {target && (
-            <ArrowRight aria-hidden="true" strokeWidth={1.9} className="size-3" />
-          )}
-        </button>
+        {missing && onRelinkSeries ? (
+          <button
+            type="button"
+            onClick={onRelinkSeries}
+            aria-label={`重新关联系列《${title}》`}
+            className="flex h-8 items-center gap-1.5 rounded-button border border-tea px-3 text-[10.5px] font-medium text-tea transition-colors hover:bg-tea hover:text-paper-2"
+          >
+            重新关联系列
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!target}
+            onClick={() => target && onOpenVolume(target.volume.folderPath)}
+            className={cn(
+              'flex h-8 items-center gap-1.5 rounded-button px-3 text-[10.5px] font-medium transition-colors',
+              target
+                ? 'bg-tea text-paper-2 hover:bg-tea-hi'
+                : 'cursor-default bg-line text-muted'
+            )}
+          >
+            {primaryLabel}
+            {target && (
+              <ArrowRight aria-hidden="true" strokeWidth={1.9} className="size-3" />
+            )}
+          </button>
+        )}
         {(total > 1 || someMissing) && onOpenVolumes && (
           <button
             type="button"

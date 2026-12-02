@@ -5,6 +5,7 @@ import type {
   ComicSummary,
   OpenArchiveResponse,
   OpenComicResult,
+  SeriesRelinkResult,
   SeriesSummary
 } from '@shared/types'
 import { comicDisplayTitle } from '@shared/comicMeta'
@@ -190,6 +191,10 @@ export function App() {
     }
   }, [route])
 
+  function relinkSeries(seriesPath: string): Promise<SeriesRelinkResult> {
+    return api.relinkSeries(seriesPath)
+  }
+
   function editSeries(series: SeriesSummary): void {
     const active = document.activeElement
     metadataFocusRef.current =
@@ -214,6 +219,7 @@ export function App() {
           onOpenVolume={(folderPath, returnFocus) => void openVolume(folderPath, returnFocus)}
           onEditSeries={editSeries}
           onRemoveVolume={setRemovingVolume}
+          onRelinkSeries={relinkSeries}
         />
       </div>
       {route.view === 'reader' &&

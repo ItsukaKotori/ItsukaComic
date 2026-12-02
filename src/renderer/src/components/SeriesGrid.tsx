@@ -21,6 +21,7 @@ type SeriesGridProps = {
     anchor: HTMLElement,
     trigger: HTMLElement
   ): void
+  onRelinkSeries(seriesPath: string): void
 }
 
 /**
@@ -48,7 +49,8 @@ export function SeriesGrid({
   scrollParent,
   onOpenVolume,
   onEditSeries,
-  onOpenVolumes
+  onOpenVolumes,
+  onRelinkSeries
 }: SeriesGridProps) {
   function card(item: SeriesSummary): ReactNode {
     return (
@@ -58,6 +60,7 @@ export function SeriesGrid({
         onOpenVolume={onOpenVolume}
         onEdit={() => onEditSeries(item)}
         onOpenVolumes={(anchor, trigger) => onOpenVolumes(item, anchor, trigger)}
+        onRelinkSeries={() => onRelinkSeries(item.seriesPath)}
       />
     )
   }

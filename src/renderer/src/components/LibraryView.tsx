@@ -13,7 +13,13 @@ import {
   Settings,
   SlidersHorizontal
 } from 'lucide-react'
-import type { ComicSummary, RelinkFailureReason, SeriesSummary } from '@shared/types'
+import type {
+  ComicSummary,
+  RelinkFailureReason,
+  SeriesRelinkFailure,
+  SeriesRelinkResult,
+  SeriesSummary
+} from '@shared/types'
 import {
   seriesDisplayAuthor,
   seriesDisplayTitle,
@@ -64,6 +70,16 @@ const RELINK_MESSAGES: Record<RelinkFailureReason, string> = {
   duplicate: '这个文件夹已经在书架里了。',
   'not-missing': '这一卷已经恢复，无需重新定位。',
   'not-found': '找不到这一卷的记录。'
+}
+
+const SERIES_RELINK_MESSAGES: Record<
+  Exclude<SeriesRelinkFailure, 'canceled'>,
+  string
+> = {
+  missing: '目标文件夹不可读。',
+  'not-found': '找不到这个系列。',
+  duplicate: '目标位置已经是另一个系列。',
+  'no-matching-volumes': '新文件夹里没有匹配的卷。'
 }
 
 function emptyFilters(): SeriesFilterState {
@@ -295,6 +311,7 @@ export function LibraryView(props: {
   onEditSeries(series: SeriesSummary): void
   onRemoveVolume(volume: ComicSummary): void
   onRelinkVolume?(volumePath: string): Promise<void> | void
+  onRelinkSeries?(seriesPath: string): Promise<SeriesRelinkResult>
 }) {
   const {
     series,
@@ -305,7 +322,8 @@ export function LibraryView(props: {
     onOpenVolume,
     onEditSeries,
     onRemoveVolume,
-    onRelinkVolume
+    onRelinkVolume,
+    onRelinkSeries
   } = props
   const [filters, setFilters] = useState<SeriesFilterState>(loadStoredFilters)
   const [sort, setSort] = useState<SeriesSortKey>('lastRead')
@@ -322,6 +340,7 @@ export function LibraryView(props: {
   const searchRef = useRef<HTMLInputElement>(null)
   const filterToggleRef = useRef<HTMLButtonElement>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const relinkSeriesPendingRef = useRef(false)
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
   const attachScroll = useCallback((node: HTMLDivElement | null) => {
     scrollRef.current = node
@@ -474,6 +493,24 @@ export function LibraryView(props: {
     const result = await api.relinkComic(volumePath)
     if (result.ok || result.reason === 'canceled') return
     setNotice(RELINK_MESSAGES[result.reason])
+  }
+
+  async function relinkSeries(seriesPath: string): Promise<void> {
+    if (relinkSeriesPendingRef.current) return
+    relinkSeriesPendingRef.current = true
+    try {
+      const result = await (onRelinkSeries ?? api.relinkSeries)(seriesPath)
+      if (result.ok) {
+        setNotice(`已重新关联 ${result.movedVolumes} 卷`)
+        return
+      }
+      if (result.reason === 'canceled') return
+      setNotice(SERIES_RELINK_MESSAGES[result.reason])
+    } catch {
+      setNotice('重新关联失败，请重试。')
+    } finally {
+      relinkSeriesPendingRef.current = false
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -775,6 +812,7 @@ export function LibraryView(props: {
                     triggerEl: trigger
                   })
                 }
+                onRelinkSeries={seriesPath => void relinkSeries(seriesPath)}
               />
             )}
           </div>
