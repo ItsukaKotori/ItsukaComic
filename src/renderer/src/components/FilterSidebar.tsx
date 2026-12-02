@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode
+} from 'react'
 import {
   Check,
   ChevronDown,
@@ -175,6 +182,7 @@ function YearInput({
 }) {
   const textValue = value === null ? '' : String(value)
   const [text, setText] = useState(textValue)
+  const cancelBlurRef = useRef(false)
 
   useEffect(() => {
     setText(textValue)
@@ -199,25 +207,45 @@ function YearInput({
     setText(textValue)
   }
 
+  function handleBlur(): void {
+    if (cancelBlurRef.current) {
+      cancelBlurRef.current = false
+      return
+    }
+    commit()
+  }
+
+  function handleKeyDown(
+    event: ReactKeyboardEvent<HTMLInputElement>
+  ): void {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      // Blur is the single commit path; committing here would make onBlur
+      // commit the same stale text a second time.
+      event.currentTarget.blur()
+      return
+    }
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    cancelBlurRef.current = true
+    setText(textValue)
+    event.currentTarget.blur()
+    // If the input was not focused enough for blur to fire, do not leave the
+    // guard armed for a later, unrelated blur.
+    window.setTimeout(() => {
+      cancelBlurRef.current = false
+    }, 0)
+  }
+
   return (
     <input
       value={text}
       onChange={event =>
         setText(event.target.value.replace(/[^0-9]/g, '').slice(0, 4))
       }
-      onBlur={commit}
-      onKeyDown={event => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          commit()
-          event.currentTarget.blur()
-        } else if (event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          setText(textValue)
-          event.currentTarget.blur()
-        }
-      }}
+      onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
       placeholder={placeholder}
       aria-label={label}
       inputMode="numeric"

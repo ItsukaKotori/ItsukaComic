@@ -570,7 +570,7 @@ export function LibraryView(props: {
           </>
         )}
 
-        <div className="relative flex min-w-0 flex-1 flex-col paper-grain">
+        <div className="relative isolate z-0 flex min-w-0 flex-1 flex-col paper-grain">
           <header className="app-drag flex flex-none items-end justify-between gap-6 px-12 pb-[18px] pt-[34px]">
             <div className="min-w-0">
               <h1 className="font-display text-[42px] font-semibold leading-none tracking-[.03em] text-ink">
