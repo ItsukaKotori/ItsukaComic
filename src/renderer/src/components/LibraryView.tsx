@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   ArrowRight,
@@ -38,7 +38,7 @@ import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
 import { activeFilterCount } from './FilterChips'
 import { FilterSidebar } from './FilterSidebar'
-import { SeriesCard } from './SeriesCard'
+import { SeriesGrid } from './SeriesGrid'
 import { SeriesVolumesDialog } from './SeriesVolumesDialog'
 import { Button } from './ui/Button'
 
@@ -321,7 +321,12 @@ export function LibraryView(props: {
   const narrow = useNarrowLayout()
   const searchRef = useRef<HTMLInputElement>(null)
   const filterToggleRef = useRef<HTMLButtonElement>(null)
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
+  const attachScroll = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node
+    setScrollEl(node)
+  }, [])
 
   const { current, target, bandVisible, visible, visibleCount } = useMemo(
     () => getShelfView(series, { filters, sort }),
@@ -693,7 +698,10 @@ export function LibraryView(props: {
             )}
           </header>
 
-          <div ref={scrollRef} className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5">
+          <div
+            ref={attachScroll}
+            className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5"
+          >
             {bandVisible && current && target && (
               <ContinueCard
                 series={current}
@@ -755,23 +763,19 @@ export function LibraryView(props: {
                 </Button>
               </div>
             ) : (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-x-[26px] gap-y-[32px] pt-[22px]">
-                {visible.map(item => (
-                  <SeriesCard
-                    key={item.seriesPath}
-                    series={item}
-                    onOpenVolume={onOpenVolume}
-                    onEdit={() => onEditSeries(item)}
-                    onOpenVolumes={(anchor, trigger) =>
-                      setPicker({
-                        seriesPath: item.seriesPath,
-                        anchorEl: anchor,
-                        triggerEl: trigger
-                      })
-                    }
-                  />
-                ))}
-              </div>
+              <SeriesGrid
+                series={visible}
+                scrollParent={scrollEl}
+                onOpenVolume={onOpenVolume}
+                onEditSeries={onEditSeries}
+                onOpenVolumes={(item, anchor, trigger) =>
+                  setPicker({
+                    seriesPath: item.seriesPath,
+                    anchorEl: anchor,
+                    triggerEl: trigger
+                  })
+                }
+              />
             )}
           </div>
 
