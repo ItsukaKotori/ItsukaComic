@@ -62,16 +62,6 @@ function SeriesCover({
           <BookOpen aria-hidden="true" strokeWidth={1.3} className="size-8" />
         </span>
       )}
-      {volume.isFinished && !volume.isMissing && (
-        <span className="absolute right-2 top-2 rounded-stamp border border-tea bg-paper-2 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.06em] text-tea">
-          读完
-        </span>
-      )}
-      {volume.isMissing && (
-        <span className="absolute right-2 top-2 rounded-stamp border border-line-2 bg-paper-2 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.04em] text-muted">
-          已丢失
-        </span>
-      )}
     </span>
   )
 }
