@@ -104,9 +104,11 @@ interface OldComicRow {
   cover_path: string | null
 }
 
-interface SeriesRelinkComicRow extends OldComicRow {
-  last_page_index: number
-  is_missing: number
+interface BookmarkRow {
+  page_index: number
+  locator: string | null
+  label: string | null
+  created_at: string
 }
 
 interface OldPageRow {
@@ -202,7 +204,6 @@ function rowToSeriesMeta(row: SeriesRow, tags: string[]): SeriesMeta {
 }
 
 const MAX_TAG_LENGTH = 32
-const MAX_TAGS_PER_SERIES = 30
 
 function normalizeTagName(name: string): string {
   const cleaned = name
@@ -226,13 +227,31 @@ function normalizeTagNames(names: string[]): string[] {
     if (seen.has(key)) continue
     seen.add(key)
     result.push(name)
-    if (result.length >= MAX_TAGS_PER_SERIES) break
   }
   return result
 }
 
 function normalizeSeriesStatus(value: string | null): SeriesStatus {
   return value === 'ongoing' || value === 'completed' ? value : null
+}
+
+function coverBelongsToScannedVolume(
+  cover: string | null,
+  volume: ScannedComic
+): boolean {
+  if (!cover) return false
+  return cover === volume.coverPath || volume.imagePaths.includes(cover)
+}
+
+/** A custom cover must be a real page of the volume, not the scanner default. */
+function coverIsCustomPage(
+  cover: string | null,
+  pages: string[],
+  scannedVolume: ScannedComic | undefined
+): boolean {
+  if (!cover || !pages.includes(cover)) return false
+  const scannedDefault = scannedVolume?.coverPath ?? pages[0] ?? null
+  return cover !== scannedDefault
 }
 
 export class LibraryStore {
@@ -705,11 +724,39 @@ export class LibraryStore {
   }
 
   /**
-   * Zero-volume series rows are retained so manual metadata can return if the
-   * folder reappears. getSnapshot() hides them from the shelf instead.
+   * Scan-driven zero-volume series rows are retained so manual metadata can
+   * return if the folder reappears. Explicit cleanup paths call the helpers
+   * below instead of this retention behavior.
    */
-  private deleteEmptySeries(): void {
-    // retention: intentionally no deletion
+  private deleteSeriesIfNoVolumes(seriesPath: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM series
+         WHERE series_path = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM comics WHERE comics.series_path = series.series_path
+           )`
+      )
+      .run(seriesPath)
+  }
+
+  private deleteEmptySeriesAmong(seriesPaths: Iterable<string>): void {
+    for (const seriesPath of new Set(seriesPaths)) {
+      this.deleteSeriesIfNoVolumes(seriesPath)
+    }
+  }
+
+  private deleteEmptySeriesUnder(directory: string, remainingRoots: string[]): void {
+    const root = resolve(directory)
+    const rows = this.db
+      .prepare('SELECT series_path FROM series')
+      .all() as unknown as SeriesPathRow[]
+    for (const row of rows) {
+      const seriesPath = resolve(row.series_path)
+      if (!isInside(seriesPath, root)) continue
+      if (remainingRoots.some(rootPath => isInside(seriesPath, rootPath))) continue
+      this.deleteSeriesIfNoVolumes(row.series_path)
+    }
   }
 
   hasPage(ref: string): boolean {
@@ -980,7 +1027,7 @@ export class LibraryStore {
         if (remainingRoots.some(root => isInside(comicPath, root))) continue
         removed += Number(deleteComic.run(comic.folder_path).changes)
       }
-      this.deleteEmptySeries()
+      this.deleteEmptySeriesUnder(removedPath, remainingRoots)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -1106,6 +1153,11 @@ export class LibraryStore {
     const moveSeries = this.db.prepare(
       'UPDATE comics SET series_path = ? WHERE folder_path = ?'
     )
+    const moveMissingComic = this.db.prepare(
+      `UPDATE comics
+       SET folder_path = ?, series_path = ?, cover_path = ?, is_missing = 1
+       WHERE folder_path = ?`
+    )
     const readPages = this.db.prepare(
       'SELECT page_index, path FROM comic_pages WHERE folder_path = ?'
     )
@@ -1124,8 +1176,34 @@ export class LibraryStore {
       const key = relativeVolumePath(oldSeriesPath, comic.folder_path)
       const newFolder = key === null ? undefined : newVolumeByRelative.get(key)
       if (newFolder === undefined) {
-        // The volume is gone after the move; keep it in the same series as missing.
-        moveSeries.run(newSeriesPath, comic.folder_path)
+        if (key === null) {
+          // The volume is outside the series directory; keep it attached as missing.
+          moveSeries.run(newSeriesPath, comic.folder_path)
+          continue
+        }
+        // The partial scan did not include this volume. Move its record to the
+        // path the next scan will report so it can adopt progress and bookmarks.
+        const expectedPath = join(newSeriesPath, key)
+        const cover = comic.cover_path
+          ? rewritePageRef(comic.cover_path, comic.folder_path, expectedPath)
+          : null
+        moveMissingComic.run(
+          expectedPath,
+          newSeriesPath,
+          cover,
+          comic.folder_path
+        )
+        const pages = readPages.all(comic.folder_path) as unknown as OldPageRow[]
+        for (const page of pages) {
+          movePage.run(
+            expectedPath,
+            rewritePageRef(page.path, comic.folder_path, expectedPath),
+            comic.folder_path,
+            page.page_index
+          )
+        }
+        moveBookmarks.run(expectedPath, comic.folder_path)
+        moveComicTags.run(expectedPath, comic.folder_path)
         continue
       }
 
@@ -1286,7 +1364,6 @@ export class LibraryStore {
           markMissing.run(comic.folder_path)
         }
       }
-      this.deleteEmptySeries()
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -1587,7 +1664,6 @@ export class LibraryStore {
       scanned.imagePaths.forEach((path, index) =>
         insertPage.run(scanned.folderPath, index, path)
       )
-      this.deleteEmptySeries()
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -1598,23 +1674,20 @@ export class LibraryStore {
   }
 
   /**
-   * Cross-disk relink: move a fully missing series onto a scanned folder.
-   * Volumes are matched by their series-relative path; matched volumes keep
-   * progress, bookmarks, covers, manual metadata and order, while old volumes
-   * without a counterpart stay attached to the series as missing.
+   * Cross-disk relink: adopt a fully missing series into the target folder.
+   * Without an existing target series the old series row is moved (the
+   * original relink behavior). When the watcher already scanned the target,
+   * the target series is the base and old volumes merge into its rows.
    */
   relinkSeries(oldPath: string, scanned: ScannedComic[]): SeriesRelinkResult {
-    const seriesExists = this.db
-      .prepare('SELECT 1 AS present FROM series WHERE series_path = ?')
-      .get(oldPath)
-    if (!seriesExists) return { ok: false, reason: 'not-found' }
+    const oldSeries = this.db
+      .prepare('SELECT * FROM series WHERE series_path = ?')
+      .get(oldPath) as unknown as SeriesRow | undefined
+    if (!oldSeries) return { ok: false, reason: 'not-found' }
 
     const oldComics = this.db
-      .prepare(
-        `SELECT folder_path, cover_path, last_page_index, is_missing
-         FROM comics WHERE series_path = ?`
-      )
-      .all(oldPath) as unknown as SeriesRelinkComicRow[]
+      .prepare('SELECT * FROM comics WHERE series_path = ?')
+      .all(oldPath) as unknown as ComicRow[]
     if (oldComics.length === 0) return { ok: false, reason: 'not-found' }
     // Relinking is only meaningful once the old folder is gone. The shared
     // failure union has no `not-missing`, so a live series is refused here.
@@ -1634,6 +1707,23 @@ export class LibraryStore {
     if (newVolumes.length === 0) {
       return { ok: false, reason: 'no-matching-volumes' }
     }
+
+    if (resolve(newSeriesPath) !== resolve(oldPath)) {
+      const targetSeries = this.db
+        .prepare('SELECT * FROM series WHERE series_path = ?')
+        .get(newSeriesPath) as unknown as SeriesRow | undefined
+      if (targetSeries) {
+        return this.relinkSeriesOntoExisting(
+          oldPath,
+          oldSeries,
+          oldComics,
+          newSeriesPath,
+          newVolumes,
+          targetSeries
+        )
+      }
+    }
+
     if (this.hasSeriesRelinkConflict(oldPath, newSeriesPath, newVolumes)) {
       return { ok: false, reason: 'duplicate' }
     }
@@ -1643,7 +1733,7 @@ export class LibraryStore {
       const key = relativeVolumePath(newSeriesPath, volume.folderPath)
       if (key !== null) newVolumeByRelative.set(key, volume)
     }
-    const matched: { oldComic: SeriesRelinkComicRow; volume: ScannedComic }[] = []
+    const matched: { oldComic: ComicRow; volume: ScannedComic }[] = []
     for (const comic of oldComics) {
       const key = relativeVolumePath(oldPath, comic.folder_path)
       if (key === null) continue
@@ -1701,14 +1791,13 @@ export class LibraryStore {
       )
 
       for (const { oldComic, volume } of matched) {
-        const oldCoverName =
-          oldComic.cover_path && volume.kind === 'images'
-            ? basename(oldComic.cover_path)
-            : null
-        const matchedCover = oldCoverName
-          ? volume.imagePaths.find(path => basename(path) === oldCoverName) ?? null
+        const rewrittenCover = oldComic.cover_path
+          ? rewritePageRef(oldComic.cover_path, oldPath, newSeriesPath)
           : null
-        const cover = matchedCover ?? volume.coverPath ?? volume.imagePaths[0] ?? null
+        const cover =
+          rewrittenCover && coverBelongsToScannedVolume(rewrittenCover, volume)
+            ? rewrittenCover
+            : (volume.coverPath ?? volume.imagePaths[0] ?? null)
         const lastPageIndex = Math.min(
           Math.max(oldComic.last_page_index, 0),
           Math.max(volume.pageCount - 1, 0)
@@ -1784,6 +1873,264 @@ export class LibraryStore {
     return { ok: true, movedVolumes: matched.length }
   }
 
+  /**
+   * Target-as-base merge for a destination the watcher already scanned. The
+   * target series identity and manual values win; old values only fill empty
+   * fields. Every old volume is either merged into a matching target volume or
+   * moved to its expected target path and kept missing.
+   */
+  private relinkSeriesOntoExisting(
+    oldPath: string,
+    oldSeries: SeriesRow,
+    oldComics: ComicRow[],
+    newSeriesPath: string,
+    newVolumes: ScannedComic[],
+    targetSeries: SeriesRow
+  ): SeriesRelinkResult {
+    const targetComics = this.db
+      .prepare('SELECT * FROM comics WHERE series_path = ?')
+      .all(newSeriesPath) as unknown as ComicRow[]
+    const targetByRelative = new Map<string, ComicRow>()
+    for (const comic of targetComics) {
+      const key = relativeVolumePath(newSeriesPath, comic.folder_path)
+      if (key !== null) targetByRelative.set(key, comic)
+    }
+    const scannedByRelative = new Map<string, ScannedComic>()
+    for (const volume of newVolumes) {
+      const key = relativeVolumePath(newSeriesPath, volume.folderPath)
+      if (key !== null) scannedByRelative.set(key, volume)
+    }
+
+    const matched: {
+      oldComic: ComicRow
+      targetComic: ComicRow
+      key: string
+    }[] = []
+    const unmatched: { comic: ComicRow; key: string | null }[] = []
+    for (const comic of oldComics) {
+      const key = relativeVolumePath(oldPath, comic.folder_path)
+      const targetComic = key === null ? undefined : targetByRelative.get(key)
+      if (key !== null && targetComic) {
+        matched.push({ oldComic: comic, targetComic, key })
+      } else {
+        unmatched.push({ comic, key })
+      }
+    }
+    if (matched.length === 0) {
+      return { ok: false, reason: 'no-matching-volumes' }
+    }
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.exec('PRAGMA defer_foreign_keys = ON')
+
+      const updateTarget = this.db.prepare(`
+        UPDATE comics
+        SET custom_title = ?, author = ?, cover_path = ?,
+            last_page_index = ?, progress = ?, locator = ?, is_finished = ?,
+            last_read_at = ?
+        WHERE folder_path = ?
+      `)
+      const readPages = this.db.prepare(
+        'SELECT path FROM comic_pages WHERE folder_path = ? ORDER BY page_index'
+      )
+      const deleteOld = this.db.prepare(
+        'DELETE FROM comics WHERE folder_path = ?'
+      )
+      const moveMissing = this.db.prepare(`
+        UPDATE comics
+        SET folder_path = ?, series_path = ?, cover_path = ?, is_missing = 1
+        WHERE folder_path = ?
+      `)
+      const moveMissingSeries = this.db.prepare(
+        'UPDATE comics SET series_path = ?, is_missing = 1 WHERE folder_path = ?'
+      )
+      const readOldPages = this.db.prepare(
+        'SELECT page_index, path FROM comic_pages WHERE folder_path = ?'
+      )
+      const movePage = this.db.prepare(
+        `UPDATE comic_pages SET folder_path = ?, path = ?
+         WHERE folder_path = ? AND page_index = ?`
+      )
+      const moveBookmarks = this.db.prepare(
+        'UPDATE bookmarks SET volume_path = ? WHERE volume_path = ?'
+      )
+      const moveComicTags = this.db.prepare(
+        'UPDATE comic_tags SET volume_path = ? WHERE volume_path = ?'
+      )
+
+      for (const { oldComic, targetComic, key } of matched) {
+        this.mergeVolumeBookmarks(oldComic.folder_path, targetComic.folder_path)
+
+        const copyOldProgress =
+          targetComic.last_read_at === null ||
+          (oldComic.last_read_at !== null &&
+            oldComic.last_read_at > targetComic.last_read_at)
+        const customTitle =
+          targetComic.custom_title !== null &&
+          targetComic.custom_title.trim().length > 0
+            ? targetComic.custom_title
+            : oldComic.custom_title
+        const author =
+          targetComic.author.trim().length > 0
+            ? targetComic.author
+            : oldComic.author
+
+        const targetPages = (
+          readPages.all(targetComic.folder_path) as unknown as PageRow[]
+        ).map(row => row.path)
+        const scannedVolume = scannedByRelative.get(key)
+        const targetHasCustomCover = coverIsCustomPage(
+          targetComic.cover_path,
+          targetPages,
+          scannedVolume
+        )
+        const oldCover = oldComic.cover_path
+          ? rewritePageRef(oldComic.cover_path, oldPath, newSeriesPath)
+          : null
+        const oldCoverBelongs =
+          oldCover !== null &&
+          (targetPages.includes(oldCover) ||
+            targetComic.cover_path === oldCover ||
+            (scannedVolume !== undefined &&
+              coverBelongsToScannedVolume(oldCover, scannedVolume)))
+        const scannedCover =
+          scannedVolume?.coverPath ?? scannedVolume?.imagePaths[0] ?? null
+        const cover = targetHasCustomCover
+          ? targetComic.cover_path
+          : oldCoverBelongs
+            ? oldCover
+            : (scannedCover ?? targetComic.cover_path ?? targetPages[0] ?? null)
+
+        updateTarget.run(
+          customTitle,
+          author,
+          cover,
+          copyOldProgress ? oldComic.last_page_index : targetComic.last_page_index,
+          copyOldProgress ? oldComic.progress : targetComic.progress,
+          copyOldProgress ? oldComic.locator : targetComic.locator,
+          copyOldProgress ? oldComic.is_finished : targetComic.is_finished,
+          copyOldProgress ? oldComic.last_read_at : targetComic.last_read_at,
+          targetComic.folder_path
+        )
+        deleteOld.run(oldComic.folder_path)
+      }
+
+      for (const { comic, key } of unmatched) {
+        if (key === null) {
+          moveMissingSeries.run(newSeriesPath, comic.folder_path)
+          continue
+        }
+        const expectedPath = join(newSeriesPath, key)
+        const cover = comic.cover_path
+          ? rewritePageRef(comic.cover_path, comic.folder_path, expectedPath)
+          : null
+        moveMissing.run(
+          expectedPath,
+          newSeriesPath,
+          cover,
+          comic.folder_path
+        )
+        const pages = readOldPages.all(comic.folder_path) as unknown as OldPageRow[]
+        for (const page of pages) {
+          movePage.run(
+            expectedPath,
+            rewritePageRef(page.path, comic.folder_path, expectedPath),
+            comic.folder_path,
+            page.page_index
+          )
+        }
+        moveBookmarks.run(expectedPath, comic.folder_path)
+        moveComicTags.run(expectedPath, comic.folder_path)
+      }
+
+      if (oldSeries.tags_manual === 1) {
+        const oldManualTags = this.loadSeriesTags(oldPath, 'manual')
+        if (targetSeries.tags_manual === 1) {
+          const targetManualTags = this.loadSeriesTags(newSeriesPath, 'manual')
+          this.replaceSeriesTags(newSeriesPath, 'manual', [
+            ...targetManualTags,
+            ...oldManualTags
+          ])
+        } else {
+          this.replaceSeriesTags(newSeriesPath, 'manual', oldManualTags)
+          this.db
+            .prepare('UPDATE series SET tags_manual = 1 WHERE series_path = ?')
+            .run(newSeriesPath)
+        }
+      }
+
+      const customTitle =
+        targetSeries.custom_title !== null &&
+        targetSeries.custom_title.trim().length > 0
+          ? targetSeries.custom_title
+          : oldSeries.custom_title
+      const author =
+        targetSeries.author.trim().length > 0
+          ? targetSeries.author
+          : oldSeries.author
+      const year = targetSeries.year ?? oldSeries.year
+      const status = targetSeries.status ?? oldSeries.status
+      this.db
+        .prepare(
+          `UPDATE series
+           SET custom_title = ?, author = ?, year = ?, status = ?
+           WHERE series_path = ?`
+        )
+        .run(customTitle, author, year, status, newSeriesPath)
+
+      this.db.prepare('DELETE FROM series WHERE series_path = ?').run(oldPath)
+      this.recomputeSeriesAuto(newSeriesPath)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.rebuildKnownImages()
+    return { ok: true, movedVolumes: oldComics.length }
+  }
+
+  private mergeVolumeBookmarks(fromPath: string, toPath: string): void {
+    const oldBookmarks = this.db
+      .prepare(
+        `SELECT page_index, locator, label, created_at
+         FROM bookmarks WHERE volume_path = ?`
+      )
+      .all(fromPath) as unknown as BookmarkRow[]
+    if (oldBookmarks.length === 0) return
+    const targetBookmarks = this.db
+      .prepare('SELECT page_index, locator FROM bookmarks WHERE volume_path = ?')
+      .all(toPath) as unknown as { page_index: number; locator: string | null }[]
+    const pageKeys = new Set<number>()
+    const locatorKeys = new Set<string>()
+    for (const bookmark of targetBookmarks) {
+      if (bookmark.locator === null) pageKeys.add(bookmark.page_index)
+      else locatorKeys.add(bookmark.locator)
+    }
+    const insert = this.db.prepare(
+      `INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    for (const bookmark of oldBookmarks) {
+      // The schema only allows one bookmark per page (no locator) and one per
+      // locator; dedupe by (page_index, locator) while preserving both sides.
+      if (bookmark.locator === null) {
+        if (pageKeys.has(bookmark.page_index)) continue
+        pageKeys.add(bookmark.page_index)
+      } else {
+        if (locatorKeys.has(bookmark.locator)) continue
+        locatorKeys.add(bookmark.locator)
+      }
+      insert.run(
+        toPath,
+        bookmark.page_index,
+        bookmark.locator,
+        bookmark.label,
+        bookmark.created_at
+      )
+    }
+  }
+
   private hasSeriesRelinkConflict(
     oldPath: string,
     newSeriesPath: string,
@@ -1829,9 +2176,9 @@ export class LibraryStore {
         .prepare('DELETE FROM comics WHERE folder_path = ? AND is_missing = 1')
         .run(folderPath)
       removed = Number(result.changes) > 0
-      if (removed) {
-        this.deleteEmptySeries()
-        if (seriesPath) this.recomputeSeriesAuto(seriesPath)
+      if (removed && seriesPath) {
+        this.deleteSeriesIfNoVolumes(seriesPath)
+        this.recomputeSeriesAuto(seriesPath)
       }
       this.db.exec('COMMIT')
     } catch (error) {
@@ -1854,7 +2201,7 @@ export class LibraryStore {
       const result = this.db.prepare('DELETE FROM comics WHERE is_missing = 1').run()
       removed = Number(result.changes)
       if (removed > 0) {
-        this.deleteEmptySeries()
+        this.deleteEmptySeriesAmong(seriesPaths)
         for (const seriesPath of seriesPaths) {
           this.recomputeSeriesAuto(seriesPath)
         }
