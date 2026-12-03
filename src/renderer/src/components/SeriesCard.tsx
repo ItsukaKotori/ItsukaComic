@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, type MouseEvent, type ReactNode } from 'react'
 import { ArrowRight, BookOpen, ChevronDown, Pencil } from 'lucide-react'
 import type { ComicSummary, SeriesSummary } from '@shared/types'
 import {
@@ -237,19 +237,52 @@ export function SeriesCard({
             )}
           </button>
         )}
-        {(total > 1 || someMissing) && onOpenVolumes && (
-          <button
-            type="button"
-            onClick={event =>
-              onOpenVolumes(stackRef.current ?? event.currentTarget, event.currentTarget)
-            }
-            className="flex items-center gap-1 px-1 py-0.5 text-[10px] text-muted transition-colors hover:text-tea"
-          >
-            {someMissing ? '管理卷' : `全部 ${total} 卷`}
-            <ChevronDown aria-hidden="true" strokeWidth={2} className="size-3" />
-          </button>
-        )}
+        <VolumeActionRow
+          label={someMissing ? '管理卷' : `全部 ${total} 卷`}
+          reserved={!(total > 1 || someMissing) || !onOpenVolumes}
+          onOpen={
+            onOpenVolumes
+              ? event =>
+                  onOpenVolumes(
+                    stackRef.current ?? event.currentTarget,
+                    event.currentTarget
+                  )
+              : undefined
+          }
+        />
       </div>
     </div>
+  )
+}
+
+/**
+ * The action row is the same element in every card, including the invisible
+ * reserve used by single-volume series. Virtualized rows stay uniform without
+ * duplicating the real button's typography and padding in another component.
+ */
+function VolumeActionRow({
+  label,
+  reserved,
+  onOpen
+}: {
+  label: string
+  reserved: boolean
+  onOpen?: (event: MouseEvent<HTMLButtonElement>) => void
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      disabled={reserved}
+      aria-hidden={reserved || undefined}
+      tabIndex={reserved ? -1 : undefined}
+      onClick={reserved ? undefined : onOpen}
+      className={cn(
+        'flex items-center gap-1 px-1 py-0.5 text-[10px]',
+        reserved ? 'invisible' : 'text-muted transition-colors hover:text-tea'
+      )}
+    >
+      {label}
+      <ChevronDown aria-hidden="true" strokeWidth={2} className="size-3" />
+    </button>
   )
 }

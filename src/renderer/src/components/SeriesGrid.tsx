@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { VirtuosoGrid } from 'react-virtuoso'
 import type { SeriesSummary } from '@shared/types'
-import { seriesHasMissing } from '@shared/seriesView'
 import { SeriesCard } from './SeriesCard'
 
 /** Below this count the plain CSS grid is cheaper than setting up virtualization. */
@@ -25,25 +24,9 @@ type SeriesGridProps = {
 }
 
 /**
- * SeriesCard renders the "全部 N 卷" row only for multi-volume or missing
- * series. VirtuosoGrid assumes every row has the same height, so single-volume
- * cards reserve the same row with an invisible stand-in.
+ * SeriesCard always renders the same volume-action row, invisible when there
+ * is no action, so VirtuosoGrid rows share one height.
  */
-function VolumeActionSpacer({ count }: { count: number }): ReactNode {
-  return (
-    <span
-      aria-hidden="true"
-      className="invisible mt-1.5 flex items-center gap-1 px-1 py-0.5 text-[10px]"
-    >
-      全部 {count} 卷
-    </span>
-  )
-}
-
-function hasVolumeAction(series: SeriesSummary): boolean {
-  return series.volumes.length > 1 || seriesHasMissing(series)
-}
-
 export function SeriesGrid({
   series,
   scrollParent,
@@ -85,12 +68,7 @@ export function SeriesGrid({
         customScrollParent={scrollParent}
         computeItemKey={(_, item) => item.seriesPath}
         itemContent={(_, item) => (
-          <div className="flex flex-col">
-            {card(item)}
-            {!hasVolumeAction(item) && (
-              <VolumeActionSpacer count={item.volumes.length} />
-            )}
-          </div>
+          <div className="flex flex-col">{card(item)}</div>
         )}
         listClassName={GRID_CLASS}
         itemClassName="min-w-0"
