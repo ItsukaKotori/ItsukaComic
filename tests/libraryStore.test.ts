@@ -2539,6 +2539,23 @@ describe('volume metadata aggregation', () => {
     store.close()
   })
 
+  it('keeps the per-volume 30-tag cap', () => {
+    const store = new LibraryStore(dbFile)
+    const tags = Array.from({ length: 35 }, (_, index) => `Volume ${index}`)
+    store.applyScan(
+      [
+        scanned('/r/Series/Vol1', ['/r/Series/Vol1/1.webp'], '/r/Series', {
+          metadata: { year: null, author: '', tags }
+        })
+      ],
+      ['/r']
+    )
+
+    expect(comicTags(dbFile, '/r/Series/Vol1')).toHaveLength(30)
+    expect(store.getSeriesMetadata('/r/Series')!.autoTags).toHaveLength(30)
+    store.close()
+  })
+
   it('accepts more than 30 manual series tags', () => {
     const store = new LibraryStore(dbFile)
     store.applyScan(

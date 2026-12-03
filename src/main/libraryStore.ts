@@ -21,7 +21,7 @@ import { pageStepProgress } from '@shared/readerMath'
 import { naturalCompare } from '@shared/naturalSort'
 import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
 import { folderIdFor, relativeVolumePath, rewritePageRef } from './seriesIdentity'
-import { parseFolderYear } from './volumeMetadata'
+import { MAX_TAGS as MAX_TAGS_PER_VOLUME, parseFolderYear } from './volumeMetadata'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
@@ -897,7 +897,7 @@ export class LibraryStore {
   }
 
   private replaceComicTags(volumePath: string, names: string[]): void {
-    const normalized = normalizeTagNames(names)
+    const normalized = normalizeTagNames(names).slice(0, MAX_TAGS_PER_VOLUME)
     this.db.prepare('DELETE FROM comic_tags WHERE volume_path = ?').run(volumePath)
     const insert = this.db.prepare(
       'INSERT OR IGNORE INTO comic_tags(volume_path, tag_id) VALUES (?, ?)'
