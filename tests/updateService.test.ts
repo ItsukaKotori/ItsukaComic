@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { writeFileSync } from 'fs'
+import { createHash } from 'crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync
+} from 'fs'
 import { join } from 'path'
 import { makeTempRoot } from './helpers/fixtures'
 import { UpdateStateStore, type CachedUpdate } from '../src/main/updateState'
@@ -21,6 +29,28 @@ const RELEASE_URL =
   'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.1'
 const ZIP_URL = `https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.3.1/${ZIP_NAME}`
 const SHA_URL = `${ZIP_URL}.sha256`
+
+const REFRESHED_TAG = 'v0.3.2'
+const REFRESHED_RELEASE_URL =
+  'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.2'
+const REFRESHED_ZIP_URL = `https://github.com/ItsukaKotori/ItsukaComic/releases/download/${REFRESHED_TAG}/${ZIP_NAME}`
+const REFRESHED_SHA_URL = `${REFRESHED_ZIP_URL}.sha256`
+const REFRESHED_PUBLIC_RELEASE = {
+  version: '0.3.2',
+  tag: REFRESHED_TAG,
+  name: 'ItsukaComic 0.3.2',
+  releaseUrl: REFRESHED_RELEASE_URL,
+  publishedAt: '2026-12-01T08:00:00Z',
+  assetName: ZIP_NAME,
+  checksumName: SHA_NAME
+}
+
+const ZIP_BYTES = Buffer.from(
+  'PK fake ItsukaComic update package contents for download tests'
+)
+const REFRESHED_ZIP_BYTES = Buffer.from(
+  'PK refreshed ItsukaComic update package contents for download tests'
+)
 
 const PUBLIC_RELEASE = {
   version: '0.3.1',
@@ -127,6 +157,70 @@ function makeService(
     packaged: true,
     ...overrides
   })
+}
+
+function refreshedPayload(): Record<string, unknown> {
+  return releasePayload({
+    tag_name: REFRESHED_TAG,
+    name: REFRESHED_PUBLIC_RELEASE.name,
+    html_url: REFRESHED_RELEASE_URL,
+    published_at: REFRESHED_PUBLIC_RELEASE.publishedAt,
+    assets: [
+      { name: ZIP_NAME, browser_download_url: REFRESHED_ZIP_URL },
+      { name: SHA_NAME, browser_download_url: REFRESHED_SHA_URL }
+    ]
+  })
+}
+
+function sha256Of(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function checksumResponse(bytes: Buffer): Response {
+  return new Response(`${sha256Of(bytes)}  ${ZIP_NAME}\n`, { status: 200 })
+}
+
+function zipResponse(bytes: Buffer): Response {
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: { 'content-length': String(bytes.byteLength) }
+  })
+}
+
+function downloadPath(tag: string): string {
+  return join(root, 'downloads', `ItsukaComic-${tag}-mac-arm64.zip`)
+}
+
+function listing(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).sort() : []
+}
+
+interface SlowZip {
+  response: Response
+}
+
+function slowZipResponse(firstChunk: Buffer): SlowZip {
+  let sent = false
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sent) {
+        sent = true
+        controller.enqueue(new Uint8Array(firstChunk))
+      }
+      return new Promise<void>(() => {})
+    }
+  })
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { 'content-length': String(firstChunk.byteLength + 1) }
+    })
+  }
+}
+
+function advancingNow(): () => Date {
+  let offset = 0
+  return () => new Date(NOW.getTime() + (offset += 1000))
 }
 
 describe('UpdateService status', () => {
@@ -670,5 +764,482 @@ describe('UpdateService settings and lifecycle', () => {
       currentVersion: '0.3.0',
       autoCheck: false
     })
+  })
+})
+
+describe('UpdateService.download', () => {
+  it('downloads, verifies, reveals, and reports the downloaded file', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const revealed: string[] = []
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      zipResponse(ZIP_BYTES)
+    )
+    const service = makeService(impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+
+    const status = await service.download()
+
+    const target = downloadPath('v0.3.1')
+    expect(status.phase).toBe('downloaded')
+    expect(status.downloaded).toEqual({ tag: 'v0.3.1', path: target })
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(status.error).toBeUndefined()
+    expect(existsSync(target)).toBe(true)
+    expect(statSync(target).size).toBe(ZIP_BYTES.byteLength)
+    expect(readFileSync(target).equals(ZIP_BYTES)).toBe(true)
+    expect(sha256Of(readFileSync(target))).toBe(sha256Of(ZIP_BYTES))
+    expect(existsSync(`${target}.part`)).toBe(false)
+    expect(revealed).toEqual([target])
+    expect(calls.map(call => call.url)).toEqual([SHA_URL, ZIP_URL])
+    expect(calls[1].init?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('emits progress with received bytes and content-length', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      zipResponse(ZIP_BYTES)
+    )
+    const service = makeService(impl)
+    const progress: Array<{
+      fileName: string
+      received: number
+      total: number | null
+    }> = []
+    service.onChange(status => {
+      if (status.download) progress.push({ ...status.download })
+    })
+
+    await service.download()
+
+    expect(progress.length).toBeGreaterThanOrEqual(2)
+    expect(progress[0]).toEqual({
+      fileName: 'ItsukaComic-v0.3.1-mac-arm64.zip',
+      received: 0,
+      total: null
+    })
+    expect(progress[progress.length - 1]).toEqual({
+      fileName: 'ItsukaComic-v0.3.1-mac-arm64.zip',
+      received: ZIP_BYTES.byteLength,
+      total: ZIP_BYTES.byteLength
+    })
+    for (let index = 1; index < progress.length; index++) {
+      expect(progress[index].received).toBeGreaterThanOrEqual(
+        progress[index - 1].received
+      )
+    }
+  })
+
+  it('leaves total null when content-length is unavailable', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response(new Uint8Array(ZIP_BYTES), { status: 200 })
+    )
+    const service = makeService(impl)
+    const progress: Array<{ received: number; total: number | null }> = []
+    service.onChange(status => {
+      if (status.download) {
+        progress.push({
+          received: status.download.received,
+          total: status.download.total
+        })
+      }
+    })
+
+    await service.download()
+
+    expect(progress[progress.length - 1]).toEqual({
+      received: ZIP_BYTES.byteLength,
+      total: null
+    })
+  })
+
+  it('returns an existing download for the same tag without fetching again', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const revealed: string[] = []
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      zipResponse(ZIP_BYTES)
+    )
+    const service = makeService(impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+
+    const first = await service.download()
+    const second = await service.download()
+
+    expect(second).toEqual(first)
+    expect(second.phase).toBe('downloaded')
+    expect(calls).toHaveLength(2)
+    expect(revealed).toEqual([downloadPath('v0.3.1')])
+    expect(listing(join(root, 'downloads'))).toEqual([
+      'ItsukaComic-v0.3.1-mac-arm64.zip'
+    ])
+  })
+
+  it('reports no downloadable update when latest is missing', async () => {
+    const { impl, calls } = fakeFetch()
+    const service = makeService(impl)
+    const events: UpdateStatus[] = []
+    service.onChange(status => events.push(status))
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('error')
+    expect(status.error).toBe('当前没有可下载的更新')
+    expect(status.latest).toBeUndefined()
+    expect(status.download).toBeUndefined()
+    expect(status.downloaded).toBeUndefined()
+    expect(calls).toHaveLength(0)
+    expect(events).toHaveLength(1)
+  })
+
+  it('rejects a checksum mismatch and keeps the available release', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const tampered = Buffer.from('tampered update package')
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      zipResponse(tampered)
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件校验失败')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(status.downloaded).toBeUndefined()
+    expect(calls).toHaveLength(2)
+    expect(listing(join(root, 'downloads'))).toEqual([])
+    expect(existsSync(downloadPath('v0.3.1'))).toBe(false)
+  })
+
+  it.each([
+    ['a missing checksum asset', 404],
+    ['an unparseable checksum body', 200]
+  ])(
+    'reports invalid checksum information for %s without downloading the zip',
+    async (_label, checksumStatus) => {
+      writeState({ latest: CACHED_RELEASE })
+      const checksum =
+        checksumStatus === 200
+          ? new Response('no hash in this file', { status: 200 })
+          : new Response('missing', { status: checksumStatus })
+      const { impl, calls } = fakeFetch(checksum)
+      const service = makeService(impl)
+
+      const status = await service.download()
+
+      expect(status.phase).toBe('available')
+      expect(status.error).toBe('更新文件校验信息无效')
+      expect(status.latest).toEqual(PUBLIC_RELEASE)
+      expect(status.download).toBeUndefined()
+      expect(status.downloaded).toBeUndefined()
+      expect(calls.map(call => call.url)).toEqual([SHA_URL])
+      expect(listing(join(root, 'downloads'))).toEqual([])
+    }
+  )
+
+  it('re-queries the latest release once and retries with refreshed URLs', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const revealed: string[] = []
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response('gone', { status: 404 }),
+      jsonResponse(refreshedPayload()),
+      checksumResponse(REFRESHED_ZIP_BYTES),
+      zipResponse(REFRESHED_ZIP_BYTES)
+    )
+    const service = makeService(impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+
+    const status = await service.download()
+
+    const target = downloadPath(REFRESHED_TAG)
+    expect(calls.map(call => call.url)).toEqual([
+      SHA_URL,
+      ZIP_URL,
+      API_URL,
+      REFRESHED_SHA_URL,
+      REFRESHED_ZIP_URL
+    ])
+    expect(status.phase).toBe('downloaded')
+    expect(status.latest).toEqual(REFRESHED_PUBLIC_RELEASE)
+    expect(status.downloaded).toEqual({ tag: REFRESHED_TAG, path: target })
+    expect(status.error).toBeUndefined()
+    expect(readFileSync(target).equals(REFRESHED_ZIP_BYTES)).toBe(true)
+    expect(revealed).toEqual([target])
+  })
+
+  it('reports a stale update when the refreshed lookup fails', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const opened: string[] = []
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response('gone', { status: 404 }),
+      new Error('offline')
+    )
+    const service = makeService(impl, {
+      openExternal: async url => {
+        opened.push(url)
+      }
+    })
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件已失效，请重新检查更新')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(calls).toHaveLength(3)
+    expect(opened).toEqual([RELEASE_URL])
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('reports a stale update when the refreshed retry still returns 404', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const opened: string[] = []
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response('gone', { status: 404 }),
+      jsonResponse(releasePayload()),
+      new Response('gone', { status: 404 })
+    )
+    const service = makeService(impl, {
+      openExternal: async url => {
+        opened.push(url)
+      }
+    })
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件已失效，请重新检查更新')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(calls.map(call => call.url)).toEqual([
+      SHA_URL,
+      ZIP_URL,
+      API_URL,
+      ZIP_URL
+    ])
+    expect(opened).toEqual([RELEASE_URL])
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('reports a GitHub HTTP error for a non-404 zip response', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response('server error', { status: 500 })
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('GitHub 返回 HTTP 500')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(calls).toHaveLength(2)
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('reports a download failure when the zip request rejects', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Error('offline')
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件下载失败')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('reports a download failure when the zip response has no body', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response(null, { status: 200 })
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件下载失败')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('cancels a slow stream, removes the part file, and keeps the release', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { response } = slowZipResponse(
+      Buffer.from('partial download bytes')
+    )
+    const { impl } = fakeFetch(checksumResponse(ZIP_BYTES), response)
+    const service = makeService(impl, { now: advancingNow() })
+    const events: UpdateStatus[] = []
+    let notifyStreamed: () => void = () => {}
+    const streamed = new Promise<void>(resolve => {
+      notifyStreamed = resolve
+    })
+    service.onChange(status => {
+      events.push(status)
+      if (status.download && status.download.received > 0) notifyStreamed()
+    })
+
+    const pending = service.download()
+    await streamed
+    service.cancel()
+    const status = await pending
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBeUndefined()
+    expect(status.download).toBeUndefined()
+    expect(status.downloaded).toBeUndefined()
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(events[events.length - 1].phase).toBe('available')
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('shares one in-flight download between concurrent calls', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { response } = slowZipResponse(Buffer.from('partial bytes'))
+    const calls: FetchCall[] = []
+    let notifyZip: () => void = () => {}
+    const zipStarted = new Promise<void>(resolve => {
+      notifyZip = resolve
+    })
+    const impl: FetchLike = async (url, init) => {
+      calls.push({ url, init })
+      if (calls.length === 1) return checksumResponse(ZIP_BYTES)
+      notifyZip()
+      return response
+    }
+    const service = makeService(impl)
+
+    const first = service.download()
+    const second = service.download()
+    expect(second).toBe(first)
+
+    await zipStarted
+    service.cancel()
+    const [a, b] = await Promise.all([first, second])
+
+    expect(a).toEqual(b)
+    expect(a.phase).toBe('available')
+    expect(calls.map(call => call.url)).toEqual([SHA_URL, ZIP_URL])
+  })
+
+  it('adds -2 and -3 suffixes when target names already exist', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const downloads = join(root, 'downloads')
+    mkdirSync(downloads, { recursive: true })
+    const base = downloadPath('v0.3.1')
+    const second = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64-2.zip')
+    writeFileSync(base, 'existing download')
+    writeFileSync(second, 'existing second download')
+    const revealed: string[] = []
+    const { impl } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      zipResponse(ZIP_BYTES)
+    )
+    const service = makeService(impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+
+    const status = await service.download()
+
+    const third = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64-3.zip')
+    expect(status.downloaded).toEqual({ tag: 'v0.3.1', path: third })
+    expect(revealed).toEqual([third])
+    expect(readFileSync(base, 'utf8')).toBe('existing download')
+    expect(readFileSync(second, 'utf8')).toBe('existing second download')
+    expect(readFileSync(third).equals(ZIP_BYTES)).toBe(true)
+    expect(listing(downloads)).toEqual([
+      'ItsukaComic-v0.3.1-mac-arm64-2.zip',
+      'ItsukaComic-v0.3.1-mac-arm64-3.zip',
+      'ItsukaComic-v0.3.1-mac-arm64.zip'
+    ])
+  })
+
+  it('reveals the downloaded file and swallows reveal callback errors', async () => {
+    const revealed: string[] = []
+    const idle = makeService(fakeFetch().impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+    idle.showDownload()
+    expect(revealed).toEqual([])
+
+    writeState({ latest: CACHED_RELEASE })
+    const { impl } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      zipResponse(ZIP_BYTES)
+    )
+    const service = makeService(impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+    await service.download()
+    revealed.length = 0
+
+    service.showDownload()
+    expect(revealed).toEqual([downloadPath('v0.3.1')])
+
+    const failing = makeService(
+      fakeFetch(checksumResponse(ZIP_BYTES), zipResponse(ZIP_BYTES)).impl,
+      {
+        showItemInFolder: () => {
+          throw new Error('Finder failed')
+        }
+      }
+    )
+    const status = await failing.download()
+    expect(status.phase).toBe('downloaded')
+    expect(() => failing.showDownload()).not.toThrow()
+  })
+
+  it('removes stale part files on startup without touching final downloads', () => {
+    const downloads = join(root, 'downloads')
+    mkdirSync(downloads, { recursive: true })
+    const stalePart = join(downloads, 'ItsukaComic-v0.3.0-mac-arm64.zip.part')
+    const otherPart = join(downloads, 'notes.zip.part')
+    const finalFile = join(downloads, 'ItsukaComic-v0.3.0-mac-arm64.zip')
+    writeFileSync(stalePart, 'stale')
+    writeFileSync(otherPart, 'other')
+    writeFileSync(finalFile, 'final')
+    const { impl, calls } = fakeFetch()
+
+    const service = makeService(impl)
+
+    expect(existsSync(stalePart)).toBe(false)
+    expect(existsSync(otherPart)).toBe(true)
+    expect(existsSync(finalFile)).toBe(true)
+    expect(service.getStatus().phase).toBe('idle')
+    expect(calls).toHaveLength(0)
   })
 })

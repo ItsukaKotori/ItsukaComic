@@ -1,5 +1,19 @@
+import { createHash } from 'crypto'
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync
+} from 'fs'
+import { basename, join } from 'path'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
 import {
   isNewerVersion,
+  parseChecksum,
   parseVersion,
   type UpdateDownloaded,
   type UpdateDownloadProgress,
@@ -29,8 +43,11 @@ export interface UpdateServiceOptions {
 const DAY_MS = 24 * 60 * 60 * 1000
 const ZIP_ASSET_NAME = 'ItsukaComic-mac-arm64.zip'
 const SHA256_ASSET_NAME = `${ZIP_ASSET_NAME}.sha256`
+const PROGRESS_EMIT_MS = 200
 
 class CheckFailure extends Error {}
+class DownloadFailure extends Error {}
+class DownloadCancelled extends Error {}
 
 export class UpdateService {
   private readonly currentVersion: string
@@ -46,11 +63,14 @@ export class UpdateService {
   private phase: UpdatePhase = 'idle'
   private autoCheck: boolean
   private latest: CachedUpdate | null = null
-  private download: UpdateDownloadProgress | null = null
+  private downloadProgress: UpdateDownloadProgress | null = null
   private downloaded: UpdateDownloaded | null = null
   private error: string | undefined
   private listeners = new Set<(status: UpdateStatus) => void>()
   private inflight: Promise<UpdateStatus> | null = null
+  private downloadInflight: Promise<UpdateStatus> | null = null
+  private downloadController: AbortController | null = null
+  private activeSource: Readable | null = null
 
   constructor(options: UpdateServiceOptions) {
     this.currentVersion = options.currentVersion
@@ -74,6 +94,8 @@ export class UpdateService {
     } else if (parseTimestamp(cached.lastCheckAt) !== null) {
       this.phase = 'up-to-date'
     }
+
+    this.cleanupStaleParts()
   }
 
   getStatus(): UpdateStatus {
@@ -85,8 +107,8 @@ export class UpdateService {
     if (this.latest) {
       status.latest = toPublicRelease(this.latest)
     }
-    if (this.download) {
-      status.download = { ...this.download }
+    if (this.downloadProgress) {
+      status.download = { ...this.downloadProgress }
     }
     if (this.downloaded) {
       status.downloaded = { ...this.downloaded }
@@ -116,6 +138,54 @@ export class UpdateService {
     })
     this.inflight = tracked
     return tracked
+  }
+
+  download(): Promise<UpdateStatus> {
+    if (this.downloadInflight) return this.downloadInflight
+
+    const release = this.latest
+    if (release && this.downloaded?.tag === release.tag) {
+      return Promise.resolve(this.getStatus())
+    }
+
+    if (!release) {
+      this.error = '当前没有可下载的更新'
+      this.phase = this.completedPhase()
+      this.emit()
+      return Promise.resolve(this.getStatus())
+    }
+
+    const controller = new AbortController()
+    this.downloadController = controller
+    const running = this.runDownload(release, controller)
+    const tracked = running.finally(() => {
+      if (this.downloadInflight === tracked) {
+        this.downloadInflight = null
+        this.downloadController = null
+        this.activeSource = null
+      }
+    })
+    this.downloadInflight = tracked
+    return tracked
+  }
+
+  cancel(): void {
+    const controller = this.downloadController
+    if (!controller) return
+    controller.abort()
+    const source = this.activeSource
+    if (source) {
+      try {
+        source.destroy(new Error('download cancelled'))
+      } catch {
+        // The stream may already be closed; cancellation still succeeds.
+      }
+    }
+  }
+
+  showDownload(): void {
+    if (!this.downloaded) return
+    this.revealInFolder(this.downloaded.path)
   }
 
   async setAutoCheck(enabled: boolean): Promise<UpdateStatus> {
@@ -194,6 +264,341 @@ export class UpdateService {
     }
 
     return parseRelease(payload)
+  }
+
+  private async runDownload(
+    initialRelease: CachedUpdate,
+    controller: AbortController
+  ): Promise<UpdateStatus> {
+    const signal = controller.signal
+    let release = initialRelease
+    let checksumUrl = release.sha256Url
+    let expectedHash: string
+    let targetPath: string
+
+    try {
+      mkdirSync(this.downloadsDir, { recursive: true })
+      targetPath = resolveDownloadTarget(this.downloadsDir, release.tag)
+    } catch {
+      return this.finishDownloadFailure('更新文件下载失败', null)
+    }
+    let partPath = `${targetPath}.part`
+
+    this.error = undefined
+    this.phase = 'downloading'
+    this.downloadProgress = {
+      fileName: basename(targetPath),
+      received: 0,
+      total: null
+    }
+    this.emit()
+
+    try {
+      expectedHash = await this.fetchChecksum(checksumUrl, signal)
+    } catch (error) {
+      if (signal.aborted) return this.finishDownloadCancelled(partPath)
+      return this.finishDownloadFailure(
+        error instanceof DownloadFailure
+          ? error.message
+          : '更新文件下载失败',
+        partPath
+      )
+    }
+
+    if (!isHttpsUrl(release.zipUrl)) {
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    }
+
+    let response: Response
+    try {
+      response = await raceAbort(
+        this.fetchImpl(release.zipUrl, { signal }),
+        signal
+      )
+    } catch {
+      if (signal.aborted) return this.finishDownloadCancelled(partPath)
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    }
+
+    if (response.status === 404) {
+      let refreshed: CachedUpdate
+      try {
+        refreshed = await raceAbort(this.fetchLatestRelease(), signal)
+      } catch {
+        if (signal.aborted) return this.finishDownloadCancelled(partPath)
+        return this.finishDownloadStale(partPath)
+      }
+      if (signal.aborted) return this.finishDownloadCancelled(partPath)
+
+      if (this.downloaded && this.downloaded.tag !== refreshed.tag) {
+        this.downloaded = null
+      }
+      this.latest = refreshed
+      release = refreshed
+
+      if (release.tag !== initialRelease.tag) {
+        targetPath = resolveDownloadTarget(this.downloadsDir, release.tag)
+        partPath = `${targetPath}.part`
+        if (this.downloadProgress) {
+          this.downloadProgress = {
+            fileName: basename(targetPath),
+            received: 0,
+            total: null
+          }
+        }
+      }
+
+      if (release.sha256Url !== checksumUrl) {
+        checksumUrl = release.sha256Url
+        try {
+          expectedHash = await this.fetchChecksum(checksumUrl, signal)
+        } catch (error) {
+          if (signal.aborted) return this.finishDownloadCancelled(partPath)
+          return this.finishDownloadFailure(
+            error instanceof DownloadFailure
+              ? error.message
+              : '更新文件下载失败',
+            partPath
+          )
+        }
+      }
+
+      if (!isHttpsUrl(release.zipUrl)) {
+        return this.finishDownloadFailure('更新文件下载失败', partPath)
+      }
+
+      try {
+        response = await raceAbort(
+          this.fetchImpl(release.zipUrl, { signal }),
+          signal
+        )
+      } catch {
+        if (signal.aborted) return this.finishDownloadCancelled(partPath)
+        return this.finishDownloadFailure('更新文件下载失败', partPath)
+      }
+
+      if (response.status === 404) {
+        return this.finishDownloadStale(partPath)
+      }
+    }
+
+    if (!response.ok) {
+      return this.finishDownloadFailure(
+        `GitHub 返回 HTTP ${response.status}`,
+        partPath
+      )
+    }
+
+    const body = response.body
+    if (!body) {
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    }
+
+    const total = parseContentLength(
+      response.headers.get('content-length')
+    )
+    if (this.downloadProgress) {
+      this.downloadProgress = { ...this.downloadProgress, total }
+    }
+
+    let source: Readable
+    try {
+      source = Readable.fromWeb(
+        body as unknown as import('stream/web').ReadableStream
+      )
+    } catch {
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    }
+    this.activeSource = source
+    let received = 0
+    let lastProgressAt = this.now().getTime()
+    const counter = new Transform({
+      transform: (chunk: Buffer, _encoding, callback) => {
+        received += chunk.length
+        const current = this.now().getTime()
+        if (current - lastProgressAt >= PROGRESS_EMIT_MS) {
+          lastProgressAt = current
+          this.publishProgress(received, total)
+        }
+        callback(null, chunk)
+      }
+    })
+
+    try {
+      await raceAbort(
+        pipeline(source, counter, createWriteStream(partPath)),
+        signal
+      )
+    } catch {
+      try {
+        source.destroy()
+      } catch {
+        // The source may already be closed.
+      }
+      if (signal.aborted) return this.finishDownloadCancelled(partPath)
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    } finally {
+      if (this.activeSource === source) this.activeSource = null
+    }
+
+    if (signal.aborted) return this.finishDownloadCancelled(partPath)
+    this.publishProgress(received, total)
+
+    let actualHash: string
+    try {
+      actualHash = await hashFile(partPath)
+    } catch {
+      if (signal.aborted) return this.finishDownloadCancelled(partPath)
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    }
+
+    if (signal.aborted) return this.finishDownloadCancelled(partPath)
+    if (actualHash !== expectedHash) {
+      return this.finishDownloadFailure('更新文件校验失败', partPath)
+    }
+
+    try {
+      renameSync(partPath, targetPath)
+    } catch {
+      return this.finishDownloadFailure('更新文件下载失败', partPath)
+    }
+
+    this.downloaded = { tag: release.tag, path: targetPath }
+    this.latest = release
+    this.downloadProgress = null
+    this.phase = 'downloaded'
+    this.error = undefined
+    this.emit()
+    this.revealInFolder(targetPath)
+    return this.getStatus()
+  }
+
+  private async fetchChecksum(
+    url: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    if (!isHttpsUrl(url)) {
+      throw new DownloadFailure('更新文件校验信息无效')
+    }
+
+    let response: Response
+    try {
+      response = await raceAbort(this.fetchImpl(url, { signal }), signal)
+    } catch (error) {
+      if (error instanceof DownloadCancelled) throw error
+      throw new DownloadFailure('更新文件下载失败')
+    }
+
+    if (!response.ok) {
+      throw new DownloadFailure('更新文件校验信息无效')
+    }
+
+    let text: string
+    try {
+      text = await raceAbort(response.text(), signal)
+    } catch (error) {
+      if (error instanceof DownloadCancelled) throw error
+      throw new DownloadFailure('更新文件校验信息无效')
+    }
+
+    const checksum = parseChecksum(text)
+    if (!checksum) {
+      throw new DownloadFailure('更新文件校验信息无效')
+    }
+    return checksum
+  }
+
+  private finishDownloadFailure(
+    message: string,
+    partPath: string | null
+  ): UpdateStatus {
+    this.removePart(partPath)
+    this.downloadProgress = null
+    this.error = message
+    this.phase = this.completedPhase()
+    this.emit()
+    return this.getStatus()
+  }
+
+  private finishDownloadCancelled(partPath: string | null): UpdateStatus {
+    this.removePart(partPath)
+    this.downloadProgress = null
+    this.error = undefined
+    this.phase = this.completedPhase()
+    this.emit()
+    return this.getStatus()
+  }
+
+  private finishDownloadStale(partPath: string | null): UpdateStatus {
+    this.removePart(partPath)
+    this.downloadProgress = null
+    this.error = '更新文件已失效，请重新检查更新'
+    this.phase = this.completedPhase()
+    this.emit()
+    const releaseUrl = this.latest?.releaseUrl
+    if (releaseUrl) this.openReleasePage(releaseUrl)
+    return this.getStatus()
+  }
+
+  private publishProgress(received: number, total: number | null): void {
+    if (!this.downloadProgress) return
+    this.downloadProgress = { ...this.downloadProgress, received, total }
+    this.emit()
+  }
+
+  private removePart(partPath: string | null): void {
+    if (!partPath) return
+    try {
+      rmSync(partPath, { force: true })
+    } catch {
+      // Cleanup is best-effort; the download result is already decided.
+    }
+  }
+
+  private revealInFolder(path: string): void {
+    if (!this.showItemInFolder) return
+    try {
+      this.showItemInFolder(path)
+    } catch {
+      // Finder reveal must not fail the download.
+    }
+  }
+
+  private openReleasePage(url: string): void {
+    const opener = this.openExternal
+    if (!opener) return
+    try {
+      void opener(url).catch(() => {
+        // Best-effort fallback; the stale error is already visible.
+      })
+    } catch {
+      // A synchronous opener failure must not break the download result.
+    }
+  }
+
+  private cleanupStaleParts(): void {
+    let entries: string[]
+    try {
+      entries = readdirSync(this.downloadsDir)
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.startsWith('ItsukaComic-') || !entry.endsWith('.zip.part')) {
+        continue
+      }
+      try {
+        rmSync(join(this.downloadsDir, entry), { force: true })
+      } catch {
+        // Startup cleanup is best-effort.
+      }
+    }
+  }
+
+  private completedPhase(): UpdatePhase {
+    if (this.downloaded) return 'downloaded'
+    if (this.latest) return 'available'
+    return 'error'
   }
 
   private applyRelease(release: CachedUpdate): void {
@@ -337,4 +742,54 @@ function toPublicRelease(release: CachedUpdate): UpdateRelease {
     assetName: release.assetName,
     checksumName: release.checksumName
   }
+}
+
+function resolveDownloadTarget(dir: string, tag: string): string {
+  const safeTag = tag.replace(/[^A-Za-z0-9._-]+/g, '-')
+  const basePath = join(dir, `ItsukaComic-${safeTag}-mac-arm64.zip`)
+  if (!existsSync(basePath)) return basePath
+
+  for (let suffix = 2; ; suffix++) {
+    const candidate = join(
+      dir,
+      `ItsukaComic-${safeTag}-mac-arm64-${suffix}.zip`
+    )
+    if (!existsSync(candidate)) return candidate
+  }
+}
+
+function parseContentLength(value: string | null): number | null {
+  if (value === null) return null
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+async function hashFile(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk)
+  }
+  return hash.digest('hex')
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DownloadCancelled())
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort)
+      reject(new DownloadCancelled())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
 }
