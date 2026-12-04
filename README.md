@@ -141,7 +141,7 @@ open /Applications/ItsukaComic.app
 
 - 启动时最多每 24 小时检查一次 GitHub 最新 Release；默认开启，可在设置里关闭，也可手动「检查更新」。
 - 发现新版本时设置入口显示提示点；先提示，不自动下载。
-- 下载 `ItsukaComic-mac-arm64.zip` 和对应的 `.sha256`，校验通过后在 Finder 中显示。
+- 点「下载更新」后，从 Release 下载 `ItsukaComic-mac-arm64.zip` 和对应的 `.sha256`（本地文件名包含版本号），校验通过后在 Finder 中显示。
 - 不会自动安装：退出应用，解压 zip，用新的 `ItsukaComic.app` 替换「应用程序」里的旧版本。
 - 当前为 ad-hoc 签名，无法自动替换自身；从 v0.3.0 升级需要手动安装一次 v0.3.1。
 
@@ -196,12 +196,12 @@ npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
 - `ITSUKA_DATA_DIR=/path/to/data`：使用独立数据目录，避免污染真实书架。
 - `ITSUKA_UPDATE_CURRENT_VERSION=0.2.0`：仅开发模式生效，覆盖当前版本号以测试更新界面。
 
-CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 tag 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 zip 和校验文件发布到 Release。
+CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 Release 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 zip 和校验文件发布到 Release。
 
 ## 已知限制
 
 - 仅提供 macOS arm64 构建。
-- 更新为半自动：自动检查、下载、校验并在 Finder 中显示，替换应用仍需手动完成，暂不支持自动安装。
+- 更新为半自动：自动检查；点「下载更新」后，下载、校验和 Finder 定位自动完成，替换应用仍需手动完成，暂不支持自动安装。
 - 当前 Release 使用 ad-hoc 签名，未使用 Developer ID 与 notarize；Gatekeeper 可能提示，更新也需要手动替换。
 - 不支持 CBZ/ZIP 入库、CBR/RAR/7z/TAR 直读、加密压缩包。
 - PDF 文本选择、搜索、OCR 暂不支持。
