@@ -923,31 +923,164 @@ describe('UpdateService.download', () => {
     expect(existsSync(downloadPath('v0.3.1'))).toBe(false)
   })
 
-  it.each([
-    ['a missing checksum asset', 404],
-    ['an unparseable checksum body', 200]
-  ])(
-    'reports invalid checksum information for %s without downloading the zip',
-    async (_label, checksumStatus) => {
-      writeState({ latest: CACHED_RELEASE })
-      const checksum =
-        checksumStatus === 200
-          ? new Response('no hash in this file', { status: 200 })
-          : new Response('missing', { status: checksumStatus })
-      const { impl, calls } = fakeFetch(checksum)
+  it('reports invalid checksum information for an unparseable body without downloading the zip', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl, calls } = fakeFetch(
+      new Response('no hash in this file', { status: 200 })
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件校验信息无效')
+    expect(status.latest).toEqual(PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(status.downloaded).toBeUndefined()
+    expect(calls.map(call => call.url)).toEqual([SHA_URL])
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('refreshes a missing checksum asset and downloads the refreshed release', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const revealed: string[] = []
+    const { impl, calls } = fakeFetch(
+      new Response('missing', { status: 404 }),
+      jsonResponse(refreshedPayload()),
+      checksumResponse(REFRESHED_ZIP_BYTES),
+      zipResponse(REFRESHED_ZIP_BYTES)
+    )
+    const service = makeService(impl, {
+      showItemInFolder: path => {
+        revealed.push(path)
+      }
+    })
+
+    const status = await service.download()
+
+    const target = downloadPath(REFRESHED_TAG)
+    expect(calls.map(call => call.url)).toEqual([
+      SHA_URL,
+      API_URL,
+      REFRESHED_SHA_URL,
+      REFRESHED_ZIP_URL
+    ])
+    expect(status.phase).toBe('downloaded')
+    expect(status.latest).toEqual(REFRESHED_PUBLIC_RELEASE)
+    expect(status.downloaded).toEqual({ tag: REFRESHED_TAG, path: target })
+    expect(status.download).toBeUndefined()
+    expect(status.error).toBeUndefined()
+    expect(readFileSync(target).equals(REFRESHED_ZIP_BYTES)).toBe(true)
+    expect(revealed).toEqual([target])
+    expect(readPersistedState().latest?.tag).toBe(REFRESHED_TAG)
+    expect(readPersistedState().lastCheckAt).toBe(NOW.toISOString())
+  })
+
+  it('re-fetches the checksum after a 404 even when the refreshed URL is unchanged', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { impl, calls } = fakeFetch(
+      new Response('missing', { status: 404 }),
+      jsonResponse(releasePayload({ name: 'rebuilt release' })),
+      checksumResponse(ZIP_BYTES),
+      zipResponse(ZIP_BYTES)
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+
+    expect(calls.map(call => call.url)).toEqual([
+      SHA_URL,
+      API_URL,
+      SHA_URL,
+      ZIP_URL
+    ])
+    expect(status.phase).toBe('downloaded')
+  })
+
+  it('reports a stale update when the zip retry after a checksum refresh is missing', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const opened: string[] = []
+    const { impl, calls } = fakeFetch(
+      new Response('missing', { status: 404 }),
+      jsonResponse(refreshedPayload()),
+      checksumResponse(REFRESHED_ZIP_BYTES),
+      new Response('gone', { status: 404 })
+    )
+    const service = makeService(impl, {
+      openExternal: async url => {
+        opened.push(url)
+      }
+    })
+
+    const status = await service.download()
+
+    expect(calls.map(call => call.url)).toEqual([
+      SHA_URL,
+      API_URL,
+      REFRESHED_SHA_URL,
+      REFRESHED_ZIP_URL
+    ])
+    expect(status.phase).toBe('available')
+    expect(status.error).toBe('更新文件已失效，请重新检查更新')
+    expect(status.latest).toEqual(REFRESHED_PUBLIC_RELEASE)
+    expect(status.download).toBeUndefined()
+    expect(opened).toEqual([REFRESHED_RELEASE_URL])
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it.each(['v0.3.0', 'v0.2.9'])(
+    'reports up to date when a missing checksum refreshes to %s',
+    async tag => {
+      writeState({
+        lastCheckAt: '2026-11-01T00:00:00.000Z',
+        latest: CACHED_RELEASE
+      })
+      const { impl, calls } = fakeFetch(
+        new Response('missing', { status: 404 }),
+        jsonResponse(releasePayload({ tag_name: tag }))
+      )
       const service = makeService(impl)
 
       const status = await service.download()
 
-      expect(status.phase).toBe('available')
-      expect(status.error).toBe('更新文件校验信息无效')
-      expect(status.latest).toEqual(PUBLIC_RELEASE)
-      expect(status.download).toBeUndefined()
+      expect(calls.map(call => call.url)).toEqual([SHA_URL, API_URL])
+      expect(status.phase).toBe('up-to-date')
+      expect(status.error).toBeUndefined()
+      expect(status.latest).toBeUndefined()
       expect(status.downloaded).toBeUndefined()
-      expect(calls.map(call => call.url)).toEqual([SHA_URL])
+      expect(status.download).toBeUndefined()
+      expect(readPersistedState().latest).toBeNull()
+      expect(readPersistedState().lastCheckAt).toBe(NOW.toISOString())
       expect(listing(join(root, 'downloads'))).toEqual([])
     }
   )
+
+  it('reports up to date when a missing zip refreshes to a non-newer release', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const opened: string[] = []
+    const { impl, calls } = fakeFetch(
+      checksumResponse(ZIP_BYTES),
+      new Response('gone', { status: 404 }),
+      jsonResponse(releasePayload({ tag_name: 'v0.3.0' }))
+    )
+    const service = makeService(impl, {
+      openExternal: async url => {
+        opened.push(url)
+      }
+    })
+
+    const status = await service.download()
+
+    expect(calls.map(call => call.url)).toEqual([SHA_URL, ZIP_URL, API_URL])
+    expect(status.phase).toBe('up-to-date')
+    expect(status.error).toBeUndefined()
+    expect(status.latest).toBeUndefined()
+    expect(status.downloaded).toBeUndefined()
+    expect(status.download).toBeUndefined()
+    expect(opened).toEqual([])
+    expect(readPersistedState().latest).toBeNull()
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
 
   it('re-queries the latest release once and retries with refreshed URLs', async () => {
     writeState({ latest: CACHED_RELEASE })
@@ -1118,6 +1251,181 @@ describe('UpdateService.download', () => {
     expect(status.downloaded).toBeUndefined()
     expect(status.latest).toEqual(PUBLIC_RELEASE)
     expect(events[events.length - 1].phase).toBe('available')
+    expect(listing(join(root, 'downloads'))).toEqual([])
+  })
+
+  it('does not run a GitHub check while a download is in flight', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { response } = slowZipResponse(Buffer.from('partial download bytes'))
+    const { impl, calls } = fakeFetch(checksumResponse(ZIP_BYTES), response)
+    const service = makeService(impl, { now: advancingNow() })
+    let notifyStreamed: () => void = () => {}
+    const streamed = new Promise<void>(resolve => {
+      notifyStreamed = resolve
+    })
+    service.onChange(status => {
+      if (status.download && status.download.received > 0) notifyStreamed()
+    })
+
+    const pending = service.download()
+    await streamed
+    const during = service.getStatus()
+    const checked = await service.check()
+
+    expect(calls.map(call => call.url)).toEqual([SHA_URL, ZIP_URL])
+    expect(checked.phase).toBe('downloading')
+    expect(checked.download).toEqual(during.download)
+    expect(service.getStatus().phase).toBe('downloading')
+    expect(service.getStatus().download).toEqual(during.download)
+
+    service.cancel()
+    const status = await pending
+
+    expect(status.phase).toBe('available')
+    expect(status.download).toBeUndefined()
+  })
+
+  it('waits for an in-flight check and downloads the release it finds', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const calls: FetchCall[] = []
+    let resolveRelease!: (response: Response) => void
+    let notifyCheck!: () => void
+    const checkStarted = new Promise<void>(resolve => {
+      notifyCheck = resolve
+    })
+    const impl: FetchLike = (url, init) => {
+      calls.push({ url, init })
+      if (calls.length === 1) {
+        notifyCheck()
+        return new Promise<Response>(resolve => {
+          resolveRelease = resolve
+        })
+      }
+      if (calls.length === 2) {
+        return Promise.resolve(checksumResponse(REFRESHED_ZIP_BYTES))
+      }
+      return Promise.resolve(zipResponse(REFRESHED_ZIP_BYTES))
+    }
+    const service = makeService(impl)
+
+    const checking = service.check()
+    await checkStarted
+    const downloading = service.download()
+    resolveRelease(jsonResponse(refreshedPayload()))
+
+    const status = await downloading
+    const checked = await checking
+
+    expect(calls.map(call => call.url)).toEqual([
+      API_URL,
+      REFRESHED_SHA_URL,
+      REFRESHED_ZIP_URL
+    ])
+    expect(checked.phase).toBe('available')
+    expect(status.phase).toBe('downloaded')
+    expect(status.latest).toEqual(REFRESHED_PUBLIC_RELEASE)
+    expect(status.downloaded).toEqual({
+      tag: REFRESHED_TAG,
+      path: downloadPath(REFRESHED_TAG)
+    })
+    expect(status.download).toBeUndefined()
+  })
+
+  it('reports no downloadable update when an awaited check is up to date', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const calls: FetchCall[] = []
+    let resolveRelease!: (response: Response) => void
+    let notifyCheck!: () => void
+    const checkStarted = new Promise<void>(resolve => {
+      notifyCheck = resolve
+    })
+    const impl: FetchLike = (url, init) => {
+      calls.push({ url, init })
+      if (calls.length === 1) {
+        notifyCheck()
+        return new Promise<Response>(resolve => {
+          resolveRelease = resolve
+        })
+      }
+      throw new Error('unexpected fetch')
+    }
+    const service = makeService(impl)
+
+    const checking = service.check()
+    await checkStarted
+    const downloading = service.download()
+    resolveRelease(jsonResponse(releasePayload({ tag_name: 'v0.3.0' })))
+
+    const status = await downloading
+    await checking
+
+    expect(calls.map(call => call.url)).toEqual([API_URL])
+    expect(status.phase).toBe('error')
+    expect(status.error).toBe('当前没有可下载的更新')
+    expect(status.latest).toBeUndefined()
+    expect(status.downloaded).toBeUndefined()
+    expect(status.download).toBeUndefined()
+  })
+
+  it('does not adopt a refreshed release after the download is cancelled', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const calls: FetchCall[] = []
+    let resolveRelease!: (response: Response) => void
+    let notifyApi!: () => void
+    const apiStarted = new Promise<void>(resolve => {
+      notifyApi = resolve
+    })
+    const impl: FetchLike = (url, init) => {
+      calls.push({ url, init })
+      if (calls.length === 1) {
+        return Promise.resolve(new Response('missing', { status: 404 }))
+      }
+      if (calls.length === 2) {
+        notifyApi()
+        return new Promise<Response>(resolve => {
+          resolveRelease = resolve
+        })
+      }
+      throw new Error('unexpected fetch')
+    }
+    const service = makeService(impl)
+
+    const pending = service.download()
+    await apiStarted
+    service.cancel()
+    resolveRelease(jsonResponse(refreshedPayload()))
+    const status = await pending
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(calls.map(call => call.url)).toEqual([SHA_URL, API_URL])
+    expect(status.phase).toBe('available')
+    expect(status.error).toBeUndefined()
+    expect(status.download).toBeUndefined()
+    expect(service.getStatus().latest).toEqual(PUBLIC_RELEASE)
+    expect(readPersistedState().latest?.tag).toBe('v0.3.1')
+  })
+
+  it('aborts an in-flight download when disposed', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const { response } = slowZipResponse(Buffer.from('partial bytes'))
+    const { impl } = fakeFetch(checksumResponse(ZIP_BYTES), response)
+    const service = makeService(impl, { now: advancingNow() })
+    let notifyStreamed: () => void = () => {}
+    const streamed = new Promise<void>(resolve => {
+      notifyStreamed = resolve
+    })
+    service.onChange(status => {
+      if (status.download && status.download.received > 0) notifyStreamed()
+    })
+
+    const pending = service.download()
+    await streamed
+    service.dispose()
+    const status = await pending
+
+    expect(status.phase).toBe('available')
+    expect(status.error).toBeUndefined()
+    expect(status.download).toBeUndefined()
     expect(listing(join(root, 'downloads'))).toEqual([])
   })
 

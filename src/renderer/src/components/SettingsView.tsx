@@ -307,7 +307,7 @@ export function SettingsView(props: {
                 <Button
                   variant="ghost"
                   className="h-8 gap-1.5 border border-line px-2.5 text-[10.5px]"
-                  disabled={checking}
+                  disabled={checking || downloading}
                   aria-busy={checking}
                   onClick={() => void update.check()}
                 >

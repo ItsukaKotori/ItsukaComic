@@ -47,6 +47,7 @@ const PROGRESS_EMIT_MS = 200
 
 class CheckFailure extends Error {}
 class DownloadFailure extends Error {}
+class DownloadAssetMissing extends DownloadFailure {}
 class DownloadCancelled extends Error {}
 
 export class UpdateService {
@@ -121,6 +122,7 @@ export class UpdateService {
 
   check(options?: { auto?: boolean }): Promise<UpdateStatus> {
     const auto = options?.auto === true
+    if (this.downloadInflight) return Promise.resolve(this.getStatus())
     if (this.inflight) return this.inflight
 
     if (auto) {
@@ -131,34 +133,25 @@ export class UpdateService {
       }
     }
 
-    const running = this.runCheck()
-    const tracked = running.then(status => {
+    const deferred = deferredStatus()
+    const tracked = deferred.promise.finally(() => {
       if (this.inflight === tracked) this.inflight = null
-      return status
     })
     this.inflight = tracked
+
+    const running = this.runCheck()
+    running.then(deferred.resolve, deferred.reject)
     return tracked
   }
 
   download(): Promise<UpdateStatus> {
     if (this.downloadInflight) return this.downloadInflight
 
-    const release = this.latest
-    if (release && this.downloaded?.tag === release.tag) {
-      return Promise.resolve(this.getStatus())
-    }
-
-    if (!release) {
-      this.error = '当前没有可下载的更新'
-      this.phase = this.completedPhase()
-      this.emit()
-      return Promise.resolve(this.getStatus())
-    }
-
     const controller = new AbortController()
     this.downloadController = controller
-    const running = this.runDownload(release, controller)
-    const tracked = running.finally(() => {
+
+    const deferred = deferredStatus()
+    const tracked = deferred.promise.finally(() => {
       if (this.downloadInflight === tracked) {
         this.downloadInflight = null
         this.downloadController = null
@@ -166,6 +159,9 @@ export class UpdateService {
       }
     })
     this.downloadInflight = tracked
+
+    const running = this.runDownloadWhenReady(controller)
+    running.then(deferred.resolve, deferred.reject)
     return tracked
   }
 
@@ -212,6 +208,7 @@ export class UpdateService {
   }
 
   dispose(): void {
+    this.cancel()
     this.listeners.clear()
   }
 
@@ -266,6 +263,69 @@ export class UpdateService {
     return parseRelease(payload)
   }
 
+  private async runDownloadWhenReady(
+    controller: AbortController
+  ): Promise<UpdateStatus> {
+    if (this.inflight) {
+      try {
+        await this.inflight
+      } catch {
+        // The check reports its own failure; re-read latest below.
+      }
+    }
+
+    if (controller.signal.aborted) {
+      return this.finishDownloadCancelled(null)
+    }
+
+    const release = this.latest
+    if (!release) {
+      this.error = '当前没有可下载的更新'
+      this.phase = this.completedPhase()
+      this.emit()
+      return this.getStatus()
+    }
+
+    if (this.downloaded?.tag === release.tag) {
+      return this.getStatus()
+    }
+
+    return this.runDownload(release, controller)
+  }
+
+  private async refreshLatest(): Promise<CachedUpdate | null> {
+    const controller = this.downloadController
+    const refreshed = await this.fetchLatestRelease()
+    if (controller?.signal.aborted) {
+      throw new DownloadCancelled()
+    }
+    const nowIso = this.now().toISOString()
+
+    if (!isNewerVersion(this.currentVersion, refreshed.version)) {
+      this.latest = null
+      this.downloaded = null
+      this.phase = 'up-to-date'
+      this.error = undefined
+      this.state.recordCheck(null, nowIso)
+      this.emit()
+      return null
+    }
+
+    if (this.downloaded && this.downloaded.tag !== refreshed.tag) {
+      this.downloaded = null
+    }
+    this.latest = refreshed
+    this.phase = this.downloadInflight
+      ? 'downloading'
+      : this.downloaded?.tag === refreshed.tag
+        ? 'downloaded'
+        : 'available'
+    this.error = undefined
+    this.state.recordCheck(refreshed, nowIso)
+    this.emit()
+    return refreshed
+  }
+
   private async runDownload(
     initialRelease: CachedUpdate,
     controller: AbortController
@@ -275,6 +335,7 @@ export class UpdateService {
     let checksumUrl = release.sha256Url
     let expectedHash: string
     let targetPath: string
+    let refreshedOnce = false
 
     try {
       mkdirSync(this.downloadsDir, { recursive: true })
@@ -297,12 +358,59 @@ export class UpdateService {
       expectedHash = await this.fetchChecksum(checksumUrl, signal)
     } catch (error) {
       if (signal.aborted) return this.finishDownloadCancelled(partPath)
-      return this.finishDownloadFailure(
-        error instanceof DownloadFailure
-          ? error.message
-          : '更新文件下载失败',
-        partPath
-      )
+      if (!(error instanceof DownloadAssetMissing)) {
+        return this.finishDownloadFailure(
+          error instanceof DownloadFailure
+            ? error.message
+            : '更新文件下载失败',
+          partPath
+        )
+      }
+
+      let refreshed: CachedUpdate | null
+      try {
+        refreshed = await raceAbort(this.refreshLatest(), signal)
+      } catch {
+        if (signal.aborted) return this.finishDownloadCancelled(partPath)
+        return this.finishDownloadStale(partPath)
+      }
+      if (signal.aborted) return this.finishDownloadCancelled(partPath)
+      if (!refreshed) {
+        this.removePart(partPath)
+        this.downloadProgress = null
+        this.emit()
+        return this.getStatus()
+      }
+      refreshedOnce = true
+
+      release = refreshed
+      checksumUrl = release.sha256Url
+      if (release.tag !== initialRelease.tag) {
+        targetPath = resolveDownloadTarget(this.downloadsDir, release.tag)
+        partPath = `${targetPath}.part`
+        if (this.downloadProgress) {
+          this.downloadProgress = {
+            fileName: basename(targetPath),
+            received: 0,
+            total: null
+          }
+        }
+      }
+
+      try {
+        expectedHash = await this.fetchChecksum(checksumUrl, signal)
+      } catch (error) {
+        if (signal.aborted) return this.finishDownloadCancelled(partPath)
+        if (error instanceof DownloadAssetMissing) {
+          return this.finishDownloadStale(partPath)
+        }
+        return this.finishDownloadFailure(
+          error instanceof DownloadFailure
+            ? error.message
+            : '更新文件下载失败',
+          partPath
+        )
+      }
     }
 
     if (!isHttpsUrl(release.zipUrl)) {
@@ -321,21 +429,27 @@ export class UpdateService {
     }
 
     if (response.status === 404) {
-      let refreshed: CachedUpdate
+      if (refreshedOnce) {
+        return this.finishDownloadStale(partPath)
+      }
+
+      let refreshed: CachedUpdate | null
       try {
-        refreshed = await raceAbort(this.fetchLatestRelease(), signal)
+        refreshed = await raceAbort(this.refreshLatest(), signal)
       } catch {
         if (signal.aborted) return this.finishDownloadCancelled(partPath)
         return this.finishDownloadStale(partPath)
       }
       if (signal.aborted) return this.finishDownloadCancelled(partPath)
-
-      if (this.downloaded && this.downloaded.tag !== refreshed.tag) {
-        this.downloaded = null
+      if (!refreshed) {
+        this.removePart(partPath)
+        this.downloadProgress = null
+        this.emit()
+        return this.getStatus()
       }
-      this.latest = refreshed
-      release = refreshed
+      refreshedOnce = true
 
+      release = refreshed
       if (release.tag !== initialRelease.tag) {
         targetPath = resolveDownloadTarget(this.downloadsDir, release.tag)
         partPath = `${targetPath}.part`
@@ -354,6 +468,9 @@ export class UpdateService {
           expectedHash = await this.fetchChecksum(checksumUrl, signal)
         } catch (error) {
           if (signal.aborted) return this.finishDownloadCancelled(partPath)
+          if (error instanceof DownloadAssetMissing) {
+            return this.finishDownloadStale(partPath)
+          }
           return this.finishDownloadFailure(
             error instanceof DownloadFailure
               ? error.message
@@ -490,6 +607,9 @@ export class UpdateService {
     }
 
     if (!response.ok) {
+      if (response.status === 404) {
+        throw new DownloadAssetMissing('更新文件已失效，请重新检查更新')
+      }
       throw new DownloadFailure('更新文件校验信息无效')
     }
 
@@ -646,6 +766,20 @@ export class UpdateService {
       }
     }
   }
+}
+
+function deferredStatus(): {
+  promise: Promise<UpdateStatus>
+  resolve: (status: UpdateStatus) => void
+  reject: (error: unknown) => void
+} {
+  let resolve!: (status: UpdateStatus) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<UpdateStatus>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 function parseRelease(payload: unknown): CachedUpdate {

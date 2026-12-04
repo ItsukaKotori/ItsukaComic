@@ -141,7 +141,7 @@ open /Applications/ItsukaComic.app
 
 - 启动时最多每 24 小时检查一次 GitHub 最新 Release；默认开启，可在设置里关闭，也可手动「检查更新」。
 - 发现新版本时设置入口显示提示点；先提示，不自动下载。
-- 点「下载更新」后，从 Release 下载 `ItsukaComic-mac-arm64.zip` 和对应的 `.sha256`（本地文件名包含版本号），校验通过后在 Finder 中显示。
+- 点「下载更新」后，从 Release 下载 `ItsukaComic-mac-arm64.zip`（本地文件名包含版本号）和对应的 `.sha256`；校验信息只在内存中读取、不保存，校验通过后在 Finder 中显示。
 - 不会自动安装：退出应用，解压 zip，用新的 `ItsukaComic.app` 替换「应用程序」里的旧版本。
 - 当前为 ad-hoc 签名，无法自动替换自身；从 v0.3.0 升级需要手动安装一次 v0.3.1。
 
