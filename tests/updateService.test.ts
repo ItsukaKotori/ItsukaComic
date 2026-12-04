@@ -11,6 +11,7 @@ import {
 import type { UpdateStatus } from '@shared/update'
 
 const NOW = new Date('2026-12-04T12:00:00.000Z')
+const RECENT_CHECK = '2026-12-04T10:00:00.000Z'
 const API_URL =
   'https://api.github.com/repos/ItsukaKotori/ItsukaComic/releases/latest'
 const FALLBACK_URL = 'https://github.com/ItsukaKotori/ItsukaComic/releases'
@@ -168,10 +169,32 @@ describe('UpdateService status', () => {
     const service = makeService(impl)
 
     expect(service.getStatus()).toEqual({
-      phase: 'idle',
+      phase: 'up-to-date',
       currentVersion: '0.3.0',
       autoCheck: true
     })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('hydrates up to date from a valid lastCheckAt without a cached release', () => {
+    writeState({ lastCheckAt: RECENT_CHECK })
+    const { impl, calls } = fakeFetch()
+    const service = makeService(impl)
+
+    expect(service.getStatus()).toEqual({
+      phase: 'up-to-date',
+      currentVersion: '0.3.0',
+      autoCheck: true
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('stays idle when lastCheckAt is invalid and there is no cached release', () => {
+    writeState({ lastCheckAt: 'not-a-date' })
+    const { impl, calls } = fakeFetch()
+    const service = makeService(impl)
+
+    expect(service.getStatus().phase).toBe('idle')
     expect(calls).toHaveLength(0)
   })
 
@@ -456,7 +479,7 @@ describe('UpdateService check failures', () => {
 })
 
 describe('UpdateService automatic checks', () => {
-  const recent = '2026-12-04T10:00:00.000Z'
+  const recent = RECENT_CHECK
 
   it('skips the network within 24 hours when a release is cached', async () => {
     writeState({ lastCheckAt: recent, latest: CACHED_RELEASE })
@@ -487,6 +510,33 @@ describe('UpdateService automatic checks', () => {
     expect(calls).toHaveLength(0)
     expect(events).toHaveLength(0)
     expect(service.getStatus().phase).toBe('up-to-date')
+  })
+
+  it('preserves a recent failure when skipping within 24 hours', async () => {
+    const { impl, calls } = fakeFetch(
+      jsonResponse(releasePayload({ tag_name: 'v0.3.0' })),
+      new Error('offline')
+    )
+    const service = makeService(impl)
+
+    const clean = await service.check()
+    expect(clean.phase).toBe('up-to-date')
+    expect(clean.error).toBeUndefined()
+
+    const failed = await service.check()
+    expect(failed.phase).toBe('error')
+    expect(failed.error).toBe('无法连接 GitHub 检查更新')
+    expect(readPersistedState().lastCheckAt).toBe(NOW.toISOString())
+
+    const events: UpdateStatus[] = []
+    service.onChange(status => events.push(status))
+    const skipped = await service.check({ auto: true })
+
+    expect(calls).toHaveLength(2)
+    expect(skipped.phase).toBe('error')
+    expect(skipped.error).toBe('无法连接 GitHub 检查更新')
+    expect(skipped).toEqual(service.getStatus())
+    expect(events).toHaveLength(0)
   })
 
   it('treats an invalid lastCheckAt as stale', async () => {

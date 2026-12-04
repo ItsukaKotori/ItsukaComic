@@ -71,6 +71,8 @@ export class UpdateService {
     ) {
       this.latest = { ...cached.latest }
       this.phase = 'available'
+    } else if (parseTimestamp(cached.lastCheckAt) !== null) {
+      this.phase = 'up-to-date'
     }
   }
 
@@ -103,7 +105,6 @@ export class UpdateService {
       if (!this.packaged) return Promise.resolve(this.getStatus())
       if (!this.autoCheck) return Promise.resolve(this.getStatus())
       if (this.checkedRecently()) {
-        if (!this.latest) this.phase = 'up-to-date'
         return Promise.resolve(this.getStatus())
       }
     }
@@ -221,10 +222,8 @@ export class UpdateService {
   }
 
   private checkedRecently(): boolean {
-    const lastCheckAt = this.state.get().lastCheckAt
-    if (!lastCheckAt) return false
-    const checkedAt = Date.parse(lastCheckAt)
-    if (!Number.isFinite(checkedAt)) return false
+    const checkedAt = parseTimestamp(this.state.get().lastCheckAt)
+    if (checkedAt === null) return false
     const age = this.now().getTime() - checkedAt
     return age >= 0 && age < DAY_MS
   }
@@ -320,6 +319,12 @@ function isHttpsUrl(value: unknown): value is string {
     value.startsWith('https://') &&
     value.length > 'https://'.length
   )
+}
+
+function parseTimestamp(value: string | null): number | null {
+  if (!value) return null
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? timestamp : null
 }
 
 function toPublicRelease(release: CachedUpdate): UpdateRelease {
