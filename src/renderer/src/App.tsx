@@ -16,6 +16,7 @@ import { RecentArchivesDialog } from './components/RecentArchivesDialog'
 import { SettingsView } from './components/SettingsView'
 import { MetadataDialog } from './components/MetadataDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
+import { useUpdateStatus } from './lib/useUpdateStatus'
 
 type Route = { view: 'library' } | { view: 'reader'; detail: OpenComicResult }
 
@@ -32,6 +33,7 @@ const ARCHIVE_MESSAGES: Record<Exclude<ArchiveFailureReason, 'canceled'>, string
 
 export function App() {
   const { snapshot } = useLibrary()
+  const update = useUpdateStatus()
   const [route, setRoute] = useState<Route>({ view: 'library' })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
@@ -214,6 +216,7 @@ export function App() {
           series={snapshot?.series ?? []}
           loading={snapshot === null}
           settingsOpen={settingsOpen}
+          hasUpdate={update.status?.phase === 'available'}
           onSettings={() => setSettingsOpen(true)}
           onRecentArchives={() => setRecentOpen(true)}
           onOpenVolume={(folderPath, returnFocus) => void openVolume(folderPath, returnFocus)}
@@ -243,7 +246,11 @@ export function App() {
           />
         ))}
       {settingsOpen && (
-        <SettingsView snapshot={snapshot} onClose={() => setSettingsOpen(false)} />
+        <SettingsView
+          snapshot={snapshot}
+          update={update}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
       {recentOpen && (
         <RecentArchivesDialog

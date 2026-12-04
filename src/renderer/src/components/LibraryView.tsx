@@ -267,7 +267,8 @@ function RailButton({
   ariaLabel,
   id,
   ariaHasPopup,
-  ariaExpanded
+  ariaExpanded,
+  dot
 }: {
   active?: boolean
   label: string
@@ -277,6 +278,7 @@ function RailButton({
   id?: string
   ariaHasPopup?: 'dialog' | 'menu'
   ariaExpanded?: boolean
+  dot?: boolean
 }) {
   return (
     <button
@@ -292,7 +294,15 @@ function RailButton({
         active ? 'text-paper' : 'text-paper/40 hover:text-paper/80'
       )}
     >
-      <Icon aria-hidden="true" strokeWidth={1.6} className="size-[19px]" />
+      <span className="relative flex">
+        <Icon aria-hidden="true" strokeWidth={1.6} className="size-[19px]" />
+        {dot && (
+          <span
+            aria-hidden="true"
+            className="absolute -right-1 -top-1 size-1.5 rounded-full bg-tea-soft ring-2 ring-ink"
+          />
+        )}
+      </span>
       <span>{label}</span>
       {active && (
         <span className="absolute right-[-3px] top-1/2 h-[30px] w-0.5 -translate-y-1/2 bg-tea-soft" />
@@ -305,6 +315,7 @@ export function LibraryView(props: {
   series: SeriesSummary[]
   loading: boolean
   settingsOpen: boolean
+  hasUpdate?: boolean
   onSettings(): void
   onRecentArchives(): void
   onOpenVolume(volumePath: string, returnFocus?: HTMLElement): void
@@ -317,6 +328,7 @@ export function LibraryView(props: {
     series,
     loading,
     settingsOpen,
+    hasUpdate = false,
     onSettings,
     onRecentArchives,
     onOpenVolume,
@@ -566,9 +578,10 @@ export function LibraryView(props: {
             label="设置"
             icon={Settings}
             onClick={onSettings}
-            ariaLabel="打开书架设置"
+            ariaLabel={hasUpdate ? '打开书架设置，有新版本' : '打开书架设置'}
             ariaHasPopup="dialog"
             ariaExpanded={settingsOpen}
+            dot={hasUpdate}
           />
         </div>
       </aside>

@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Folder, Plus, X } from 'lucide-react'
+import {
+  Download,
+  ExternalLink,
+  Folder,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  X
+} from 'lucide-react'
 import type { LibrarySnapshot } from '@shared/types'
 import { countSeriesByFolder } from '@shared/seriesView'
 import { api } from '../api'
 import { cn } from '../lib/cn'
+import type { UpdateController } from '../lib/useUpdateStatus'
 import { CatStamp } from './CatStamp'
 import { Button } from './ui/Button'
 
@@ -12,14 +21,42 @@ function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
 }
 
+function formatPublishedAt(value: string): string {
+  const datePart = /^\d{4}-\d{2}-\d{2}/.exec(value)
+  if (datePart) return datePart[0]
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString().slice(0, 10)
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 const CLOSE_ANIMATION_MS = 300
 
 export function SettingsView(props: {
   snapshot: LibrarySnapshot | null
+  update: UpdateController
   onClose(): void
 }) {
-  const { snapshot, onClose } = props
+  const { snapshot, update, onClose } = props
   const folders = snapshot?.watchedFolders ?? []
+  const updateStatus = update.status
+  const latest = updateStatus?.latest
+  const downloaded = updateStatus?.downloaded
+  const progress = updateStatus?.download
+  const checking = updateStatus?.phase === 'checking'
+  const downloading =
+    updateStatus?.phase === 'downloading' || progress !== undefined
+  const autoCheck = updateStatus?.autoCheck ?? true
+  const downloadedMatchesLatest =
+    latest !== undefined &&
+    downloaded !== undefined &&
+    downloaded.tag === latest.tag
+  const downloadPercent =
+    progress && progress.total !== null && progress.total > 0
+      ? Math.min(100, Math.round((progress.received / progress.total) * 100))
+      : null
   const [closing, setClosing] = useState(false)
   const [confirmingFolder, setConfirmingFolder] = useState<string | null>(null)
   const [confirmingMissing, setConfirmingMissing] = useState(false)
@@ -225,11 +262,194 @@ export function SettingsView(props: {
                 {' · '}文件夹变化会实时更新书架
               </span>
             </div>
+
+            <section
+              aria-labelledby="settings-update-heading"
+              className="mt-7 border-t border-line pt-5"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <h2
+                  id="settings-update-heading"
+                  className="font-display text-[16px] font-semibold tracking-[.08em] text-ink"
+                >
+                  更新
+                </h2>
+                <span className="font-mono text-[9px] text-muted">
+                  当前版本 {updateStatus?.currentVersion ?? '…'}
+                </span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoCheck}
+                  onClick={() => void update.setAutoCheck(!autoCheck)}
+                  className="flex items-center gap-2 text-[10.5px] text-muted transition-colors hover:text-ink"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative h-4 w-7 rounded-full transition-colors',
+                      autoCheck ? 'bg-tea' : 'bg-line-2'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'absolute left-0.5 top-0.5 size-3 rounded-full bg-paper-2 transition-transform',
+                        autoCheck ? 'translate-x-3' : 'translate-x-0'
+                      )}
+                    />
+                  </span>
+                  启动时检查更新
+                </button>
+
+                <Button
+                  variant="ghost"
+                  className="h-8 gap-1.5 border border-line px-2.5 text-[10.5px]"
+                  disabled={checking}
+                  aria-busy={checking}
+                  onClick={() => void update.check()}
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    strokeWidth={1.7}
+                    className={cn('size-3', checking && 'animate-spin')}
+                  />
+                  {checking ? '正在检查…' : '检查更新'}
+                </Button>
+              </div>
+
+              <div aria-live="polite" className="mt-3 space-y-2.5">
+                {updateStatus?.phase === 'up-to-date' && (
+                  <p className="text-[10.5px] text-muted">当前已是最新版本</p>
+                )}
+
+                {latest && (
+                  <div className="rounded-[3px] border border-line bg-paper-3 px-3 py-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <span className="text-[10.5px] text-ink-2">
+                        发现{' '}
+                        <strong className="font-semibold text-tea">{latest.tag}</strong>
+                      </span>
+                      <span className="font-mono text-[9px] text-muted">
+                        发布于 {formatPublishedAt(latest.publishedAt)}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {!downloadedMatchesLatest && (
+                        <Button
+                          variant="primary"
+                          className="h-8 gap-1.5 px-2.5 text-[10.5px]"
+                          disabled={downloading}
+                          onClick={() => void update.download()}
+                        >
+                          <Download
+                            aria-hidden="true"
+                            strokeWidth={1.7}
+                            className="size-3"
+                          />
+                          下载更新
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        className="h-8 gap-1.5 border border-line px-2.5 text-[10.5px]"
+                        onClick={() => void update.openRelease()}
+                      >
+                        <ExternalLink
+                          aria-hidden="true"
+                          strokeWidth={1.7}
+                          className="size-3"
+                        />
+                        打开 Release 说明
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {downloading && (
+                  <div className="rounded-[3px] border border-line bg-paper-3 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[10.5px] text-ink-2">
+                        下载中{downloadPercent !== null ? ` ${downloadPercent}%` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void update.cancel()}
+                        className="flex-none text-[10px] text-tea transition-colors hover:text-tea-hi hover:underline underline-offset-2"
+                      >
+                        取消
+                      </button>
+                    </div>
+                    <div className="mt-2 h-1 overflow-hidden rounded-full bg-line">
+                      <div
+                        className={cn(
+                          'h-full rounded-full bg-tea transition-[width] duration-200',
+                          downloadPercent === null && 'animate-pulse'
+                        )}
+                        style={{
+                          width:
+                            downloadPercent !== null ? `${downloadPercent}%` : '35%'
+                        }}
+                      />
+                    </div>
+                    <div className="mt-1.5 font-mono text-[9px] text-muted">
+                      {progress
+                        ? progress.total !== null && downloadPercent !== null
+                          ? `${formatMegabytes(progress.received)} / ${formatMegabytes(progress.total)}`
+                          : `已接收 ${formatMegabytes(progress.received)}`
+                        : '正在准备下载…'}
+                    </div>
+                  </div>
+                )}
+
+                {downloaded && (
+                  <div className="rounded-[3px] border border-line bg-paper-3 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-medium text-ink">
+                        已下载并校验
+                      </span>
+                      <Button
+                        variant="ghost"
+                        className="h-7 gap-1.5 px-2 text-[10px]"
+                        onClick={() => void update.showDownload()}
+                      >
+                        <FolderOpen
+                          aria-hidden="true"
+                          strokeWidth={1.7}
+                          className="size-3"
+                        />
+                        在 Finder 中显示
+                      </Button>
+                    </div>
+                    <p className="mt-1.5 text-[9.5px] leading-[1.7] text-muted">
+                      退出 ItsukaComic 后解压 zip，替换「应用程序」里的旧版本。
+                    </p>
+                  </div>
+                )}
+
+                {updateStatus?.error && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-tea/30 bg-tea/[.05] px-2.5 py-2 text-[10px] leading-[1.7] text-tea">
+                    <span>{updateStatus.error}</span>
+                    {!latest && (
+                      <button
+                        type="button"
+                        onClick={() => void update.check()}
+                        className="flex-none underline underline-offset-2 transition-colors hover:text-tea-hi"
+                      >
+                        重试
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
           </div>
 
           <div className="mt-auto flex items-end justify-between gap-3 border-t border-line pt-5 text-[9.5px] leading-[1.7] text-muted">
             <span>
-              ItsukaComic 0.1.0
+              ItsukaComic {updateStatus?.currentVersion ?? '…'}
               <br />
               数据仅保存在本机
             </span>
