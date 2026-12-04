@@ -64,6 +64,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          echo "Tag: ${GITHUB_REF_NAME}"
+          echo "package.json: v$(node -p 'require("./package.json").version')"
+          node -e '
+            const p = require("./package.json");
+            if (`v${p.version}` !== process.env.GITHUB_REF_NAME) {
+              console.error(`tag ${process.env.GITHUB_REF_NAME} does not match package.json v${p.version}`);
+              process.exit(1);
+            }
+          '
+
       - name: Package, sign and notarize
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}

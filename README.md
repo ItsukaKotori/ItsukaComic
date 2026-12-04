@@ -14,7 +14,7 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 
 - 书库是你自己的目录结构，不是应用私有的资料库。
 - 阅读进度、标签、书签和元数据只存在本机 SQLite。
-- 不登录、不联网、不上传书库；没有账号体系。
+- 不登录、不上传书库；只在检查更新和下载更新时访问 GitHub；没有账号体系。
 
 ## 功能
 
@@ -137,6 +137,14 @@ open /Applications/ItsukaComic.app
 - 阅读状态、格式、作者、系列状态组内是多选 OR。
 - 顶部搜索与筛选同时生效。
 
+### 更新
+
+- 启动时最多每 24 小时检查一次 GitHub 最新 Release；默认开启，可在设置里关闭，也可手动「检查更新」。
+- 发现新版本时设置入口显示提示点；先提示，不自动下载。
+- 下载 `ItsukaComic-mac-arm64.zip` 和对应的 `.sha256`，校验通过后在 Finder 中显示。
+- 不会自动安装：退出应用，解压 zip，用新的 `ItsukaComic.app` 替换「应用程序」里的旧版本。
+- 当前为 ad-hoc 签名，无法自动替换自身；从 v0.3.0 升级需要手动安装一次 v0.3.1。
+
 ### 快捷键
 
 | 操作 | 快捷键 |
@@ -157,8 +165,9 @@ open /Applications/ItsukaComic.app
 - `library.sqlite`：书架、系列、卷、标签、进度、书签；SQLite/WAL。
 - `recent-archives.json`：最近临时打开；可单独清空。
 - `page-cache/`：PDF/EPUB 渲染缓存；可删除，删除后重新生成。
+- `update-state.json`：上次检查时间、自动检查开关、缓存的最新 Release 信息；不含书库内容。
 
-数据只保存在本机。应用不包含账号、云同步或遥测。
+数据只保存在本机。应用不包含账号、云同步或遥测。检查更新只会向 GitHub API 发送请求，不上传书库内容、路径或用户标识。
 
 ### 迁移
 
@@ -185,13 +194,15 @@ npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
 
 - `ITSUKA_FIXTURE_ROOT=/path/to/dir`：启动时自动把目录加入监控。
 - `ITSUKA_DATA_DIR=/path/to/data`：使用独立数据目录，避免污染真实书架。
+- `ITSUKA_UPDATE_CURRENT_VERSION=0.2.0`：仅开发模式生效，覆盖当前版本号以测试更新界面。
 
-CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；推送 `v*` 标签会把 zip 和校验文件发布到 Release。
+CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 tag 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 zip 和校验文件发布到 Release。
 
 ## 已知限制
 
 - 仅提供 macOS arm64 构建。
-- 当前 Release 未使用 Developer ID 签名与 notarize；Gatekeeper 可能提示。
+- 更新为半自动：自动检查、下载、校验并在 Finder 中显示，替换应用仍需手动完成，暂不支持自动安装。
+- 当前 Release 使用 ad-hoc 签名，未使用 Developer ID 与 notarize；Gatekeeper 可能提示，更新也需要手动替换。
 - 不支持 CBZ/ZIP 入库、CBR/RAR/7z/TAR 直读、加密压缩包。
 - PDF 文本选择、搜索、OCR 暂不支持。
 - EPUB 批注、高亮、全文搜索、词典、朗读暂不支持。
@@ -202,7 +213,7 @@ CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打
 
 - **阅读器页面管理**：上/下卷快速跳转、当前页逻辑隐藏、隐藏页恢复。
 - **文档阅读深度**：PDF 文本搜索、EPUB 批注/搜索。
-- **分发**：Developer ID 签名、公证、自动更新。
+- **分发**：Developer ID 签名、公证；拿到 Developer ID 后评估自动安装更新。
 - **书库维护**：去重、备份/恢复、缓存清理策略。
 
 ## Changelog
