@@ -1,3 +1,5 @@
+import type { UpdateStatus } from './update'
+
 export type ComicKind = 'images' | 'pdf' | 'epub'
 export type ReaderKind = ComicKind | 'archive'
 export type EpubMode = 'images' | 'fixed' | 'reflowable'
@@ -209,4 +211,12 @@ export interface ComicApi {
   clearRecentArchives(): Promise<void>
   onArchiveCommand(listener: (command: 'open' | 'recent') => void): () => void
   getPathForFile(file: File): string
+  getUpdateStatus(): Promise<UpdateStatus>
+  checkForUpdates(): Promise<UpdateStatus>
+  downloadUpdate(): Promise<UpdateStatus>
+  cancelUpdateDownload(): Promise<void>
+  setAutoCheckUpdates(enabled: boolean): Promise<UpdateStatus>
+  openUpdateRelease(): Promise<void>
+  showDownloadedUpdate(): Promise<void>
+  onUpdateChanged(listener: (status: UpdateStatus) => void): () => void
 }

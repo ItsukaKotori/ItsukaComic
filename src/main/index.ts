@@ -1,4 +1,11 @@
-import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  net,
+  shell,
+  type MenuItemConstructorOptions
+} from 'electron'
 import { join } from 'path'
 import { registerComicScheme, installComicProtocol } from './comicProtocol'
 import { configureAssetCache } from './assetCache'
@@ -11,6 +18,8 @@ import { ArchiveSessionManager } from './archiveSession'
 import { RecentArchivesStore } from './recentArchives'
 import { registerArchiveIpc } from './archiveIpc'
 import { configureArchiveResolver } from './pageSource'
+import { UpdateService } from './updateService'
+import { registerUpdateIpc } from './updateIpc'
 
 registerComicScheme()
 
@@ -18,6 +27,7 @@ let store: LibraryStore
 let watcher: WatcherService
 let archives: ArchiveSessionManager | undefined
 let recentArchives: RecentArchivesStore | undefined
+let updateService: UpdateService | undefined
 
 function configurePdfjs(): void {
   const root = app.isPackaged
@@ -156,8 +166,26 @@ app.whenReady().then(async () => {
   })
   registerIpc({ store, watcher, refreshAll, archives })
   registerArchiveIpc({ archives, recent: recentArchives })
+  const service = new UpdateService({
+    currentVersion: !app.isPackaged
+      ? (process.env.ITSUKA_UPDATE_CURRENT_VERSION ?? app.getVersion())
+      : app.getVersion(),
+    statePath: join(app.getPath('userData'), 'update-state.json'),
+    downloadsDir: app.getPath('downloads'),
+    repo: { owner: 'ItsukaKotori', name: 'ItsukaComic' },
+    packaged: app.isPackaged,
+    fetchImpl: (url, init) =>
+      net.fetch(url, init as RequestInit) as unknown as Promise<Response>,
+    openExternal: url => shell.openExternal(url),
+    showItemInFolder: path => shell.showItemInFolder(path)
+  })
+  updateService = service
+  registerUpdateIpc(service)
   // 先显示窗口,扫描在后台完成;大库启动时不再白屏等全量扫描
   const win = createWindow()
+  setTimeout(() => {
+    void service.check({ auto: true }).catch(() => {})
+  }, 5000)
   // watcher 异常时的兜底:窗口聚焦即全量重扫
   win.on('focus', () => void refreshAll().catch(() => {}))
   await seedFixtureRoot()
@@ -166,6 +194,7 @@ app.whenReady().then(async () => {
 })
 
 app.on('will-quit', () => {
+  updateService?.dispose()
   archives?.closeAll()
   recentArchives?.dispose()
   store?.close()

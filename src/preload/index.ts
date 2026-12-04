@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ComicApi, LibrarySnapshot } from '@shared/types'
+import type { UpdateStatus } from '@shared/update'
 
 const api: ComicApi = {
   getLibrary: () => ipcRenderer.invoke('library:get'),
@@ -49,7 +50,22 @@ const api: ComicApi = {
     ipcRenderer.on('archive:command', handler)
     return () => ipcRenderer.removeListener('archive:command', handler)
   },
-  getPathForFile: file => webUtils.getPathForFile(file)
+  getPathForFile: file => webUtils.getPathForFile(file),
+  getUpdateStatus: () => ipcRenderer.invoke('update:status'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  cancelUpdateDownload: () => ipcRenderer.invoke('update:cancel'),
+  setAutoCheckUpdates: enabled =>
+    ipcRenderer.invoke('update:setAutoCheck', enabled),
+  openUpdateRelease: () => ipcRenderer.invoke('update:openRelease'),
+  showDownloadedUpdate: () => ipcRenderer.invoke('update:showDownload'),
+  onUpdateChanged: listener => {
+    const handler = (_e: IpcRendererEvent, status: UpdateStatus) => listener(status)
+    ipcRenderer.on('update:changed', handler)
+    return () => {
+      ipcRenderer.removeListener('update:changed', handler)
+    }
+  }
 }
 
 contextBridge.exposeInMainWorld('comic', api)
