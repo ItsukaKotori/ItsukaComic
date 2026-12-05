@@ -4,6 +4,7 @@ import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import {
   ArrowLeft,
   Bookmark as BookmarkIcon,
+  EyeOff,
   Image as ImageIcon,
   X
 } from 'lucide-react'
@@ -20,19 +21,31 @@ import {
   pageStepProgress,
   spreadIndexForPage
 } from '@shared/readerMath'
-import type { OpenComicResult, PageSize } from '@shared/types'
+import type {
+  ComicPageState,
+  OpenComicResult,
+  PageSize
+} from '@shared/types'
+import type { HiddenPage } from '@shared/hiddenPages'
 import { isDocRef } from '@shared/pageRef'
 import { saveReaderProgress } from '@shared/readerPersistence'
 import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 import { ReaderPage } from './ReaderPage'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
+import { HiddenPagesDialog } from './HiddenPagesDialog'
 
 const READING_MODE_KEY = 'itsuka.reading-mode'
 const READING_DIRECTION_KEY = 'itsuka.reading-direction'
 const ZOOM_STEP = 0.25
 type ReadingMode = 'scroll' | 'page' | 'double'
 type ReadingDirection = 'rtl' | 'ltr'
+
+/** 撤销隐藏的浮动提示:记录刚隐藏的页引用与提示文案 */
+interface UndoNotice {
+  refs: string[]
+  text: string
+}
 
 function readerPrefKey(volumePath: string, key: string): string {
   return `itsuka.reader.${encodeURIComponent(volumePath)}.${key}`
@@ -87,7 +100,7 @@ export function ReaderView(props: {
 }) {
   const { detail, onExit, onOpenVolume } = props
   const temporary = detail.temporary === true
-  const [pages, setPages] = useState<string[]>(() => detail.imagePaths)
+  const [pages, setPages] = useState<string[]>(() => [...detail.imagePaths])
   const total = pages.length
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const initialIndex = Math.min(
@@ -120,6 +133,9 @@ export function ReaderView(props: {
   const [jumpPage, setJumpPage] = useState(1)
   const [prevDismissed, setPrevDismissed] = useState(false)
   const [nextDismissed, setNextDismissed] = useState(false)
+  const [hiddenPages, setHiddenPages] = useState<HiddenPage[]>([])
+  const [hiddenOpen, setHiddenOpen] = useState(false)
+  const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null)
   const [viewport, setViewport] = useState(() => ({
     w: window.innerWidth,
     h: window.innerHeight
@@ -138,6 +154,11 @@ export function ReaderView(props: {
   const wheelArmedRef = useRef(true)
   const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const modeRef = useRef(mode)
+  const totalRef = useRef(total)
+  const pendingNavRef = useRef<number | null>(null)
+  const busyRef = useRef(false)
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const probedRefsRef = useRef<Set<string>>(new Set())
 
   const handlePageSize = useCallback(
     (pageRef: string, size: PageSize) => {
@@ -188,6 +209,26 @@ export function ReaderView(props: {
   useEffect(() => {
     modeRef.current = mode
   }, [mode])
+
+  // 卸载兜底保存等挂载期闭包引用的页数,用 ref 保持实时
+  useEffect(() => {
+    totalRef.current = total
+  }, [total])
+
+  // 隐藏页列表:进阅读器时取一次,之后由 hide/restore 返回的状态维护
+  useEffect(() => {
+    if (temporary) return
+    let mounted = true
+    void api
+      .getHiddenPages(detail.folderPath)
+      .then(list => {
+        if (mounted) setHiddenPages(list)
+      })
+      .catch(() => {})
+    return () => {
+      mounted = false
+    }
+  }, [detail.folderPath, temporary])
 
   useEffect(() => {
     try {
@@ -255,6 +296,7 @@ export function ReaderView(props: {
     return () => {
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current)
       if (coverTimerRef.current) clearTimeout(coverTimerRef.current)
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
     }
   }, [])
 
@@ -292,11 +334,17 @@ export function ReaderView(props: {
 
     const apply = (pageRef: string, width: number, height: number): void => {
       if (cancelled || width <= 0 || height <= 0) return
+      probedRefsRef.current.add(pageRef)
       handlePageSize(pageRef, { width, height })
     }
 
     const probe = (pageRef: string) =>
       new Promise<void>(resolve => {
+        // 页序变化(隐藏/恢复)会重跑本探测;已探测过的引用直接跳过
+        if (probedRefsRef.current.has(pageRef)) {
+          resolve()
+          return
+        }
         if (isDocRef(pageRef)) {
           void api
             .getPageSize(pageRef)
@@ -378,7 +426,11 @@ export function ReaderView(props: {
     if (!scrolledRef.current) return
     const index =
       modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
-    const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
+    const finished = isFinishedAt(
+      endIndexRef.current,
+      totalRef.current,
+      progressRef.current
+    )
     void saveReaderProgress(api, detail, index, progressRef.current, finished)
   }
 
@@ -434,10 +486,15 @@ export function ReaderView(props: {
     scheduleSave()
   }
 
-  function currentBookmarkIndex(): number {
+  /** 当前可视锚点:单页/滚动取当前页,双页取当前跨页起始页 */
+  function currentAnchorIndex(): number {
     if (mode !== 'double') return pageIndexRef.current
     const spread = spreads[spreadIndexForPage(spreads, pageIndexRef.current)]
     return spread?.start ?? pageIndexRef.current
+  }
+
+  function currentBookmarkIndex(): number {
+    return currentAnchorIndex()
   }
 
   function jumpToPage(target: number): void {
@@ -559,6 +616,145 @@ export function ReaderView(props: {
     showNotice(`已移除第 ${index + 1} 页书签`)
   }
 
+  /** 当前要隐藏的页引用:单页/滚动一页,双页整个跨页 */
+  function currentHideRefs(): string[] {
+    if (mode !== 'double') {
+      const page = pages[pageIndexRef.current]
+      return page ? [page] : []
+    }
+    const spread = spreads[spreadIndexForPage(spreads, pageIndexRef.current)]
+    if (!spread) return []
+    return pages.slice(spread.start, spread.end + 1)
+  }
+
+  function visibilityFailureText(
+    reason: 'invalid' | 'not-found' | 'last-page'
+  ): string {
+    if (reason === 'last-page') return '至少保留一页'
+    if (reason === 'not-found') return '卷不存在'
+    return '页面状态无效'
+  }
+
+  /**
+   * 应用 hide/restore 返回的可见页状态:换页序列、书签、进度与隐藏列表,
+   * 并把阅读器挪到新的续读位置(导航延后到 pages 重渲染之后,见下方 effect)
+   */
+  function applyPageState(state: ComicPageState): void {
+    totalRef.current = state.imagePaths.length
+    pendingNavRef.current = state.lastPageIndex
+    setPages([...state.imagePaths])
+    setBookmarks(state.bookmarks.map(item => item.pageIndex))
+    progressRef.current = state.progress
+    setProgress(state.progress)
+    setHiddenPages(state.hiddenPages)
+  }
+
+  function showUndoNotice(refs: string[], text: string): void {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
+    setUndoNotice({ refs, text })
+    undoTimerRef.current = setTimeout(() => setUndoNotice(null), 6000)
+  }
+
+  function clearUndoNotice(): void {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    setUndoNotice(null)
+  }
+
+  async function hideCurrent(): Promise<void> {
+    if (temporary || busyRef.current) return
+    const refs = currentHideRefs()
+    if (refs.length === 0) return
+    const anchor = currentAnchorIndex()
+    busyRef.current = true
+    try {
+      const result = await api.hidePages(detail.folderPath, refs, anchor)
+      if (result.ok) {
+        applyPageState(result.state)
+        showUndoNotice(
+          refs,
+          refs.length > 1
+            ? `已隐藏 ${refs.length} 页`
+            : `已隐藏第 ${anchor + 1} 页`
+        )
+      } else {
+        showNotice(visibilityFailureText(result.reason))
+      }
+    } catch {
+      showNotice('隐藏失败')
+    } finally {
+      busyRef.current = false
+    }
+  }
+
+  async function undoHide(): Promise<void> {
+    const refs = undoNotice?.refs
+    clearUndoNotice()
+    if (!refs || refs.length === 0 || busyRef.current) return
+    busyRef.current = true
+    try {
+      const result = await api.restorePages(
+        detail.folderPath,
+        refs,
+        currentAnchorIndex()
+      )
+      if (result.ok) {
+        applyPageState(result.state)
+      } else {
+        showNotice(`恢复失败：${visibilityFailureText(result.reason)}`)
+      }
+    } catch {
+      showNotice('恢复失败')
+    } finally {
+      busyRef.current = false
+    }
+  }
+
+  async function restoreFromDialog(pageRef: string): Promise<void> {
+    if (busyRef.current) return
+    busyRef.current = true
+    try {
+      const result = await api.restorePages(
+        detail.folderPath,
+        [pageRef],
+        currentAnchorIndex()
+      )
+      if (result.ok) {
+        applyPageState(result.state)
+        if (result.state.hiddenPages.length === 0) setHiddenOpen(false)
+      } else {
+        showNotice(`恢复失败：${visibilityFailureText(result.reason)}`)
+      }
+    } catch {
+      showNotice('恢复失败')
+    } finally {
+      busyRef.current = false
+    }
+  }
+
+  async function restoreAllFromDialog(): Promise<void> {
+    if (busyRef.current) return
+    busyRef.current = true
+    try {
+      const result = await api.restoreAllHiddenPages(
+        detail.folderPath,
+        currentAnchorIndex()
+      )
+      if (result.ok) {
+        applyPageState(result.state)
+        setHiddenOpen(false)
+      } else {
+        showNotice(`恢复失败：${visibilityFailureText(result.reason)}`)
+      }
+    } catch {
+      showNotice('恢复失败')
+    } finally {
+      busyRef.current = false
+    }
+  }
+
   function handlePageWheel(event: ReactWheelEvent<HTMLDivElement>): void {
     const raw =
       Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
@@ -591,11 +787,12 @@ export function ReaderView(props: {
       const target = e.target instanceof HTMLElement ? e.target : null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
 
-      if (jumpOpen || bookmarksOpen) {
+      if (jumpOpen || bookmarksOpen || hiddenOpen) {
         if (e.key === 'Escape') {
           e.preventDefault()
           setJumpOpen(false)
           setBookmarksOpen(false)
+          setHiddenOpen(false)
         }
         return
       }
@@ -620,6 +817,11 @@ export function ReaderView(props: {
           } else {
             void toggleCurrentBookmark()
           }
+          return
+        }
+        if (e.key.toLowerCase() === 'h') {
+          e.preventDefault()
+          void hideCurrent()
           return
         }
       }
@@ -711,7 +913,7 @@ export function ReaderView(props: {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [detail, mode, direction, onExit, total, spreads, jumpOpen, bookmarksOpen])
+  }, [detail, mode, direction, onExit, total, spreads, jumpOpen, bookmarksOpen, hiddenOpen])
 
   // 卸载兜底保存
   useEffect(() => {
@@ -720,7 +922,11 @@ export function ReaderView(props: {
       if (!scrolledRef.current) return
       const index =
         modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
-      const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
+      const finished = isFinishedAt(
+        endIndexRef.current,
+        totalRef.current,
+        progressRef.current
+      )
       void saveReaderProgress(api, detail, index, progressRef.current, finished)
     }
   }, [detail])
@@ -738,6 +944,25 @@ export function ReaderView(props: {
       window.removeEventListener('beforeunload', onUnload)
     }
   }, [detail])
+
+  // 隐藏/恢复后导航:等 pages 重渲染拿到新的 total/spreads 再挪位置,
+  // 这样 goToPage/goToSpread/scrollToIndex 用的都是新页序列
+  useEffect(() => {
+    if (pendingNavRef.current === null) return
+    const target = clampPageIndex(pendingNavRef.current, total)
+    pendingNavRef.current = null
+    if (mode === 'scroll') {
+      virtuosoRef.current?.scrollToIndex({ index: target, align: 'start' })
+      pageIndexRef.current = target
+      endIndexRef.current = target
+      setPageIndex(target)
+      scrolledRef.current = true
+    } else if (mode === 'double') {
+      goToSpread(spreadIndexForPage(spreads, target))
+    } else {
+      goToPage(target)
+    }
+  }, [pages, mode, total, spreads])
 
   // 卷边界:滚动模式看可视区间首/尾,单页看当前页,双页看当前跨页
   const atStart = mode === 'double' ? spreadIndex === 0 : pageIndex === 0
@@ -772,6 +997,9 @@ export function ReaderView(props: {
   const showPrev = atStart && prevVolume !== null && !prevDismissed
   const showNext = atEnd && nextVolume !== null && !nextDismissed
   const bookmarked = bookmarks.includes(currentBookmarkIndex())
+  // 撤销提示往上让位:卷边界卡片(bottom-104)和操作提示(bottom-96)都可能同时出现
+  const undoToastBottom =
+    showPrev || showNext ? 168 : coverNotice ? 148 : 116
 
   return (
     <div
@@ -1075,6 +1303,17 @@ export function ReaderView(props: {
                   />
                 </button>
               )}
+              {!temporary && (
+                <button
+                  type="button"
+                  onClick={() => void hideCurrent()}
+                  aria-label={mode === 'double' ? '隐藏这两页' : '隐藏此页'}
+                  title={mode === 'double' ? '隐藏这两页（H）' : '隐藏此页（H）'}
+                  className="app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+                >
+                  <EyeOff aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+                </button>
+              )}
               <span className="tabular-nums text-paper">
                 {pageLabel} <span className="text-[#B7AA96]">/ {total}</span>
               </span>
@@ -1111,6 +1350,20 @@ export function ReaderView(props: {
                   书签 {bookmarks.length}
                 </button>
               )}
+              {!temporary && hiddenPages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={event => {
+                    event.stopPropagation()
+                    setHiddenOpen(true)
+                  }}
+                  title="查看隐藏页"
+                  className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
+                >
+                  <EyeOff aria-hidden="true" strokeWidth={1.6} className="size-3" />
+                  隐藏页 {hiddenPages.length}
+                </button>
+              )}
             </div>
             <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
               <span>
@@ -1131,6 +1384,10 @@ export function ReaderView(props: {
                       B
                     </kbd>
                     书签
+                    <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
+                      H
+                    </kbd>
+                    隐藏
                   </>
                 )}
               </span>
@@ -1294,6 +1551,38 @@ export function ReaderView(props: {
           if (showNext) setNextDismissed(true)
         }}
       />
+
+      {!temporary && (
+        <HiddenPagesDialog
+          open={hiddenOpen}
+          hiddenPages={hiddenPages}
+          onRestore={pageRef => restoreFromDialog(pageRef)}
+          onRestoreAll={() => restoreAllFromDialog()}
+          onOpenChange={setHiddenOpen}
+        />
+      )}
+
+      {undoNotice && (
+        <div
+          role="status"
+          className="app-no-drag pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 animate-fade-in items-center gap-2 rounded-[4px] border border-paper/15 bg-reader/90 px-2 py-1.5 text-paper shadow-menu backdrop-blur-sm"
+          style={{ bottom: `${undoToastBottom}px` }}
+          onClick={event => event.stopPropagation()}
+          onWheel={event => event.stopPropagation()}
+        >
+          <span className="text-[10.5px] tracking-[.04em]">{undoNotice.text}</span>
+          <span aria-hidden="true" className="text-[10.5px] text-paper/30">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => void undoHide()}
+            className="pointer-events-auto flex h-7 items-center rounded-[3px] border border-tea-soft/35 bg-tea/15 px-2.5 text-[10.5px] text-tea-soft transition-colors hover:bg-tea/30 focus-visible:outline-paper"
+          >
+            撤销
+          </button>
+        </div>
+      )}
 
       {coverNotice && (
         <div
