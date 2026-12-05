@@ -1858,13 +1858,13 @@ describe('series identity and path remap', () => {
 })
 
 describe('schema v6', () => {
-  it('creates a new database at version 6 with metadata tables and columns', () => {
+  it('creates a new database at version 7 with metadata tables and columns', () => {
     const store = new LibraryStore(dbFile)
     store.close()
 
     const db = new DatabaseSync(dbFile)
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(version.user_version).toBe(6)
+    expect(version.user_version).toBe(7)
 
     expect(tableColumns(db, 'series')).toEqual(
       expect.arrayContaining([
@@ -1944,7 +1944,7 @@ describe('schema v6', () => {
 
     const db = new DatabaseSync(dbFile)
     const dbVersion = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(dbVersion.user_version).toBe(6)
+    expect(dbVersion.user_version).toBe(7)
 
     const seriesRows = db
       .prepare(
@@ -2009,12 +2009,12 @@ describe('schema v6', () => {
     expect(existsSync(`${dbFile}.v5.bak`)).toBe(true)
     const db = new DatabaseSync(dbFile)
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(version.user_version).toBe(6)
+    expect(version.user_version).toBe(7)
     expect(tableColumns(db, 'series')).toContain('series_id')
     db.close()
   })
 
-  it('chains older migrations to v6', () => {
+  it('chains older migrations to v7', () => {
     makeV4Db(dbFile)
     const store = new LibraryStore(dbFile)
     store.close()
@@ -2022,12 +2022,79 @@ describe('schema v6', () => {
     expect(existsSync(`${dbFile}.v5.bak`)).toBe(true)
     const db = new DatabaseSync(dbFile)
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(version.user_version).toBe(6)
+    expect(version.user_version).toBe(7)
     const row = db
       .prepare('SELECT series_id FROM series WHERE series_path = ?')
       .get('/comics/SeriesA') as unknown as { series_id: string | null }
     expect(row.series_id).toMatch(UUID_PATTERN)
     db.close()
+  })
+})
+
+describe('schema v7', () => {
+  it('creates a new database with the hidden pages table and index', () => {
+    const store = new LibraryStore(dbFile)
+    store.close()
+
+    const db = new DatabaseSync(dbFile)
+    const columns = tableColumns(db, 'hidden_pages')
+    expect(columns).toEqual(['volume_path', 'page_ref', 'hidden_at'])
+    const indexes = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as unknown as {
+        name: string
+      }[]
+    ).map(row => row.name)
+    expect(indexes).toContain('idx_hidden_pages_page')
+    db.close()
+  })
+
+  it('migrates a v6 database to v7, keeps rows and recreates hidden_pages', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    store.saveProgress('/r/A', 1, 0.5, false)
+    store.close()
+    expect(existsSync(`${dbFile}.v6.bak`)).toBe(false)
+    expect(existsSync(`${dbFile}.v5.bak`)).toBe(false)
+
+    // 把文件降级回 v6 并删除 hidden_pages,模拟上一个版本打开过的库
+    const raw = new DatabaseSync(dbFile)
+    raw.exec('PRAGMA user_version = 6')
+    raw.exec('DROP TABLE hidden_pages')
+    raw.close()
+
+    const reopened = new LibraryStore(dbFile)
+    const snapshot = reopened.getSnapshot()
+    expect(snapshot.comics).toHaveLength(1)
+    expect(snapshot.comics[0]).toMatchObject({
+      folderPath: '/r/A',
+      pageCount: 2,
+      lastPageIndex: 1,
+      progress: 0.5
+    })
+    reopened.close()
+
+    const db = new DatabaseSync(dbFile)
+    const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    expect(version.user_version).toBe(7)
+    expect(tableColumns(db, 'hidden_pages')).toEqual([
+      'volume_path',
+      'page_ref',
+      'hidden_at'
+    ])
+    db.close()
+
+    expect(existsSync(`${dbFile}.v6.bak`)).toBe(true)
+    expect(existsSync(`${dbFile}.v5.bak`)).toBe(false)
+    const backup = new DatabaseSync(`${dbFile}.v6.bak`)
+    const backupVersion = backup.prepare('PRAGMA user_version').get() as {
+      user_version: number
+    }
+    expect(backupVersion.user_version).toBe(6)
+    const hiddenTable = backup
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hidden_pages'")
+      .get()
+    expect(hiddenTable).toBeUndefined()
+    backup.close()
   })
 })
 

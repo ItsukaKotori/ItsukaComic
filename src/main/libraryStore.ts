@@ -25,7 +25,7 @@ import { MAX_TAGS as MAX_TAGS_PER_VOLUME, parseFolderYear } from './volumeMetada
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
 
-const SCHEMA_VERSION = 6
+const SCHEMA_VERSION = 7
 
 interface LegacyComicRecord {
   folderPath: string
@@ -378,6 +378,14 @@ export class LibraryStore {
         PRIMARY KEY (volume_path, tag_id)
       );
       CREATE INDEX IF NOT EXISTS idx_comic_tags_tag ON comic_tags(tag_id);
+      CREATE TABLE IF NOT EXISTS hidden_pages (
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path)
+          ON DELETE CASCADE ON UPDATE CASCADE,
+        page_ref TEXT NOT NULL,
+        hidden_at TEXT NOT NULL,
+        PRIMARY KEY (volume_path, page_ref)
+      );
+      CREATE INDEX IF NOT EXISTS idx_hidden_pages_page ON hidden_pages(page_ref);
     `)
   }
 
@@ -388,7 +396,8 @@ export class LibraryStore {
       throw new Error(`unsupported database version ${version}`)
     }
 
-    if (version > 0) this.backupBeforeV6()
+    if (version > 0 && version < 6) this.backupBeforeV6()
+    if (version === 6) this.backupBeforeV7()
 
     this.db.exec('BEGIN IMMEDIATE')
     let legacyImported = false
@@ -415,20 +424,27 @@ export class LibraryStore {
         this.migrateBookmarks()
         this.migrateV5()
         this.migrateV6()
+        this.migrateV7()
       } else if (version === 2) {
         this.migrateSortOrder()
         this.migrateBookmarks()
         this.migrateV5()
         this.migrateV6()
+        this.migrateV7()
       } else if (version === 3) {
         this.migrateBookmarks()
         this.migrateV5()
         this.migrateV6()
+        this.migrateV7()
       } else if (version === 4) {
         this.migrateV5()
         this.migrateV6()
+        this.migrateV7()
       } else if (version === 5) {
         this.migrateV6()
+        this.migrateV7()
+      } else if (version === 6) {
+        this.migrateV7()
       }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       this.db.exec('COMMIT')
@@ -629,6 +645,39 @@ export class LibraryStore {
       CREATE INDEX idx_series_folder ON series(folder_id);
       CREATE INDEX idx_series_tags_tag ON series_tags(tag_id);
       CREATE INDEX idx_comic_tags_tag ON comic_tags(tag_id);
+    `)
+  }
+
+  /**
+   * v6 → v7 best-effort backup. Runs before the migration transaction because
+   * SQLite cannot checkpoint the WAL while the same connection holds a write
+   * transaction. Backup failures are logged and never block migration.
+   */
+  private backupBeforeV7(): void {
+    try {
+      const row = this.db.prepare('PRAGMA journal_mode').get() as
+        | { journal_mode: string }
+        | undefined
+      if ((row?.journal_mode ?? '').toLowerCase() === 'wal') {
+        this.db.exec('PRAGMA wal_checkpoint(FULL)')
+      }
+      copyFileSync(this.filePath, `${this.filePath}.v6.bak`)
+    } catch (error) {
+      console.error('failed to back up library database before v7 migration', error)
+    }
+  }
+
+  /** v6 → v7: 隐藏页表 */
+  private migrateV7(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS hidden_pages (
+        volume_path TEXT NOT NULL REFERENCES comics(folder_path)
+          ON DELETE CASCADE ON UPDATE CASCADE,
+        page_ref TEXT NOT NULL,
+        hidden_at TEXT NOT NULL,
+        PRIMARY KEY (volume_path, page_ref)
+      );
+      CREATE INDEX IF NOT EXISTS idx_hidden_pages_page ON hidden_pages(page_ref);
     `)
   }
 
