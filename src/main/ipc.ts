@@ -5,6 +5,7 @@ import { dirname } from 'path'
 import type {
   ComicMetadata,
   LibrarySnapshot,
+  PageVisibilityResult,
   RelinkResult,
   SeriesMetadataUpdate,
   SeriesRelinkResult
@@ -65,6 +66,16 @@ function isValidVisibilityRequest(
 }
 
 export function registerIpc(ctx: MainContext): void {
+  // 隐藏/恢复会重算书架渲染的可见页字段(last_page_index/progress/is_finished 及隐藏页过滤后的页数),
+  // 成功后与 comic:setCover 一样推送 library:changed;失败(含 invalid/not-found/last-page)不推送。
+  const visibilityChange = (
+    perform: () => PageVisibilityResult
+  ): PageVisibilityResult => {
+    const result = perform()
+    if (result.ok) broadcastLibraryChanged(ctx.store.getSnapshot())
+    return result
+  }
+
   ipcMain.handle('library:get', () => ctx.store.getSnapshot())
 
   ipcMain.handle('library:addWatchedFolder', async () => {
@@ -162,7 +173,9 @@ export function registerIpc(ctx: MainContext): void {
       if (!isValidVisibilityRequest(folderPath, pageRefs, currentVisibleIndex)) {
         return { ok: false, reason: 'invalid' }
       }
-      return ctx.store.hidePages(folderPath, pageRefs, currentVisibleIndex)
+      return visibilityChange(() =>
+        ctx.store.hidePages(folderPath, pageRefs, currentVisibleIndex)
+      )
     }
   )
 
@@ -172,7 +185,9 @@ export function registerIpc(ctx: MainContext): void {
       if (!isValidVisibilityRequest(folderPath, pageRefs, currentVisibleIndex)) {
         return { ok: false, reason: 'invalid' }
       }
-      return ctx.store.restorePages(folderPath, pageRefs, currentVisibleIndex)
+      return visibilityChange(() =>
+        ctx.store.restorePages(folderPath, pageRefs, currentVisibleIndex)
+      )
     }
   )
 
@@ -185,7 +200,9 @@ export function registerIpc(ctx: MainContext): void {
       ) {
         return { ok: false, reason: 'invalid' }
       }
-      return ctx.store.restoreAllHiddenPages(folderPath, currentVisibleIndex)
+      return visibilityChange(() =>
+        ctx.store.restoreAllHiddenPages(folderPath, currentVisibleIndex)
+      )
     }
   )
 

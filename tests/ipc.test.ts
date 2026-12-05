@@ -974,33 +974,59 @@ describe('page visibility IPC', () => {
     expect(store.getHiddenPages).not.toHaveBeenCalled()
   })
 
-  it('delegates hide, restore and restore-all to the store unchanged', () => {
-    const { ctx, store } = makeCtx(snapshot([]))
+  it('delegates hide, restore and restore-all to the store and broadcasts on success', () => {
+    const lib = snapshot([])
+    const { ctx, store } = makeCtx(lib)
     registerIpc(ctx)
-    const hidden = [hiddenPage('/r/Vol/2.webp', 1)]
     const ok: PageVisibilityResult = {
       ok: true,
       state: pageState({ imagePaths: ['/r/Vol/1.webp'], pageCount: 1 })
     }
-    const notFound: PageVisibilityResult = { ok: false, reason: 'not-found' }
     store.hidePages.mockReturnValue(ok)
-    store.restorePages.mockReturnValue(notFound)
-    store.restoreAllHiddenPages.mockReturnValue(notFound)
-    store.getHiddenPages.mockReturnValue(hidden)
+    store.restorePages.mockReturnValue(ok)
+    store.restoreAllHiddenPages.mockReturnValue(ok)
     const refs = ['/r/Vol/2.webp']
 
     expect(
       mocks.handlers.get('comic:hidePages')!({}, '/r/Vol', refs, 0)
     ).toEqual(ok)
     expect(store.hidePages).toHaveBeenCalledWith('/r/Vol', refs, 0)
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+    expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
+
+    expect(
+      mocks.handlers.get('comic:restorePages')!({}, '/r/Vol', refs, 2)
+    ).toEqual(ok)
+    expect(store.restorePages).toHaveBeenCalledWith('/r/Vol', refs, 2)
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+
+    expect(
+      mocks.handlers.get('comic:restoreAllHiddenPages')!({}, '/r/Vol', 1)
+    ).toEqual(ok)
+    expect(store.restoreAllHiddenPages).toHaveBeenCalledWith('/r/Vol', 1)
+    expect(mocks.send).toHaveBeenCalledTimes(3)
+    expect(mocks.send).toHaveBeenLastCalledWith('library:changed', lib)
+  })
+
+  it('returns store failures unchanged without broadcasting', () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const notFound: PageVisibilityResult = { ok: false, reason: 'not-found' }
+    store.hidePages.mockReturnValue(notFound)
+    store.restorePages.mockReturnValue(notFound)
+    store.restoreAllHiddenPages.mockReturnValue(notFound)
+    const refs = ['/r/Vol/2.webp']
+
+    expect(
+      mocks.handlers.get('comic:hidePages')!({}, '/r/Vol', refs, 0)
+    ).toEqual(notFound)
     expect(
       mocks.handlers.get('comic:restorePages')!({}, '/r/Vol', refs, 2)
     ).toEqual(notFound)
-    expect(store.restorePages).toHaveBeenCalledWith('/r/Vol', refs, 2)
     expect(
       mocks.handlers.get('comic:restoreAllHiddenPages')!({}, '/r/Vol', 1)
     ).toEqual(notFound)
-    expect(store.restoreAllHiddenPages).toHaveBeenCalledWith('/r/Vol', 1)
+    expect(mocks.send).not.toHaveBeenCalled()
   })
 
   it('rejects malformed visibility arguments without touching the store', () => {
@@ -1031,6 +1057,7 @@ describe('page visibility IPC', () => {
     expect(store.hidePages).not.toHaveBeenCalled()
     expect(store.restorePages).not.toHaveBeenCalled()
     expect(store.restoreAllHiddenPages).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
   })
 })
 
