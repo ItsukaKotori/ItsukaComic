@@ -87,17 +87,19 @@ export function ReaderView(props: {
 }) {
   const { detail, onExit, onOpenVolume } = props
   const temporary = detail.temporary === true
-  const total = detail.imagePaths.length
+  const [pages, setPages] = useState<string[]>(() => detail.imagePaths)
+  const total = pages.length
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const initialIndex = Math.min(
     Math.max(detail.lastPageIndex, 0),
     Math.max(total - 1, 0)
   )
-  const [aspects, setAspects] = useState<(number | null)[]>(
-    () => detail.imagePaths.map(() => null)
+  // 尺寸缓存以页面引用为键,页序列变化时不会错位
+  const [aspectsByRef, setAspectsByRef] = useState<Map<string, number>>(
+    () => new Map()
   )
-  const [pageSizes, setPageSizes] = useState<(PageSize | null)[]>(() =>
-    detail.imagePaths.map(() => null)
+  const [pageSizesByRef, setPageSizesByRef] = useState<Map<string, PageSize>>(
+    () => new Map()
   )
   const [mode, setMode] = useState<ReadingMode>(() => initialReadingMode(detail.folderPath))
   const [direction, setDirection] = useState<ReadingDirection>(() =>
@@ -138,28 +140,33 @@ export function ReaderView(props: {
   const modeRef = useRef(mode)
 
   const handlePageSize = useCallback(
-    (index: number, size: PageSize) => {
+    (pageRef: string, size: PageSize) => {
       if (size.width <= 0 || size.height <= 0) return
       const aspect = size.width / size.height
-      setAspects(prev => {
-        if (prev[index] === aspect) return prev
-        const next = [...prev]
-        next[index] = aspect
+      setAspectsByRef(prev => {
+        if (prev.get(pageRef) === aspect) return prev
+        const next = new Map(prev)
+        next.set(pageRef, aspect)
         return next
       })
-      setPageSizes(prev => {
-        const current = prev[index]
+      setPageSizesByRef(prev => {
+        const current = prev.get(pageRef)
         if (current?.width === size.width && current?.height === size.height) {
           return prev
         }
-        const next = [...prev]
-        next[index] = size
+        const next = new Map(prev)
+        next.set(pageRef, size)
         return next
       })
     },
     []
   )
 
+  // 布局函数仍按页下标取宽高比,这里把引用键的缓存展开成与页序列对齐的数组
+  const aspects = useMemo(
+    () => pages.map(page => aspectsByRef.get(page) ?? null),
+    [pages, aspectsByRef]
+  )
   const spreads = useMemo(() => buildSpreads(total, aspects), [total, aspects])
   const spreadIndex = mode === 'double' ? spreadIndexForPage(spreads, pageIndex) : -1
   const activeSpread = spreadIndex >= 0 ? (spreads[spreadIndex] ?? null) : null
@@ -272,7 +279,7 @@ export function ReaderView(props: {
 
   // 尺寸探测:图片卷保持全量分批;文档页只探测初始页和邻近页,其余由 ReaderPage 回填
   useEffect(() => {
-    if (detail.imagePaths.length === 0) return
+    if (pages.length === 0) return
     let cancelled = false
     const target = initialIndex
     const isDocumentVolume = detail.kind !== 'images'
@@ -280,23 +287,21 @@ export function ReaderView(props: {
     const near = offsets
       .map(offset => target + offset)
       .filter(
-        index =>
-          index >= 0 && index < detail.imagePaths.length && index !== target
+        index => index >= 0 && index < pages.length && index !== target
       )
 
-    const apply = (index: number, width: number, height: number): void => {
+    const apply = (pageRef: string, width: number, height: number): void => {
       if (cancelled || width <= 0 || height <= 0) return
-      handlePageSize(index, { width, height })
+      handlePageSize(pageRef, { width, height })
     }
 
-    const probe = (index: number) =>
+    const probe = (pageRef: string) =>
       new Promise<void>(resolve => {
-        const ref = detail.imagePaths[index]
-        if (isDocRef(ref)) {
+        if (isDocRef(pageRef)) {
           void api
-            .getPageSize(ref)
+            .getPageSize(pageRef)
             .then(size => {
-              if (size) apply(index, size.width, size.height)
+              if (size) apply(pageRef, size.width, size.height)
             })
             .catch(() => {})
             .finally(resolve)
@@ -306,42 +311,42 @@ export function ReaderView(props: {
         const img = new Image()
         const fallback = (): void => {
           void api
-            .getPageSize(ref)
+            .getPageSize(pageRef)
             .then(size => {
-              if (size) apply(index, size.width, size.height)
+              if (size) apply(pageRef, size.width, size.height)
             })
             .catch(() => {})
             .finally(resolve)
         }
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            apply(index, img.naturalWidth, img.naturalHeight)
+            apply(pageRef, img.naturalWidth, img.naturalHeight)
             resolve()
           } else {
             fallback()
           }
         }
         img.onerror = fallback
-        img.src = comicUrl(ref)
+        img.src = comicUrl(pageRef)
       })
 
     void (async () => {
-      await probe(target)
+      await probe(pages[target])
       if (cancelled) return
-      await Promise.all(near.map(probe))
+      await Promise.all(near.map(index => probe(pages[index])))
       if (cancelled || isDocumentVolume) return
       const skip = new Set([target, ...near])
-      const rest = detail.imagePaths.map((_, i) => i).filter(i => !skip.has(i))
+      const rest = pages.map((_, index) => index).filter(index => !skip.has(index))
       for (let k = 0; k < rest.length; k += 8) {
         if (cancelled) return
-        await Promise.all(rest.slice(k, k + 8).map(probe))
+        await Promise.all(rest.slice(k, k + 8).map(index => probe(pages[index])))
       }
     })()
 
     return () => {
       cancelled = true
     }
-  }, [detail, initialIndex, handlePageSize])
+  }, [pages, detail.kind, initialIndex, handlePageSize])
 
   useEffect(() => {
     if (!scrollerEl) return
@@ -386,11 +391,7 @@ export function ReaderView(props: {
       if (scrolledRef.current) {
         const index =
           modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
-        const finished = isFinishedAt(
-          endIndexRef.current,
-          detail.imagePaths.length,
-          progressRef.current
-        )
+        const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
         await saveReaderProgress(
           api,
           detail,
@@ -527,7 +528,7 @@ export function ReaderView(props: {
       mode === 'double'
         ? (activeSpread?.start ?? pageIndexRef.current)
         : pageIndexRef.current
-    const pagePath = detail.imagePaths[index]
+    const pagePath = pages[index]
     if (!pagePath) return
     const ok = await api.setComicCover(detail.folderPath, pagePath)
     showNotice(ok ? '已设为封面' : '设置封面失败')
@@ -719,7 +720,7 @@ export function ReaderView(props: {
       if (!scrolledRef.current) return
       const index =
         modeRef.current === 'double' ? endIndexRef.current : pageIndexRef.current
-      const finished = isFinishedAt(endIndexRef.current, detail.imagePaths.length, progressRef.current)
+      const finished = isFinishedAt(endIndexRef.current, total, progressRef.current)
       void saveReaderProgress(api, detail, index, progressRef.current, finished)
     }
   }, [detail])
@@ -755,7 +756,7 @@ export function ReaderView(props: {
     if (!atEnd) setNextDismissed(false)
   }, [atEnd])
 
-  if (detail.imagePaths.length === 0) {
+  if (pages.length === 0) {
     void exitReader()
     return null
   }
@@ -792,7 +793,7 @@ export function ReaderView(props: {
       {mode === 'scroll' ? (
         <Virtuoso
           ref={virtuosoRef}
-          data={detail.imagePaths}
+          data={pages}
           initialTopMostItemIndex={pageIndex}
           scrollerRef={handleScrollerRef}
           className="reader-scroll"
@@ -806,12 +807,12 @@ export function ReaderView(props: {
               >
                 <ReaderPage
                   path={path}
-                  size={pageSizes[index] ?? null}
+                  size={pageSizesByRef.get(path) ?? null}
                   alt={`第 ${index + 1} 页`}
                   loading="lazy"
                   className="h-full w-full"
                   imageClassName="h-full w-full object-contain"
-                  onSize={size => handlePageSize(index, size)}
+                  onSize={size => handlePageSize(path, size)}
                 />
               </div>
             </div>
@@ -835,12 +836,12 @@ export function ReaderView(props: {
                 style={{ width: pagedLayout.width, height: pagedLayout.height }}
               >
                 <ReaderPage
-                  path={detail.imagePaths[pageIndex]}
-                  size={pageSizes[pageIndex] ?? null}
+                  path={pages[pageIndex]}
+                  size={pageSizesByRef.get(pages[pageIndex]) ?? null}
                   alt={`第 ${pageIndex + 1} 页`}
                   className="h-full w-full shadow-[0_0_0_1px_rgba(245,238,226,.06),0_40px_100px_-40px_rgba(0,0,0,.9)]"
                   imageClassName="h-full w-full object-contain"
-                  onSize={size => handlePageSize(pageIndex, size)}
+                  onSize={size => handlePageSize(pages[pageIndex], size)}
                 />
               </div>
             ) : (
@@ -863,12 +864,12 @@ export function ReaderView(props: {
                       style={{ width: page.width }}
                     >
                       <ReaderPage
-                        path={detail.imagePaths[page.index]}
-                        size={pageSizes[page.index] ?? null}
+                        path={pages[page.index]}
+                        size={pageSizesByRef.get(pages[page.index]) ?? null}
                         alt={`第 ${page.index + 1} 页`}
                         className="h-full w-full"
                         imageClassName="h-full w-full object-contain"
-                        onSize={size => handlePageSize(page.index, size)}
+                        onSize={size => handlePageSize(pages[page.index], size)}
                       />
                     </div>
                   ))}
