@@ -15,6 +15,7 @@ import type { Bookmark, OpenComicResult } from '@shared/types'
 import { bookmarkDisplayLabel } from '@shared/comicMeta'
 import { api } from '../api'
 import { cn } from '../lib/cn'
+import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 
 type TextStyle = 'paper' | 'sepia' | 'night'
 type ReadingDirection = 'rtl' | 'ltr'
@@ -138,6 +139,10 @@ export function EpubReaderView(props: {
     initialDirection(detail.folderPath, fixed)
   )
   const [notice, setNotice] = useState<string | null>(null)
+  const [atStart, setAtStart] = useState(false)
+  const [atEnd, setAtEnd] = useState(false)
+  const [prevDismissed, setPrevDismissed] = useState(false)
+  const [nextDismissed, setNextDismissed] = useState(false)
 
   const flushSave = useCallback((): void => {
     if (saveTimerRef.current) {
@@ -248,6 +253,8 @@ export function EpubReaderView(props: {
           percentageRef.current = value
           finishedRef.current = finished
           setPercentage(value)
+          setAtStart(location.start.index === 0 && (displayed?.page ?? 1) === 1)
+          setAtEnd(finished)
           const navItem = bookRef.current?.navigation?.get(location.start.href)
           setChapterLabel(navItem?.label ?? '')
           scheduleSave()
@@ -356,6 +363,14 @@ export function EpubReaderView(props: {
       window.removeEventListener('beforeunload', onUnload)
     }
   }, [flushSave])
+
+  // 关闭过的卷边界提示,在离开该边界后重新显示
+  useEffect(() => {
+    if (!atStart) setPrevDismissed(false)
+  }, [atStart])
+  useEffect(() => {
+    if (!atEnd) setNextDismissed(false)
+  }, [atEnd])
 
   function exit(): void {
     flushSave()
@@ -507,6 +522,11 @@ export function EpubReaderView(props: {
   const percent = Math.round(percentage * 100)
   const typeLabel = fixed ? '固定版式 EPUB' : '文字 EPUB'
   const ChromeButton = readerChromeButton()
+  const temporary = detail.temporary === true
+  const prevVolume = temporary ? null : detail.previousVolume
+  const nextVolume = temporary ? null : detail.nextVolume
+  const showPrev = atStart && prevVolume !== null && !prevDismissed
+  const showNext = atEnd && nextVolume !== null && !nextDismissed
 
   return (
     <div className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]">
@@ -601,21 +621,6 @@ export function EpubReaderView(props: {
                 左开
               </button>
             </span>
-          )}
-          {detail.nextVolume && (
-            <button
-              type="button"
-              onClick={() => {
-                flushSave()
-                onOpenVolume(detail.nextVolume!.folderPath)
-              }}
-              aria-label={`打开下一卷：${detail.nextVolume.title}`}
-              title={`下一卷：${detail.nextVolume.title}`}
-              className={cn(ChromeButton, 'h-[26px] gap-1 px-2 text-[9.5px]')}
-            >
-              下一卷
-              <ChevronRight aria-hidden="true" strokeWidth={1.8} className="size-3" />
-            </button>
           )}
           <span className="tabular-nums text-paper">{percent}%</span>
           <span className="rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
@@ -920,6 +925,20 @@ export function EpubReaderView(props: {
           </div>
         </div>
       )}
+
+      <VolumeBoundaryPrompt
+        previous={showPrev ? prevVolume : null}
+        next={showNext ? nextVolume : null}
+        visible={showPrev || showNext}
+        onOpen={folderPath => {
+          flushSave()
+          onOpenVolume(folderPath)
+        }}
+        onDismiss={() => {
+          if (showPrev) setPrevDismissed(true)
+          if (showNext) setNextDismissed(true)
+        }}
+      />
 
       {status === 'loading' && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-reader/90">

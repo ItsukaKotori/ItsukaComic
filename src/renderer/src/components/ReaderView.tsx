@@ -4,7 +4,6 @@ import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import {
   ArrowLeft,
   Bookmark as BookmarkIcon,
-  ChevronRight,
   Image as ImageIcon,
   X
 } from 'lucide-react'
@@ -27,6 +26,7 @@ import { saveReaderProgress } from '@shared/readerPersistence'
 import { api, comicUrl } from '../api'
 import { cn } from '../lib/cn'
 import { ReaderPage } from './ReaderPage'
+import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 
 const READING_MODE_KEY = 'itsuka.reading-mode'
 const READING_DIRECTION_KEY = 'itsuka.reading-direction'
@@ -104,6 +104,7 @@ export function ReaderView(props: {
     initialReadingDirection(detail.folderPath)
   )
   const [pageIndex, setPageIndex] = useState(initialIndex)
+  const [visibleEndIndex, setVisibleEndIndex] = useState(initialIndex)
   const [coverNotice, setCoverNotice] = useState<string | null>(null)
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(detail.progress)
@@ -115,6 +116,8 @@ export function ReaderView(props: {
   const [jumpOpen, setJumpOpen] = useState(false)
   const [jumpValue, setJumpValue] = useState('')
   const [jumpPage, setJumpPage] = useState(1)
+  const [prevDismissed, setPrevDismissed] = useState(false)
+  const [nextDismissed, setNextDismissed] = useState(false)
   const [viewport, setViewport] = useState(() => ({
     w: window.innerWidth,
     h: window.innerHeight
@@ -735,6 +738,23 @@ export function ReaderView(props: {
     }
   }, [detail])
 
+  // 卷边界:滚动模式看可视区间首/尾,单页看当前页,双页看当前跨页
+  const atStart = mode === 'double' ? spreadIndex === 0 : pageIndex === 0
+  const atEnd =
+    mode === 'scroll'
+      ? visibleEndIndex >= total - 1
+      : mode === 'page'
+        ? pageIndex >= total - 1
+        : spreads.length > 0 && spreadIndex === spreads.length - 1
+
+  // 关闭过的卷边界提示,在离开该边界后重新显示
+  useEffect(() => {
+    if (!atStart) setPrevDismissed(false)
+  }, [atStart])
+  useEffect(() => {
+    if (!atEnd) setNextDismissed(false)
+  }, [atEnd])
+
   if (detail.imagePaths.length === 0) {
     void exitReader()
     return null
@@ -746,7 +766,10 @@ export function ReaderView(props: {
         ? `${activeSpread.start + 1}`
         : `${activeSpread.start + 1}–${activeSpread.end + 1}`
       : `${pageIndex + 1}`
-  const nextVolume = detail.nextVolume
+  const prevVolume = temporary ? null : detail.previousVolume
+  const nextVolume = temporary ? null : detail.nextVolume
+  const showPrev = atStart && prevVolume !== null && !prevDismissed
+  const showNext = atEnd && nextVolume !== null && !nextDismissed
   const bookmarked = bookmarks.includes(currentBookmarkIndex())
 
   return (
@@ -797,6 +820,7 @@ export function ReaderView(props: {
             setPageIndex(range.startIndex)
             pageIndexRef.current = range.startIndex
             endIndexRef.current = range.endIndex
+            setVisibleEndIndex(range.endIndex)
             requestAnimationFrame(() => paintProgress(false, true))
             scheduleSave()
           }}
@@ -1050,21 +1074,6 @@ export function ReaderView(props: {
                   />
                 </button>
               )}
-              {!temporary && nextVolume && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    flushSave()
-                    onOpenVolume(nextVolume.folderPath)
-                  }}
-                  aria-label={`打开下一卷：${nextVolume.title}`}
-                  title={`下一卷：${nextVolume.title}`}
-                  className="app-no-drag flex h-[26px] flex-none items-center gap-1 rounded-[2px] border border-paper/20 px-2 text-[9.5px] text-paper/75 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
-                >
-                  下一卷
-                  <ChevronRight aria-hidden="true" strokeWidth={1.8} className="size-3" />
-                </button>
-              )}
               <span className="tabular-nums text-paper">
                 {pageLabel} <span className="text-[#B7AA96]">/ {total}</span>
               </span>
@@ -1270,6 +1279,20 @@ export function ReaderView(props: {
           )}
         </>
       )}
+
+      <VolumeBoundaryPrompt
+        previous={showPrev ? prevVolume : null}
+        next={showNext ? nextVolume : null}
+        visible={showPrev || showNext}
+        onOpen={folderPath => {
+          flushSave()
+          onOpenVolume(folderPath)
+        }}
+        onDismiss={() => {
+          if (showPrev) setPrevDismissed(true)
+          if (showNext) setNextDismissed(true)
+        }}
+      />
 
       {coverNotice && (
         <div
