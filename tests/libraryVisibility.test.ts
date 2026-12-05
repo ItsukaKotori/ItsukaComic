@@ -609,3 +609,43 @@ describe('currentVisibleIndex 锚点', () => {
     expect(state.lastPageIndex).toBe(3)
   })
 })
+
+describe('applyScan 隐藏页维护', () => {
+  it('被扫描移除的隐藏页引用清理隐藏行并重算进度/读完', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+    store.saveProgress(volume, 3, 1, false) // 可见 3 → 原始 4(5.webp)
+    expect(readHiddenRefs()).toEqual(['/r/A/3.webp'])
+
+    // 重扫后 3.webp 不存在:隐藏行失效,应被清理并按新页列表重算
+    store.applyScan(
+      [scanned(volume, pages.filter(page => page !== '/r/A/3.webp'))],
+      ['/r']
+    )
+
+    expect(readHiddenRefs()).toEqual([])
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(3) // 新列表第 4 页(5.webp)
+    expect(row.progress).toBeCloseTo(1)
+    expect(row.is_finished).toBe(1)
+    expect(store.getSnapshot().comics[0].pageCount).toBe(4)
+  })
+
+  it('扫描保留的隐藏页引用保留隐藏行与可见值', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+    store.saveProgress(volume, 3, 0.75, false) // 可见 3 → 原始 4(5.webp)
+    const hiddenAtBefore = readHiddenAt('/r/A/3.webp')
+
+    store.applyScan([scanned(volume, pages)], ['/r'])
+
+    expect(readHiddenRefs()).toEqual(['/r/A/3.webp'])
+    expect(readHiddenAt('/r/A/3.webp')).toBe(hiddenAtBefore)
+    // 没有引用失效时不重算,存储值保持
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(4)
+    expect(row.progress).toBeCloseTo(0.75)
+    expect(row.is_finished).toBe(0)
+    const summary = store.getSnapshot().comics[0]
+    expect(summary.pageCount).toBe(4)
+    expect(summary.lastPageIndex).toBe(3)
+  })
+})

@@ -34,6 +34,9 @@ import {
   deleteAllHiddenPages,
   deleteHiddenPages,
   insertHiddenPage,
+  mergeHiddenPagesByIndex,
+  moveHiddenPages,
+  pruneOrphanHiddenPages,
   selectHiddenCounts,
   selectHiddenRefs,
   selectHiddenRows
@@ -1329,6 +1332,8 @@ export class LibraryStore {
    * 回退到存储的 last_page_index),用新隐藏集合把它换算成可见序,再映射回
    * 原始索引写库。只写 last_page_index/progress/is_finished,
    * 不碰 cover_path 与 last_read_at。
+   * 所有页都被隐藏(或卷没有页行)时没有可见位置可写,保持存储值不动;
+   * 隐藏接口不可能产生这种状态,但扫描/重链合并可能。
    */
   private recomputeVisibility(
     folderPath: string,
@@ -1344,6 +1349,7 @@ export class LibraryStore {
       anchor = row?.last_page_index ?? 0
     }
     const visibleCount = visiblePageCount(pages, hiddenRefs)
+    if (visibleCount === 0) return
     const visibleIndex = visibleIndexForRaw(pages, hiddenRefs, anchor)
     const rawIndex = rawIndexForVisible(pages, hiddenRefs, visibleIndex)
     const progress = pageStepProgress(visibleIndex, visibleCount)
@@ -1359,6 +1365,12 @@ export class LibraryStore {
         isFinishedAt(visibleIndex, visibleCount, progress) ? 1 : 0,
         folderPath
       )
+  }
+
+  /** 删除本卷已不在 comic_pages 里的隐藏页;有删除时重算可见状态 */
+  private pruneHiddenPagesForVolume(folderPath: string): void {
+    const removed = pruneOrphanHiddenPages(this.db, folderPath)
+    if (removed > 0) this.recomputeVisibility(folderPath, null)
   }
 
   /** 变更后的可见页状态;卷在校验时已确认存在 */
@@ -1549,6 +1561,11 @@ export class LibraryStore {
         // The partial scan did not include this volume. Move its record to the
         // path the next scan will report so it can adopt progress and bookmarks.
         const expectedPath = join(newSeriesPath, key)
+        // 隐藏页行在卷行移动前重写:ON UPDATE CASCADE 只搬 volume_path,
+        // page_ref 需要这里改写(FK 违例由 defer_foreign_keys 延到 COMMIT)。
+        moveHiddenPages(this.db, comic.folder_path, expectedPath, ref =>
+          rewritePageRef(ref, comic.folder_path, expectedPath)
+        )
         const cover = comic.cover_path
           ? rewritePageRef(comic.cover_path, comic.folder_path, expectedPath)
           : null
@@ -1572,6 +1589,10 @@ export class LibraryStore {
         continue
       }
 
+      // 隐藏页行在卷行移动前重写,原因同上。
+      moveHiddenPages(this.db, comic.folder_path, newFolder, ref =>
+        rewritePageRef(ref, comic.folder_path, newFolder)
+      )
       const cover = comic.cover_path
         ? rewritePageRef(comic.cover_path, comic.folder_path, newFolder)
         : null
@@ -1702,10 +1723,13 @@ export class LibraryStore {
             scanned.metadata.author
           )
         }
+        // 页列表替换前登记:只有本来就有隐藏行的卷需要在替换后清理失效引用
+        const hadHiddenRows = selectHiddenRefs(this.db, scanned.folderPath).size > 0
         deletePages.run(scanned.folderPath)
         scanned.imagePaths.forEach((pagePath, index) =>
           insertPage.run(scanned.folderPath, index, pagePath)
         )
+        if (hadHiddenRows) this.pruneHiddenPagesForVolume(scanned.folderPath)
         this.replaceComicTags(scanned.folderPath, scanned.metadata.tags)
       }
 
@@ -2055,6 +2079,28 @@ export class LibraryStore {
 
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      // 旧页行马上被替换,先读出隐藏行与旧页索引:隐藏引用按同序号映射到新列表
+      const hiddenRows = selectHiddenRows(this.db, oldPath)
+      const oldPageRows = this.db
+        .prepare('SELECT page_index, path FROM comic_pages WHERE folder_path = ?')
+        .all(oldPath) as unknown as OldPageRow[]
+      const newRefByOldRef = new Map<string, string>()
+      for (const page of oldPageRows) {
+        const newRef = scanned.imagePaths[Number(page.page_index)]
+        if (newRef !== undefined) newRefByOldRef.set(page.path, newRef)
+      }
+      if (hiddenRows.length > 0) {
+        // 没有映射(引用已失效或序号超出新列表)的隐藏行直接删除;
+        // 有映射的保留原 hidden_at。先清空再写回,避免新旧引用撞主键。
+        deleteAllHiddenPages(this.db, oldPath)
+        const seen = new Set<string>()
+        for (const hidden of hiddenRows) {
+          const newRef = newRefByOldRef.get(hidden.page_ref)
+          if (newRef === undefined || seen.has(newRef)) continue
+          seen.add(newRef)
+          insertHiddenPage(this.db, oldPath, newRef, hidden.hidden_at)
+        }
+      }
       this.db.prepare('DELETE FROM comic_pages WHERE folder_path = ?').run(oldPath)
       const oldCoverName =
         row.cover_path && scanned.kind === 'images' ? basename(row.cover_path) : null
@@ -2089,6 +2135,11 @@ export class LibraryStore {
       scanned.imagePaths.forEach((path, index) =>
         insertPage.run(scanned.folderPath, index, path)
       )
+      if (hiddenRows.length > 0) {
+        // 隐藏行随卷行级联到新路径,再清理失效引用并按存储位置重算
+        this.pruneHiddenPagesForVolume(scanned.folderPath)
+        this.recomputeVisibility(scanned.folderPath, null)
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -2384,8 +2435,22 @@ export class LibraryStore {
         'UPDATE comic_tags SET volume_path = ? WHERE volume_path = ?'
       )
 
+      const recomputeTargets = new Set<string>()
+
       for (const { oldComic, targetComic, key } of matched) {
         this.mergeVolumeBookmarks(oldComic.folder_path, targetComic.folder_path)
+        // 隐藏页按页序号并入目标卷,必须在删旧卷行之前:
+        // ON DELETE CASCADE 会立刻连带删掉旧卷自己的隐藏行。
+        const hiddenBefore = selectHiddenRefs(this.db, targetComic.folder_path).size
+        mergeHiddenPagesByIndex(
+          this.db,
+          oldComic.folder_path,
+          targetComic.folder_path
+        )
+        // 只有隐藏集合真的变化时才重算;纯进度合并不改写目标卷的存储进度
+        if (selectHiddenRefs(this.db, targetComic.folder_path).size > hiddenBefore) {
+          recomputeTargets.add(targetComic.folder_path)
+        }
 
         const copyOldProgress =
           targetComic.last_read_at === null ||
@@ -2447,6 +2512,14 @@ export class LibraryStore {
           continue
         }
         const expectedPath = join(newSeriesPath, key)
+        // 隐藏页行在卷行移动前重写引用(级联只搬 volume_path)。
+        const hiddenBefore = selectHiddenRefs(this.db, expectedPath).size
+        moveHiddenPages(this.db, comic.folder_path, expectedPath, ref =>
+          rewritePageRef(ref, comic.folder_path, expectedPath)
+        )
+        if (selectHiddenRefs(this.db, expectedPath).size > hiddenBefore) {
+          recomputeTargets.add(expectedPath)
+        }
         const cover = comic.cover_path
           ? rewritePageRef(comic.cover_path, comic.folder_path, expectedPath)
           : null
@@ -2467,6 +2540,12 @@ export class LibraryStore {
         }
         moveBookmarks.run(expectedPath, comic.folder_path)
         moveComicTags.run(expectedPath, comic.folder_path)
+      }
+
+      // 合并/移动改变了隐藏集合的卷:重算可见状态。零可见页的重算会在
+      // recomputeVisibility 里保持存储值不动。
+      for (const path of recomputeTargets) {
+        this.recomputeVisibility(path, null)
       }
 
       if (oldSeries.tags_manual === 1) {

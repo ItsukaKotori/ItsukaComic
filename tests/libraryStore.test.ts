@@ -3193,3 +3193,222 @@ describe('series relink', () => {
     store.close()
   })
 })
+
+function hiddenRows(
+  dbPath: string,
+  volumePath: string
+): { page_ref: string; hidden_at: string }[] {
+  const db = new DatabaseSync(dbPath)
+  const rows = db
+    .prepare(
+      'SELECT page_ref, hidden_at FROM hidden_pages WHERE volume_path = ? ORDER BY page_ref'
+    )
+    .all(volumePath) as unknown as { page_ref: string; hidden_at: string }[]
+  db.close()
+  return rows.map(row => ({ ...row }))
+}
+
+interface StoredComicRow {
+  last_page_index: number
+  progress: number
+  is_finished: number
+}
+
+function storedComicRow(
+  dbPath: string,
+  volumePath: string
+): StoredComicRow | undefined {
+  const db = new DatabaseSync(dbPath)
+  const row = db
+    .prepare(
+      'SELECT last_page_index, progress, is_finished FROM comics WHERE folder_path = ?'
+    )
+    .get(volumePath) as unknown as StoredComicRow | undefined
+  db.close()
+  return row
+}
+
+describe('hidden pages across scan and relink', () => {
+  it('relinkComic maps hidden pages by page index and prunes what no longer exists', () => {
+    const store = new LibraryStore(dbFile)
+    const oldPages = ['/r/Old/1.webp', '/r/Old/2.webp', '/r/Old/3.webp', '/r/Old/4.webp', '/r/Old/5.webp']
+    store.applyScan([scanned('/r/Old', oldPages)], ['/r'])
+    expect(store.hidePages('/r/Old', ['/r/Old/2.webp', '/r/Old/4.webp'], 0).ok).toBe(true)
+    store.saveProgress('/r/Old', 1, 0.4, false) // 可见 1 → 原始 2(3.webp)
+    const hiddenBefore = hiddenRows(dbFile, '/r/Old')
+    expect(hiddenBefore.map(row => row.page_ref)).toEqual(['/r/Old/2.webp', '/r/Old/4.webp'])
+
+    store.applyScan([], ['/r'])
+    const newPages = ['/r/New/a.webp', '/r/New/b.webp', '/r/New/c.webp', '/r/New/d.webp']
+    expect(store.relinkComic('/r/Old', scanned('/r/New', newPages))).toBe('ok')
+
+    // 同序号映射:原始 1 → 新 b,原始 3 → 新 d;原 hidden_at 保留
+    expect(hiddenRows(dbFile, '/r/New')).toEqual([
+      { page_ref: '/r/New/b.webp', hidden_at: hiddenBefore[0].hidden_at },
+      { page_ref: '/r/New/d.webp', hidden_at: hiddenBefore[1].hidden_at }
+    ])
+    expect(hiddenRows(dbFile, '/r/Old')).toEqual([])
+    // 重算:存储原始 2(c.webp)在可见序列 [a, c] 里是第 2 张 → 读完
+    const row = storedComicRow(dbFile, '/r/New')
+    expect(row).toMatchObject({ last_page_index: 2, progress: 1, is_finished: 1 })
+    const summary = store.getSnapshot().comics[0]
+    expect(summary.pageCount).toBe(2)
+    expect(summary.lastPageIndex).toBe(1)
+    store.close()
+  })
+
+  it('relinkSeries remaps hidden refs with the new series path', () => {
+    const store = new LibraryStore(dbFile)
+    const oldVol = '/r/Old/Vol 1'
+    const oldPages = ['/r/Old/Vol 1/1.webp', '/r/Old/Vol 1/2.webp', '/r/Old/Vol 1/3.webp']
+    store.applyScan([scanned(oldVol, oldPages, '/r/Old')], ['/r'])
+    expect(store.hidePages(oldVol, ['/r/Old/Vol 1/2.webp'], 0).ok).toBe(true)
+    const hiddenBefore = hiddenRows(dbFile, oldVol)
+    expect(hiddenBefore).toHaveLength(1)
+
+    store.applyScan([], ['/r'])
+    const newVol = '/r/New/Vol 1'
+    const newPages = ['/r/New/Vol 1/1.webp', '/r/New/Vol 1/2.webp', '/r/New/Vol 1/3.webp']
+    expect(store.relinkSeries('/r/Old', [scanned(newVol, newPages, '/r/New')])).toEqual({
+      ok: true,
+      movedVolumes: 1
+    })
+
+    expect(hiddenRows(dbFile, newVol)).toEqual([
+      { page_ref: '/r/New/Vol 1/2.webp', hidden_at: hiddenBefore[0].hidden_at }
+    ])
+    expect(hiddenRows(dbFile, oldVol)).toEqual([])
+    const summary = store.getSnapshot().comics[0]
+    expect(summary.folderPath).toBe(newVol)
+    expect(summary.pageCount).toBe(2)
+    store.close()
+  })
+
+  it('relinkSeries onto an existing target unions hidden pages and moves unmatched ones', () => {
+    const oldRoot = makeTempRoot()
+    const newRoot = makeTempRoot()
+    const oldSeries = makeDir(oldRoot, 'old/Series')
+    const oldVol1 = makeComicDir(oldSeries, 'Vol 1', ['1.webp', '2.webp', '3.webp'])
+    const oldVol2 = makeComicDir(oldSeries, 'Vol 2', ['1.webp', '2.webp'])
+    const dbPath = join(oldRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.addWatchedFolder(oldRoot)
+    store.addWatchedFolder(newRoot)
+    store.applyScan(
+      [
+        scanned(oldVol1, ['1.webp', '2.webp', '3.webp'].map(n => join(oldVol1, n)), oldSeries),
+        scanned(oldVol2, ['1.webp', '2.webp'].map(n => join(oldVol2, n)), oldSeries)
+      ],
+      [oldRoot]
+    )
+    expect(store.hidePages(oldVol1, [join(oldVol1, '2.webp')], 0).ok).toBe(true)
+    store.saveProgress(oldVol1, 1, 0.8, false) // 可见 1 → 原始 2(3.webp)
+    expect(store.hidePages(oldVol2, [join(oldVol2, '1.webp')], 0).ok).toBe(true)
+    const oldHidden1 = hiddenRows(dbPath, oldVol1)
+    const oldHidden2 = hiddenRows(dbPath, oldVol2)
+
+    // 目标系列已被扫描:Vol 1 有自己的隐藏页(3.webp)
+    const newSeries = makeDir(newRoot, 'Series')
+    const newVol1 = makeComicDir(newSeries, 'Vol 1', ['1.webp', '2.webp', '3.webp'])
+    store.applyScan(
+      [scanned(newVol1, ['1.webp', '2.webp', '3.webp'].map(n => join(newVol1, n)), newSeries)],
+      [newRoot]
+    )
+    expect(store.hidePages(newVol1, [join(newVol1, '3.webp')], 0).ok).toBe(true)
+    const targetHidden3 = hiddenRows(dbPath, newVol1)[0].hidden_at
+
+    rmSync(oldSeries, { recursive: true, force: true })
+    store.applyScan([], [oldRoot])
+
+    const newVol2 = join(newSeries, 'Vol 2')
+    expect(
+      store.relinkSeries(oldSeries, [
+        scanned(newVol1, ['1.webp', '2.webp', '3.webp'].map(n => join(newVol1, n)), newSeries),
+        scanned(newVol2, ['1.webp', '2.webp'].map(n => join(newVol2, n)), newSeries)
+      ])
+    ).toEqual({ ok: true, movedVolumes: 2 })
+
+    // 匹配卷:旧隐藏页并入目标同序号页,目标已有隐藏行保持不变
+    expect(hiddenRows(dbPath, newVol1)).toEqual([
+      { page_ref: join(newVol1, '2.webp'), hidden_at: oldHidden1[0].hidden_at },
+      { page_ref: join(newVol1, '3.webp'), hidden_at: targetHidden3 }
+    ])
+    // 合并后只剩 1 张可见页(1.webp),重算:存储原始 2 → 可见 0 → 原始 0
+    expect(storedComicRow(dbPath, newVol1)).toMatchObject({
+      last_page_index: 0,
+      progress: 1,
+      is_finished: 1
+    })
+    // 未匹配卷:隐藏页随卷移动到目标路径并重写引用
+    expect(hiddenRows(dbPath, newVol2)).toEqual([
+      { page_ref: join(newVol2, '1.webp'), hidden_at: oldHidden2[0].hidden_at }
+    ])
+    expect(storedComicRow(dbPath, newVol2)).toMatchObject({
+      last_page_index: 1,
+      progress: 1
+    })
+    expect(hiddenRows(dbPath, oldVol1)).toEqual([])
+    expect(hiddenRows(dbPath, oldVol2)).toEqual([])
+    store.close()
+  })
+
+  it('leaves stored values untouched when a merged volume has no visible pages', () => {
+    const oldRoot = makeTempRoot()
+    const newRoot = makeTempRoot()
+    const oldSeries = makeDir(oldRoot, 'old/Series')
+    const oldVol = makeComicDir(oldSeries, 'Vol 1', ['1.webp', '2.webp'])
+    const dbPath = join(oldRoot, 'library.sqlite')
+    const store = new LibraryStore(dbPath)
+    store.addWatchedFolder(oldRoot)
+    store.addWatchedFolder(newRoot)
+    store.applyScan(
+      [scanned(oldVol, ['1.webp', '2.webp'].map(n => join(oldVol, n)), oldSeries)],
+      [oldRoot]
+    )
+    expect(store.hidePages(oldVol, [join(oldVol, '1.webp')], 0).ok).toBe(true)
+    store.saveProgress(oldVol, 0, 0.6, false)
+
+    const newSeries = makeDir(newRoot, 'Series')
+    const newVol = makeComicDir(newSeries, 'Vol 1', ['1.webp', '2.webp'])
+    store.applyScan(
+      [scanned(newVol, ['1.webp', '2.webp'].map(n => join(newVol, n)), newSeries)],
+      [newRoot]
+    )
+    expect(store.hidePages(newVol, [join(newVol, '2.webp')], 0).ok).toBe(true)
+
+    rmSync(oldSeries, { recursive: true, force: true })
+    store.applyScan([], [oldRoot])
+
+    expect(
+      store.relinkSeries(oldSeries, [
+        scanned(newVol, ['1.webp', '2.webp'].map(n => join(newVol, n)), newSeries)
+      ])
+    ).toEqual({ ok: true, movedVolumes: 1 })
+
+    // 合并后两页都被隐藏:重算必须保持存储值而不是清零
+    // (saveProgress 时可见 0 映射到原始 1:第一张可见页是 2.webp)
+    expect(hiddenRows(dbPath, newVol).map(row => row.page_ref)).toEqual([
+      join(newVol, '1.webp'),
+      join(newVol, '2.webp')
+    ])
+    expect(storedComicRow(dbPath, newVol)).toMatchObject({
+      last_page_index: 1,
+      progress: 0.6,
+      is_finished: 0
+    })
+    expect(store.getSnapshot().comics[0].pageCount).toBe(0)
+    store.close()
+  })
+
+  it('deleting a volume removes its hidden rows', () => {
+    const store = new LibraryStore(dbFile)
+    store.applyScan([scanned('/r/A', ['/r/A/1.webp', '/r/A/2.webp'])], ['/r'])
+    expect(store.hidePages('/r/A', ['/r/A/2.webp'], 0).ok).toBe(true)
+    expect(hiddenRows(dbFile, '/r/A')).toHaveLength(1)
+
+    store.applyScan([], ['/r'])
+    expect(store.removeComic('/r/A')).toBe(true)
+    expect(hiddenRows(dbFile, '/r/A')).toEqual([])
+    store.close()
+  })
+})
