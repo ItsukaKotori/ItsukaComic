@@ -6,6 +6,7 @@ import type {
   ComicKind,
   ComicMetadata,
   Bookmark,
+  ComicPageState,
   ComicRecord,
   ComicSummary,
   EpubMode,
@@ -17,10 +18,18 @@ import type {
   SeriesStatus,
   SeriesSummary
 } from '@shared/types'
+import {
+  rawIndexForVisible,
+  visibleIndexForRaw,
+  visiblePageCount,
+  visiblePageRefs,
+  type HiddenPage
+} from '@shared/hiddenPages'
 import { pageStepProgress } from '@shared/readerMath'
 import { naturalCompare } from '@shared/naturalSort'
 import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
 import { folderIdFor, relativeVolumePath, rewritePageRef } from './seriesIdentity'
+import { selectHiddenCounts, selectHiddenRefs, selectHiddenRows } from './hiddenPagesStore'
 import { MAX_TAGS as MAX_TAGS_PER_VOLUME, parseFolderYear } from './volumeMetadata'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
@@ -126,6 +135,21 @@ interface SeriesPathRow {
   series_path: string
 }
 
+/** 有隐藏页的卷在快照里使用的可见值 */
+interface VisibleSummaryValues {
+  pageCount: number
+  lastPageIndex: number
+  coverPath: string | null
+}
+
+/** 文档页引用没有可读的文件名,按原始页序命名 */
+function hiddenPageLabel(pageRef: string, originalIndex: number): string {
+  if (pageRef.startsWith('pdf:') || pageRef.startsWith('epub:')) {
+    return `第 ${originalIndex + 1} 页`
+  }
+  return basename(pageRef)
+}
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(item => typeof item === 'string')
 }
@@ -170,7 +194,10 @@ export function isInside(path: string, directory: string): boolean {
   return path.startsWith(d)
 }
 
-function rowToSummary(row: ComicRow): ComicSummary {
+function rowToSummary(
+  row: ComicRow,
+  visible?: VisibleSummaryValues
+): ComicSummary {
   return {
     folderPath: row.folder_path,
     seriesPath: row.series_path,
@@ -180,9 +207,9 @@ function rowToSummary(row: ComicRow): ComicSummary {
     kind: row.kind,
     epubMode: row.epub_mode,
     issue: row.issue,
-    coverPath: row.cover_path,
-    pageCount: row.page_count,
-    lastPageIndex: row.last_page_index,
+    coverPath: visible ? visible.coverPath : row.cover_path,
+    pageCount: visible ? visible.pageCount : row.page_count,
+    lastPageIndex: visible ? visible.lastPageIndex : row.last_page_index,
     progress: row.progress,
     lastReadAt: row.last_read_at,
     isFinished: row.is_finished === 1,
@@ -772,6 +799,72 @@ export class LibraryStore {
     this.knownCovers = new Set(covers.map(row => row.path))
   }
 
+  /** 某一卷的页引用序列(按 page_index 排序) */
+  private loadPageRefs(folderPath: string): string[] {
+    const rows = this.db
+      .prepare('SELECT path FROM comic_pages WHERE folder_path = ? ORDER BY page_index')
+      .all(folderPath) as unknown as PageRow[]
+    return rows.map(row => row.path)
+  }
+
+  /** 某一卷的隐藏页引用与各自的隐藏时间 */
+  private loadHiddenPages(
+    folderPath: string
+  ): { hiddenRefs: Set<string>; hiddenAt: Map<string, string> } {
+    const hiddenRefs = new Set<string>()
+    const hiddenAt = new Map<string, string>()
+    for (const row of selectHiddenRows(this.db, folderPath)) {
+      hiddenRefs.add(row.page_ref)
+      hiddenAt.set(row.page_ref, row.hidden_at)
+    }
+    return { hiddenRefs, hiddenAt }
+  }
+
+  /** 把隐藏页行转换成 HiddenPage;按卷内页序输出 */
+  private hiddenPageList(
+    pages: readonly string[],
+    hiddenRefs: ReadonlySet<string>,
+    hiddenAt: ReadonlyMap<string, string>
+  ): HiddenPage[] {
+    const result: HiddenPage[] = []
+    pages.forEach((pageRef, originalIndex) => {
+      if (!hiddenRefs.has(pageRef)) return
+      result.push({
+        pageRef,
+        label: hiddenPageLabel(pageRef, originalIndex),
+        originalIndex,
+        hiddenAt: hiddenAt.get(pageRef) ?? ''
+      })
+    })
+    return result
+  }
+
+  /**
+   * 有隐藏页的卷的可见摘要值:页数减去隐藏数、续读索引映射到可见序、
+   * 被隐藏的封面回退第一张可见页。没有页行的卷(如纯文本 EPUB)
+   * 没有可隐藏的页,保持原始值。
+   */
+  private visibleSummaryValues(row: ComicRow): VisibleSummaryValues {
+    const pages = this.loadPageRefs(row.folder_path)
+    if (pages.length === 0) {
+      return {
+        pageCount: row.page_count,
+        lastPageIndex: row.last_page_index,
+        coverPath: row.cover_path
+      }
+    }
+    const { hiddenRefs } = this.loadHiddenPages(row.folder_path)
+    const visible = visiblePageRefs(pages, hiddenRefs)
+    return {
+      pageCount: visible.length,
+      lastPageIndex: visibleIndexForRaw(pages, hiddenRefs, row.last_page_index),
+      coverPath:
+        row.cover_path !== null && hiddenRefs.has(row.cover_path)
+          ? (visible[0] ?? null)
+          : row.cover_path
+    }
+  }
+
   /**
    * Scan-driven zero-volume series rows are retained so manual metadata can
    * return if the folder reappears. Explicit cleanup paths call the helpers
@@ -840,6 +933,17 @@ export class LibraryStore {
       .all() as unknown as SeriesRow[]
     const tagsBySeries = this.loadEffectiveTagsBySeries()
 
+    // 只有带隐藏页的卷才换算可见值;零隐藏页保持原始值,不做页查询
+    const hiddenCounts = selectHiddenCounts(this.db)
+    const visibleByVolume = new Map<string, VisibleSummaryValues>()
+    for (const comic of comics) {
+      if ((hiddenCounts.get(comic.folder_path) ?? 0) > 0) {
+        visibleByVolume.set(comic.folder_path, this.visibleSummaryValues(comic))
+      }
+    }
+    const summaryFor = (row: ComicRow): ComicSummary =>
+      rowToSummary(row, visibleByVolume.get(row.folder_path))
+
     const bySeries = new Map<string, ComicRow[]>()
     for (const comic of comics) {
       const list = bySeries.get(comic.series_path) ?? []
@@ -858,13 +962,13 @@ export class LibraryStore {
     const series: SeriesSummary[] = seriesRows
       .map(row => ({
         ...rowToSeriesMeta(row, tagsBySeries.get(row.series_path) ?? []),
-        volumes: (bySeries.get(row.series_path) ?? []).map(rowToSummary)
+        volumes: (bySeries.get(row.series_path) ?? []).map(summaryFor)
       }))
       .filter(item => item.volumes.length > 0)
 
     return {
       watchedFolders: folders.map(row => row.path),
-      comics: comics.map(rowToSummary),
+      comics: comics.map(summaryFor),
       series
     }
   }
@@ -1050,6 +1154,38 @@ export class LibraryStore {
       imagePaths: pages.map(page => page.path),
       locator: row.locator
     }
+  }
+
+  /** 打开卷时的可见页状态:隐藏页过滤后的页序列、续读索引与书签 */
+  getPageState(folderPath: string): ComicPageState | null {
+    const row = this.db
+      .prepare('SELECT * FROM comics WHERE folder_path = ?')
+      .get(folderPath) as unknown as ComicRow | undefined
+    if (!row) return null
+    const pages = this.loadPageRefs(folderPath)
+    const { hiddenRefs, hiddenAt } = this.loadHiddenPages(folderPath)
+    const visible = visiblePageRefs(pages, hiddenRefs)
+    // 没有页行的卷(如纯文本 EPUB)没有可隐藏的页,保持原始值
+    const emptyPages = pages.length === 0
+    return {
+      imagePaths: visible,
+      pageCount: emptyPages ? row.page_count : visible.length,
+      lastPageIndex: emptyPages
+        ? row.last_page_index
+        : visibleIndexForRaw(pages, hiddenRefs, row.last_page_index),
+      progress: row.progress,
+      isFinished: row.is_finished === 1,
+      bookmarks: this.getBookmarks(folderPath),
+      hiddenPages: this.hiddenPageList(pages, hiddenRefs, hiddenAt)
+    }
+  }
+
+  /** 某一卷全部隐藏页,按卷内页序;没有页行可对应的陈旧引用不返回 */
+  getHiddenPages(folderPath: string): HiddenPage[] {
+    const { hiddenRefs, hiddenAt } = this.loadHiddenPages(folderPath)
+    if (hiddenRefs.size === 0) return []
+    const pages = this.loadPageRefs(folderPath)
+    return this.hiddenPageList(pages, hiddenRefs, hiddenAt)
   }
 
   addWatchedFolder(path: string): void {
@@ -1428,6 +1564,17 @@ export class LibraryStore {
     isFinished: boolean,
     locator: string | null = null
   ): void {
+    // 页模式(locator 为空)的 pageIndex 是可见序,先映射回原始索引;
+    // 文本 EPUB 带 locator 时保持原样
+    const key = typeof locator === 'string' && locator.length > 0 ? locator : null
+    let rawIndex = pageIndex
+    if (key === null) {
+      const { hiddenRefs } = this.loadHiddenPages(folderPath)
+      if (hiddenRefs.size > 0) {
+        const pages = this.loadPageRefs(folderPath)
+        rawIndex = rawIndexForVisible(pages, hiddenRefs, pageIndex)
+      }
+    }
     this.db
       .prepare(
         `UPDATE comics
@@ -1435,7 +1582,7 @@ export class LibraryStore {
          WHERE folder_path = ?`
       )
       .run(
-        pageIndex,
+        rawIndex,
         Math.min(Math.max(progress, 0), 1),
         isFinished ? 1 : 0,
         new Date().toISOString(),
@@ -1458,13 +1605,51 @@ export class LibraryStore {
       label: string | null
       created_at: string
     }[]
-    return rows.map(row => ({
+    const bookmarks: Bookmark[] = rows.map(row => ({
       id: row.id,
       pageIndex: row.page_index,
       locator: row.locator,
       label: row.label,
       createdAt: row.created_at
     }))
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    if (hiddenRefs.size === 0) return bookmarks
+    const pages = this.loadPageRefs(folderPath)
+    const result: Bookmark[] = []
+    for (const bookmark of bookmarks) {
+      // locator 书签(文本 EPUB)原样通过;页书签映射到可见序,隐藏页上的丢弃
+      if (bookmark.locator !== null) {
+        result.push(bookmark)
+        continue
+      }
+      const ref = pages[bookmark.pageIndex]
+      if (ref !== undefined && hiddenRefs.has(ref)) continue
+      result.push({
+        ...bookmark,
+        pageIndex: visibleIndexForRaw(pages, hiddenRefs, bookmark.pageIndex)
+      })
+    }
+    return result
+  }
+
+  /**
+   * 页书签的 pageIndex 是可见序;验证范围并映射回原始页索引,
+   * 越界返回 null(调用方不写入)。零隐藏页时直接按原始页数验证。
+   */
+  private visibleBookmarkIndex(
+    folderPath: string,
+    visibleIndex: number,
+    rawPageCount: number
+  ): number | null {
+    const index = Math.trunc(visibleIndex)
+    if (!Number.isInteger(index) || index < 0) return null
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    if (hiddenRefs.size === 0) {
+      return index < rawPageCount ? index : null
+    }
+    const pages = this.loadPageRefs(folderPath)
+    if (index >= visiblePageCount(pages, hiddenRefs)) return null
+    return rawIndexForVisible(pages, hiddenRefs, index)
   }
 
   toggleBookmark(
@@ -1477,12 +1662,22 @@ export class LibraryStore {
       .prepare('SELECT page_count FROM comics WHERE folder_path = ?')
       .get(folderPath) as unknown as { page_count: number } | undefined
     if (!volume) return []
+
+    // locator 书签(文本 EPUB)沿用原始页索引;页书签是可见序,先映射
+    const key = typeof locator === 'string' && locator.length > 0 ? locator : null
     const index = Math.trunc(pageIndex)
-    if (!Number.isInteger(index) || index < 0 || index >= volume.page_count) {
-      return this.getBookmarks(folderPath)
+    let rawIndex: number
+    if (key !== null) {
+      if (!Number.isInteger(index) || index < 0 || index >= volume.page_count) {
+        return this.getBookmarks(folderPath)
+      }
+      rawIndex = index
+    } else {
+      const mapped = this.visibleBookmarkIndex(folderPath, index, volume.page_count)
+      if (mapped === null) return this.getBookmarks(folderPath)
+      rawIndex = mapped
     }
 
-    const key = typeof locator === 'string' && locator.length > 0 ? locator : null
     const bookmarkLabel =
       key && typeof label === 'string' && label.trim().length > 0
         ? label.trim()
@@ -1495,7 +1690,7 @@ export class LibraryStore {
           .prepare(
             'SELECT 1 AS present FROM bookmarks WHERE volume_path = ? AND page_index = ? AND locator IS NULL'
           )
-          .get(folderPath, index)
+          .get(folderPath, rawIndex)
 
     if (present) {
       if (key) {
@@ -1507,7 +1702,7 @@ export class LibraryStore {
           .prepare(
             'DELETE FROM bookmarks WHERE volume_path = ? AND page_index = ? AND locator IS NULL'
           )
-          .run(folderPath, index)
+          .run(folderPath, rawIndex)
       }
     } else {
       this.db
@@ -1515,7 +1710,7 @@ export class LibraryStore {
           `INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
            VALUES (?, ?, ?, ?, ?)`
         )
-        .run(folderPath, index, key, bookmarkLabel, new Date().toISOString())
+        .run(folderPath, rawIndex, key, bookmarkLabel, new Date().toISOString())
     }
     return this.getBookmarks(folderPath)
   }
@@ -1635,7 +1830,7 @@ export class LibraryStore {
     }
   }
 
-  /** 只允许把本卷已有的页设为封面 */
+  /** 只允许把本卷已有的页设为封面;被隐藏的页不能当封面 */
   setComicCover(folderPath: string, pagePath: string): boolean {
     const valid = this.db
       .prepare(
@@ -1643,6 +1838,7 @@ export class LibraryStore {
       )
       .get(folderPath, pagePath)
     if (!valid) return false
+    if (selectHiddenRefs(this.db, folderPath).has(pagePath)) return false
     const result = this.db
       .prepare('UPDATE comics SET cover_path = ? WHERE folder_path = ?')
       .run(pagePath, folderPath)
