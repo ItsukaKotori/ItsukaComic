@@ -38,7 +38,7 @@
 
 **Files:**
 - Create: `src/shared/hiddenPages.ts`
-- Modify: `src/shared/types.ts`
+- Modify: `src/shared/types.ts`, `src/main/archiveIpc.ts` (add `previousVolume: null` to the archive detail so the new required field typechecks)
 - Test: `tests/hiddenPages.test.ts`
 
 **Interfaces:**
@@ -89,12 +89,12 @@ Rules: `visibleIndexForRaw` counts visible pages before the raw index; when the 
 - [ ] **Step 4: Run tests and typecheck**
 
 Run: `npx vitest run tests/hiddenPages.test.ts && npm run typecheck`
-Expected: PASS. `src/shared/types.ts` must still typecheck (it only adds fields; `src/main/archiveIpc.ts` is updated in Task 6 to pass `previousVolume: null`).
+Expected: PASS. `src/shared/types.ts` must still typecheck (the new required `previousVolume` field is satisfied by the `archiveIpc.ts` change in this task; Task 6 only wires adjacent volumes for library comics).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/shared/hiddenPages.ts src/shared/types.ts tests/hiddenPages.test.ts
+git add src/shared/hiddenPages.ts src/shared/types.ts src/main/archiveIpc.ts tests/hiddenPages.test.ts
 git commit -m "feat: add page visibility helpers and update types"
 ```
 
@@ -140,7 +140,7 @@ Expected: FAIL.
 
 `mergeHiddenPagesByIndex(fromPath, toPath)` reads both volumes' `comic_pages`, maps each hidden ref of `fromPath` to the target page at the same page index, inserts into `toPath` when that target page exists, and ignores rows that already exist. `moveHiddenPages` updates `volume_path` and rewrites each `page_ref` through the passed function; rows whose rewrite collides are dropped.
 
-`initSchema`: when `version === 6`, call `backupBeforeV7()` (best-effort, writes `library.sqlite.v6.bak`) and then `migrateV7()`; do not run `backupBeforeV6()` for a v6 database, and do not run `backupBeforeV7()` for versions below 6.
+`initSchema`: when `version === 6`, call `backupBeforeV7()` (best-effort, writes `library.sqlite.v6.bak`) and then `migrateV7()`; when `version` is 1–5, run `migrateV7()` at the end of the existing chain (after `migrateV6`); `version === 0` uses `createSchema()`, which already includes the table. Do not run `backupBeforeV6()` for a v6 database, and do not run `backupBeforeV7()` for versions below 6.
 
 - [ ] **Step 4: Run tests and typecheck**
 
@@ -189,7 +189,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement visible reads**
 
-Rules: load hidden refs and page refs through small private helpers; use `visiblePageRefs`, `visibleIndexForRaw`, `rawIndexForVisible` for all mapping; only volumes with a non-zero hidden count need page queries in `getSnapshot`; locator bookmarks pass through unchanged; `label` for `pdf:`/`epub:` refs is `第 <originalIndex + 1> 页`.
+Rules: load hidden refs and page refs through small private helpers; use `visiblePageRefs`, `visibleIndexForRaw`, `rawIndexForVisible` for all mapping; only volumes with a non-zero hidden count need page queries in `getSnapshot`; locator bookmarks pass through unchanged; `label` for `pdf:`/`epub:` refs is `第 <originalIndex + 1> 页`; `toggleBookmark` rejects a visible index outside `[0, visiblePageCount - 1]` by returning the current bookmarks without writing.
 
 - [ ] **Step 4: Run tests and typecheck**
 
@@ -298,13 +298,12 @@ git commit -m "feat: keep hidden pages consistent across scan and relink"
 ### Task 6: IPC, preload, and adjacent volumes
 
 **Files:**
-- Modify: `src/main/ipc.ts`, `src/main/archiveIpc.ts`, `src/preload/index.ts`
+- Modify: `src/main/ipc.ts`, `src/preload/index.ts`
 - Test: `tests/ipc.test.ts`
 
 **Interfaces:**
 - Channels: `comic:hiddenPages`, `comic:hidePages`, `comic:restorePages`, `comic:restoreAllHiddenPages`.
-- `comic:open` returns visible `imagePaths`, visible `pageCount`, visible `lastPageIndex`, visible `bookmarks`, plus `previousVolume` and `nextVolume` computed from the series `sort_order` while skipping `isMissing` and `issue` volumes; it returns null when the visible page count is 0.
-- `archiveIpc` detail gains `previousVolume: null`.
+- `comic:open` returns visible `imagePaths`, visible `pageCount`, visible `lastPageIndex`, visible `bookmarks`, plus `previousVolume` and `nextVolume` computed from the series `sort_order` while skipping `isMissing` and `issue` volumes; it returns null when the visible page count is 0. (`archiveIpc` already sets `previousVolume: null` from Task 1.)
 - Preload maps the four new methods to the four channels.
 
 - [ ] **Step 1: Write the failing tests**
@@ -331,7 +330,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/main/ipc.ts src/main/archiveIpc.ts src/preload/index.ts tests/ipc.test.ts
+git add src/main/ipc.ts src/preload/index.ts tests/ipc.test.ts
 git commit -m "feat: expose page visibility and adjacent volumes over IPC"
 ```
 
