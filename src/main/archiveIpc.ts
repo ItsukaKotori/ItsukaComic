@@ -39,6 +39,7 @@ export function toArchiveReaderDetail(
     locator: null,
     bookmarks: [],
     nextVolume: null,
+    previousVolume: null,
     temporary: true,
     sessionId: info.id,
     archivePath: info.archivePath

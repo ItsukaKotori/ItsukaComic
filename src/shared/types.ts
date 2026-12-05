@@ -1,3 +1,4 @@
+import type { HiddenPage } from './hiddenPages'
 import type { UpdateStatus } from './update'
 
 export type ComicKind = 'images' | 'pdf' | 'epub'
@@ -72,10 +73,26 @@ export interface OpenComicResult {
   locator: string | null
   bookmarks: Bookmark[]
   nextVolume: { folderPath: string; title: string } | null
+  previousVolume: { folderPath: string; title: string } | null
   temporary?: boolean
   sessionId?: string
   archivePath?: string
 }
+
+/** 阅读器用的可见页状态(隐藏页过滤后的值) */
+export interface ComicPageState {
+  imagePaths: string[]
+  pageCount: number
+  lastPageIndex: number
+  progress: number
+  isFinished: boolean
+  bookmarks: Bookmark[]
+  hiddenPages: HiddenPage[]
+}
+
+export type PageVisibilityResult =
+  | { ok: true; state: ComicPageState }
+  | { ok: false; reason: 'invalid' | 'not-found' | 'last-page' }
 
 export interface RecentArchive {
   path: string
@@ -187,6 +204,21 @@ export interface ComicApi {
     locator?: string | null,
     label?: string | null
   ): Promise<Bookmark[]>
+  getHiddenPages(folderPath: string): Promise<HiddenPage[]>
+  hidePages(
+    folderPath: string,
+    pageRefs: string[],
+    currentVisibleIndex: number
+  ): Promise<PageVisibilityResult>
+  restorePages(
+    folderPath: string,
+    pageRefs: string[],
+    currentVisibleIndex: number
+  ): Promise<PageVisibilityResult>
+  restoreAllHiddenPages(
+    folderPath: string,
+    currentVisibleIndex: number
+  ): Promise<PageVisibilityResult>
   getPageSize(folderPath: string): Promise<PageSize | null>
   getPageFailure(pageRef: string): Promise<ArchivePageFailure | null>
   readEpub(folderPath: string): Promise<ArrayBuffer | null>

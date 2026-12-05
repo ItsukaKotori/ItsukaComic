@@ -19,6 +19,13 @@ const api: ComicApi = {
   getBookmarks: folderPath => ipcRenderer.invoke('bookmarks:get', folderPath),
   toggleBookmark: (folderPath, pageIndex, locator, label) =>
     ipcRenderer.invoke('bookmarks:toggle', folderPath, pageIndex, locator, label),
+  getHiddenPages: folderPath => ipcRenderer.invoke('comic:hiddenPages', folderPath),
+  hidePages: (folderPath, pageRefs, currentVisibleIndex) =>
+    ipcRenderer.invoke('comic:hidePages', folderPath, pageRefs, currentVisibleIndex),
+  restorePages: (folderPath, pageRefs, currentVisibleIndex) =>
+    ipcRenderer.invoke('comic:restorePages', folderPath, pageRefs, currentVisibleIndex),
+  restoreAllHiddenPages: (folderPath, currentVisibleIndex) =>
+    ipcRenderer.invoke('comic:restoreAllHiddenPages', folderPath, currentVisibleIndex),
   getPageSize: folderPath => ipcRenderer.invoke('page:size', folderPath),
   getPageFailure: ref => ipcRenderer.invoke('archive:pageFailure', ref),
   readEpub: folderPath => ipcRenderer.invoke('comic:readEpub', folderPath),
