@@ -11,6 +11,7 @@ import type {
   ComicSummary,
   EpubMode,
   LibrarySnapshot,
+  PageVisibilityResult,
   SeriesMeta,
   SeriesMetadataDetail,
   SeriesMetadataUpdate,
@@ -25,11 +26,18 @@ import {
   visiblePageRefs,
   type HiddenPage
 } from '@shared/hiddenPages'
-import { pageStepProgress } from '@shared/readerMath'
+import { isFinishedAt, pageStepProgress } from '@shared/readerMath'
 import { naturalCompare } from '@shared/naturalSort'
 import { hasSupportedVolumeSource, type ScannedComic } from './scannerService'
 import { folderIdFor, relativeVolumePath, rewritePageRef } from './seriesIdentity'
-import { selectHiddenCounts, selectHiddenRefs, selectHiddenRows } from './hiddenPagesStore'
+import {
+  deleteAllHiddenPages,
+  deleteHiddenPages,
+  insertHiddenPage,
+  selectHiddenCounts,
+  selectHiddenRefs,
+  selectHiddenRows
+} from './hiddenPagesStore'
 import { MAX_TAGS as MAX_TAGS_PER_VOLUME, parseFolderYear } from './volumeMetadata'
 
 export type RelinkOutcome = 'ok' | 'not-found' | 'not-missing' | 'duplicate' | 'no-images'
@@ -1186,6 +1194,178 @@ export class LibraryStore {
     if (hiddenRefs.size === 0) return []
     const pages = this.loadPageRefs(folderPath)
     return this.hiddenPageList(pages, hiddenRefs, hiddenAt)
+  }
+
+  /**
+   * 隐藏页:校验后把新引用写入 hidden_pages(已隐藏的引用保持原隐藏时间),
+   * 隐藏后可见页数不能为 0,然后按锚点重算可见状态并返回新的页状态。
+   */
+  hidePages(
+    folderPath: string,
+    pageRefs: string[],
+    currentVisibleIndex: number
+  ): PageVisibilityResult {
+    const validated = this.validateVisibilityRequest(folderPath, pageRefs)
+    if (!validated.ok) return validated
+    const { pages } = validated
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    const anchor = this.visibilityAnchor(pages, hiddenRefs, currentVisibleIndex)
+    const pending = new Set<string>()
+    for (const ref of pageRefs) {
+      if (!hiddenRefs.has(ref)) pending.add(ref)
+    }
+    const nextHidden = new Set(hiddenRefs)
+    for (const ref of pending) nextHidden.add(ref)
+    if (visiblePageCount(pages, nextHidden) === 0) {
+      return { ok: false, reason: 'last-page' }
+    }
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const hiddenAt = new Date().toISOString()
+      for (const ref of pending) insertHiddenPage(this.db, folderPath, ref, hiddenAt)
+      this.recomputeVisibility(folderPath, anchor)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return this.visibilityResult(folderPath)
+  }
+
+  /**
+   * 恢复指定隐藏页:引用必须是原始页序列里的页,未隐藏的引用是幂等空操作,
+   * 然后按锚点重算可见状态并返回新的页状态。
+   */
+  restorePages(
+    folderPath: string,
+    pageRefs: string[],
+    currentVisibleIndex: number
+  ): PageVisibilityResult {
+    const validated = this.validateVisibilityRequest(folderPath, pageRefs)
+    if (!validated.ok) return validated
+    const { pages } = validated
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    const anchor = this.visibilityAnchor(pages, hiddenRefs, currentVisibleIndex)
+    const stale = pageRefs.filter(ref => hiddenRefs.has(ref))
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      deleteHiddenPages(this.db, folderPath, stale)
+      this.recomputeVisibility(folderPath, anchor)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return this.visibilityResult(folderPath)
+  }
+
+  /** 恢复某卷全部隐藏页;没有隐藏行时同样重算,保持幂等 */
+  restoreAllHiddenPages(
+    folderPath: string,
+    currentVisibleIndex: number
+  ): PageVisibilityResult {
+    const validated = this.validateVisibilityRequest(folderPath, null)
+    if (!validated.ok) return validated
+    const { pages } = validated
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    const anchor = this.visibilityAnchor(pages, hiddenRefs, currentVisibleIndex)
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      deleteAllHiddenPages(this.db, folderPath)
+      this.recomputeVisibility(folderPath, anchor)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return this.visibilityResult(folderPath)
+  }
+
+  /**
+   * 隐藏/恢复公共校验:
+   * - 卷不存在 → not-found;
+   * - 文本 EPUB 或没有 comic_pages 行的卷没有可分页的页 → invalid;
+   * - pageRefs 不是非空字符串数组或含未知页引用 → invalid
+   *   (null 表示该方法不需要页引用)。
+   */
+  private validateVisibilityRequest(
+    folderPath: string,
+    pageRefs: string[] | null
+  ): { ok: true; pages: string[] } | { ok: false; reason: 'invalid' | 'not-found' } {
+    const row = this.db
+      .prepare('SELECT * FROM comics WHERE folder_path = ?')
+      .get(folderPath) as unknown as ComicRow | undefined
+    if (!row) return { ok: false, reason: 'not-found' }
+    const pages = this.loadPageRefs(folderPath)
+    const paged = row.kind !== 'epub' || row.epub_mode === 'images'
+    if (!paged || pages.length === 0) return { ok: false, reason: 'invalid' }
+    if (pageRefs !== null) {
+      if (!isStringArray(pageRefs) || pageRefs.length === 0) {
+        return { ok: false, reason: 'invalid' }
+      }
+      const known = new Set(pages)
+      if (pageRefs.some(ref => !known.has(ref))) {
+        return { ok: false, reason: 'invalid' }
+      }
+    }
+    return { ok: true, pages }
+  }
+
+  /** 可见序锚点:整数可见索引映射到原始索引;否则返回 null(回退存储位置) */
+  private visibilityAnchor(
+    pages: readonly string[],
+    hiddenRefs: ReadonlySet<string>,
+    currentVisibleIndex: number
+  ): number | null {
+    if (!Number.isInteger(currentVisibleIndex)) return null
+    return rawIndexForVisible(pages, hiddenRefs, currentVisibleIndex)
+  }
+
+  /**
+   * 变更隐藏集合后重算可见状态:anchor 是变更前解析出的原始页索引(null 时
+   * 回退到存储的 last_page_index),用新隐藏集合把它换算成可见序,再映射回
+   * 原始索引写库。只写 last_page_index/progress/is_finished,
+   * 不碰 cover_path 与 last_read_at。
+   */
+  private recomputeVisibility(
+    folderPath: string,
+    anchorRawIndex: number | null
+  ): void {
+    const pages = this.loadPageRefs(folderPath)
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    let anchor = anchorRawIndex
+    if (anchor === null || !Number.isInteger(anchor)) {
+      const row = this.db
+        .prepare('SELECT last_page_index FROM comics WHERE folder_path = ?')
+        .get(folderPath) as unknown as { last_page_index: number } | undefined
+      anchor = row?.last_page_index ?? 0
+    }
+    const visibleCount = visiblePageCount(pages, hiddenRefs)
+    const visibleIndex = visibleIndexForRaw(pages, hiddenRefs, anchor)
+    const rawIndex = rawIndexForVisible(pages, hiddenRefs, visibleIndex)
+    const progress = pageStepProgress(visibleIndex, visibleCount)
+    this.db
+      .prepare(
+        `UPDATE comics
+         SET last_page_index = ?, progress = ?, is_finished = ?
+         WHERE folder_path = ?`
+      )
+      .run(
+        rawIndex,
+        progress,
+        isFinishedAt(visibleIndex, visibleCount, progress) ? 1 : 0,
+        folderPath
+      )
+  }
+
+  /** 变更后的可见页状态;卷在校验时已确认存在 */
+  private visibilityResult(folderPath: string): PageVisibilityResult {
+    const state = this.getPageState(folderPath)
+    if (!state) return { ok: false, reason: 'not-found' }
+    return { ok: true, state }
   }
 
   addWatchedFolder(path: string): void {

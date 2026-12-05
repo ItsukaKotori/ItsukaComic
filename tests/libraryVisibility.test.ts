@@ -5,6 +5,7 @@ import { LibraryStore } from '../src/main/libraryStore'
 import { insertHiddenPage } from '../src/main/hiddenPagesStore'
 import { epubPageRef, pdfPageRef } from '@shared/pageRef'
 import { makeTempRoot } from './helpers/fixtures'
+import type { ComicPageState, PageVisibilityResult } from '@shared/types'
 import type { ScannedComic } from '../src/main/scannerService'
 
 const HIDDEN_AT = '2026-01-01T00:00:00.000Z'
@@ -69,6 +70,66 @@ function readBookmarkIndexes(): number[] {
     .all(volume) as unknown as { page_index: number }[]
   db.close()
   return rows.map(row => row.page_index)
+}
+
+interface RawComicRow {
+  last_page_index: number
+  progress: number
+  is_finished: number
+  cover_path: string | null
+  last_read_at: string | null
+}
+
+function readComicRow(): RawComicRow {
+  const db = new DatabaseSync(dbFile)
+  const row = db
+    .prepare(
+      `SELECT last_page_index, progress, is_finished, cover_path, last_read_at
+       FROM comics WHERE folder_path = ?`
+    )
+    .get(volume) as unknown as RawComicRow
+  db.close()
+  return row
+}
+
+function readHiddenRefs(): string[] {
+  const db = new DatabaseSync(dbFile)
+  const rows = db
+    .prepare('SELECT page_ref FROM hidden_pages WHERE volume_path = ? ORDER BY page_ref')
+    .all(volume) as unknown as { page_ref: string }[]
+  db.close()
+  return rows.map(row => row.page_ref)
+}
+
+function readHiddenAt(pageRef: string): string | undefined {
+  const db = new DatabaseSync(dbFile)
+  const row = db
+    .prepare('SELECT hidden_at FROM hidden_pages WHERE volume_path = ? AND page_ref = ?')
+    .get(volume, pageRef) as unknown as { hidden_at: string } | undefined
+  db.close()
+  return row?.hidden_at
+}
+
+function expectOk(result: PageVisibilityResult): ComicPageState {
+  if (!result.ok) throw new Error(`expected ok: true, got ${result.reason}`)
+  return result.state
+}
+
+/** 新建一个无页行的文本 EPUB 卷 */
+function scanTextEpub(epubMode: 'fixed' | 'reflowable'): string {
+  const epub = `/r/Series/Text-${epubMode}.epub`
+  store.applyScan(
+    [
+      scanned(epub, [], '/r/Series', {
+        kind: 'epub',
+        epubMode,
+        pageCount: 10,
+        coverPath: null
+      })
+    ],
+    ['/r']
+  )
+  return epub
 }
 
 beforeEach(() => {
@@ -292,5 +353,259 @@ describe('无隐藏页时恒等', () => {
     expect(state.pageCount).toBe(5)
     expect(state.lastPageIndex).toBe(4)
     expect(state.hiddenPages).toEqual([])
+  })
+})
+
+describe('hidePages', () => {
+  it('隐藏当前页后存储位置移到下一可见页并重算进度', () => {
+    store.saveProgress(volume, 1, 0.25, false) // 原始 1(2.webp)
+    const before = readComicRow()
+    const state = expectOk(store.hidePages(volume, ['/r/A/2.webp'], 1))
+
+    expect(state.imagePaths).toEqual([
+      '/r/A/1.webp',
+      '/r/A/3.webp',
+      '/r/A/4.webp',
+      '/r/A/5.webp'
+    ])
+    expect(state.pageCount).toBe(4)
+    expect(state.lastPageIndex).toBe(1)
+    expect(state.progress).toBeCloseTo(1 / 3)
+    expect(state.isFinished).toBe(false)
+    expect(state.hiddenPages).toHaveLength(1)
+    expect(state.hiddenPages[0].pageRef).toBe('/r/A/2.webp')
+
+    expect(readHiddenRefs()).toEqual(['/r/A/2.webp'])
+    expect(readHiddenAt('/r/A/2.webp')).toEqual(expect.any(String))
+    expect(state.hiddenPages[0].hiddenAt).toBe(readHiddenAt('/r/A/2.webp'))
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(2) // 下一可见页 3.webp
+    expect(row.progress).toBeCloseTo(1 / 3)
+    expect(row.is_finished).toBe(0)
+    // 重算只写位置/进度/读完,不碰封面与最后阅读时间
+    expect(row.cover_path).toBe(before.cover_path)
+    expect(row.last_read_at).toBe(before.last_read_at)
+  })
+
+  it('位置落在最后一张可见页时重算 is_finished', () => {
+    expect(store.hidePages(volume, ['/r/A/2.webp'], 0).ok).toBe(true)
+    store.saveProgress(volume, 3, 1, false) // 可见 3 → 原始 4(5.webp)
+    expect(readComicRow().is_finished).toBe(0)
+
+    const state = expectOk(store.hidePages(volume, ['/r/A/1.webp'], 3))
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(4)
+    expect(row.progress).toBe(1)
+    expect(row.is_finished).toBe(1)
+    expect(state.isFinished).toBe(true)
+    expect(state.lastPageIndex).toBe(2) // 5.webp 在可见序列 [3,4,5] 里是第 3 张
+  })
+
+  it('只剩一张可见页时返回 last-page 且不写入', () => {
+    expect(
+      store
+        .hidePages(volume, ['/r/A/1.webp', '/r/A/2.webp', '/r/A/3.webp', '/r/A/4.webp'], 0)
+        .ok
+    ).toBe(true)
+    const before = readComicRow()
+
+    expect(store.hidePages(volume, ['/r/A/5.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'last-page'
+    })
+    expect(readHiddenRefs()).toEqual([
+      '/r/A/1.webp',
+      '/r/A/2.webp',
+      '/r/A/3.webp',
+      '/r/A/4.webp'
+    ])
+    const after = readComicRow()
+    expect(after.last_page_index).toBe(before.last_page_index)
+    expect(after.progress).toBe(before.progress)
+    expect(after.is_finished).toBe(before.is_finished)
+  })
+
+  it('一次隐藏全部页同样返回 last-page', () => {
+    expect(store.hidePages(volume, [...pages], 0)).toEqual({
+      ok: false,
+      reason: 'last-page'
+    })
+    expect(readHiddenRefs()).toEqual([])
+    expect(readComicRow().last_page_index).toBe(0)
+  })
+
+  it('重复隐藏已隐藏的引用是幂等的', () => {
+    hidePage('/r/A/3.webp') // 直接写入固定 HIDDEN_AT 的行
+    const state = expectOk(store.hidePages(volume, ['/r/A/3.webp', '/r/A/4.webp'], 0))
+    expect(readHiddenAt('/r/A/3.webp')).toBe(HIDDEN_AT) // 已隐藏的引用保留原时间戳
+    expect(readHiddenAt('/r/A/4.webp')).not.toBe(HIDDEN_AT)
+    expect(state.hiddenPages).toHaveLength(2)
+
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+    expect(readHiddenRefs()).toEqual(['/r/A/3.webp', '/r/A/4.webp'])
+  })
+
+  it('空列表与未知引用返回 invalid 且不写入', () => {
+    expect(store.hidePages(volume, [], 0)).toEqual({ ok: false, reason: 'invalid' })
+    expect(store.hidePages(volume, ['/r/A/9.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    expect(store.hidePages(volume, ['/r/A/1.webp', '/r/A/9.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    expect(readHiddenRefs()).toEqual([])
+  })
+
+  it('未知卷返回 not-found', () => {
+    expect(store.hidePages('/r/none', ['/r/A/1.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'not-found'
+    })
+  })
+
+  it('文本 EPUB(fixed/reflowable)返回 invalid', () => {
+    for (const epubMode of ['fixed', 'reflowable'] as const) {
+      const epub = scanTextEpub(epubMode)
+      expect(store.hidePages(epub, [epubPageRef(epub, 0)], 0)).toEqual({
+        ok: false,
+        reason: 'invalid'
+      })
+      expect(store.restorePages(epub, [epubPageRef(epub, 0)], 0)).toEqual({
+        ok: false,
+        reason: 'invalid'
+      })
+      expect(store.restoreAllHiddenPages(epub, 0)).toEqual({
+        ok: false,
+        reason: 'invalid'
+      })
+    }
+  })
+
+  it('epub images 模式可以隐藏与恢复', () => {
+    const epub = '/r/Series/Img.epub'
+    const epubPages = [0, 1, 2].map(page => epubPageRef(epub, page))
+    store.applyScan(
+      [
+        scanned(epub, epubPages, '/r/Series', {
+          kind: 'epub',
+          epubMode: 'images',
+          pageCount: 3
+        })
+      ],
+      ['/r']
+    )
+    const state = expectOk(store.hidePages(epub, [epubPageRef(epub, 1)], 0))
+    expect(state.imagePaths).toEqual([epubPageRef(epub, 0), epubPageRef(epub, 2)])
+    const restored = expectOk(store.restorePages(epub, [epubPageRef(epub, 1)], 0))
+    expect(restored.imagePaths).toHaveLength(3)
+  })
+})
+
+describe('restorePages', () => {
+  it('把页放回序列,隐藏的书签与封面重新出现', () => {
+    store.setComicCover(volume, '/r/A/3.webp')
+    store.toggleBookmark(volume, 2) // 原始 2 = 3.webp
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+    expect(store.getSnapshot().comics[0].coverPath).toBe('/r/A/1.webp') // 封面回退
+    expect(store.getBookmarks(volume)).toEqual([]) // 书签被丢弃
+
+    const state = expectOk(store.restorePages(volume, ['/r/A/3.webp'], 0))
+    expect(state.imagePaths).toEqual(pages)
+    expect(state.pageCount).toBe(5)
+    expect(state.bookmarks.map(item => item.pageIndex)).toEqual([2])
+    expect(readHiddenRefs()).toEqual([])
+    expect(store.getSnapshot().comics[0].coverPath).toBe('/r/A/3.webp') // 封面恢复
+  })
+
+  it('恢复后按锚点重算进度', () => {
+    store.saveProgress(volume, 2, 1, false) // 原始 2(3.webp)
+    expect(store.hidePages(volume, ['/r/A/2.webp'], 2).ok).toBe(true)
+    expect(readComicRow().progress).toBeCloseTo(1 / 3)
+
+    expectOk(store.restorePages(volume, ['/r/A/2.webp'], 1))
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(2)
+    expect(row.progress).toBeCloseTo(0.5)
+    expect(row.is_finished).toBe(0)
+    expect(readHiddenRefs()).toEqual([])
+  })
+
+  it('未隐藏引用幂等,未知引用返回 invalid', () => {
+    expect(store.restorePages(volume, ['/r/A/1.webp'], 0).ok).toBe(true)
+    expect(readHiddenRefs()).toEqual([])
+    expect(store.restorePages(volume, ['/r/A/9.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+  })
+
+  it('未知卷返回 not-found', () => {
+    expect(store.restorePages('/r/none', ['/r/A/1.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'not-found'
+    })
+  })
+})
+
+describe('restoreAllHiddenPages', () => {
+  it('清空隐藏行并重算进度', () => {
+    expect(store.hidePages(volume, ['/r/A/2.webp'], 0).ok).toBe(true)
+    expect(store.hidePages(volume, ['/r/A/4.webp'], 1).ok).toBe(true)
+    expect(readHiddenRefs()).toEqual(['/r/A/2.webp', '/r/A/4.webp'])
+
+    const state = expectOk(store.restoreAllHiddenPages(volume, 0))
+    expect(state.imagePaths).toEqual(pages)
+    expect(state.pageCount).toBe(5)
+    expect(readHiddenRefs()).toEqual([])
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(0)
+    expect(row.progress).toBe(0)
+    expect(row.is_finished).toBe(0)
+  })
+
+  it('隐藏页上的书签重新出现', () => {
+    store.toggleBookmark(volume, 3) // 原始 3 = 4.webp
+    expect(store.hidePages(volume, ['/r/A/4.webp'], 0).ok).toBe(true)
+    expect(store.getBookmarks(volume)).toEqual([])
+
+    const state = expectOk(store.restoreAllHiddenPages(volume, 0))
+    expect(state.bookmarks.map(item => item.pageIndex)).toEqual([3])
+  })
+
+  it('没有隐藏页时同样成功', () => {
+    const state = expectOk(store.restoreAllHiddenPages(volume, 0))
+    expect(state.imagePaths).toEqual(pages)
+    expect(readComicRow().last_page_index).toBe(0)
+  })
+
+  it('未知卷返回 not-found', () => {
+    expect(store.restoreAllHiddenPages('/r/none', 0)).toEqual({
+      ok: false,
+      reason: 'not-found'
+    })
+  })
+})
+
+describe('currentVisibleIndex 锚点', () => {
+  it('存储位置过期时用传入的可见索引作锚点', () => {
+    store.saveProgress(volume, 0, 0, false) // last_page_index 0 已过期
+    const state = expectOk(store.hidePages(volume, ['/r/A/1.webp'], 4))
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(4) // 5.webp
+    expect(row.progress).toBe(1)
+    expect(row.is_finished).toBe(1)
+    expect(state.lastPageIndex).toBe(3)
+  })
+
+  it('非整数可见索引回退到存储的 last_page_index', () => {
+    store.saveProgress(volume, 4, 0, false) // last_page_index 4(5.webp)
+    const state = expectOk(store.hidePages(volume, ['/r/A/1.webp'], 0.5))
+    const row = readComicRow()
+    expect(row.last_page_index).toBe(4) // 5.webp 仍是最后一张可见页
+    expect(row.progress).toBe(1)
+    expect(row.is_finished).toBe(1)
+    expect(state.lastPageIndex).toBe(3)
   })
 })
