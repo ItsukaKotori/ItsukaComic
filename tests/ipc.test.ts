@@ -2,13 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { dialog } from 'electron'
 import type {
   Bookmark,
+  ComicPageState,
   ComicRecord,
   ComicSummary,
   LibrarySnapshot,
+  PageVisibilityResult,
   SeriesMetadataDetail,
   SeriesRelinkResult,
   SeriesSummary
 } from '@shared/types'
+import type { HiddenPage } from '@shared/hiddenPages'
 import { writeFileSync } from 'fs'
 import { join } from 'path'
 import sharp from 'sharp'
@@ -85,6 +88,28 @@ function fullComic(
   }
 }
 
+function pageState(overrides: Partial<ComicPageState> = {}): ComicPageState {
+  return {
+    imagePaths: [],
+    pageCount: 0,
+    lastPageIndex: 0,
+    progress: 0,
+    isFinished: false,
+    bookmarks: [],
+    hiddenPages: [],
+    ...overrides
+  }
+}
+
+function hiddenPage(pageRef: string, originalIndex: number): HiddenPage {
+  return {
+    pageRef,
+    label: pageRef.split('/').pop() ?? pageRef,
+    originalIndex,
+    hiddenAt: '2026-01-02T00:00:00.000Z'
+  }
+}
+
 function seriesRecord(
   seriesPath: string,
   volumes: ComicSummary[],
@@ -148,6 +173,17 @@ function makeCtx(lib: LibrarySnapshot) {
     relinkSeries: vi.fn((): SeriesRelinkResult => ({ ok: true, movedVolumes: 1 })),
     getBookmarks: vi.fn((): Bookmark[] => []),
     toggleBookmark: vi.fn((): Bookmark[] => []),
+    getPageState: vi.fn((): ComicPageState | null => null),
+    getHiddenPages: vi.fn((): HiddenPage[] => []),
+    hidePages: vi.fn(
+      (): PageVisibilityResult => ({ ok: false, reason: 'not-found' })
+    ),
+    restorePages: vi.fn(
+      (): PageVisibilityResult => ({ ok: false, reason: 'not-found' })
+    ),
+    restoreAllHiddenPages: vi.fn(
+      (): PageVisibilityResult => ({ ok: false, reason: 'not-found' })
+    ),
     hasPage: vi.fn((_ref?: string) => true),
     hasCover: vi.fn((_ref?: string) => true),
     hasEpub: vi.fn((_path?: string) => true),
@@ -189,7 +225,7 @@ describe('registerIpc', () => {
     expect(mocks.send).toHaveBeenCalledWith('library:changed', lib)
   })
 
-  it('打开卷时单独取页路径并返回系列信息', () => {
+  it('打开卷时用可见页状态填充并返回系列信息', () => {
     const comic = comicRecord('/r/Vol 1', false, '/r/Series')
     const series = seriesRecord('/r/Series', [comic], {
       title: 'Series',
@@ -205,6 +241,15 @@ describe('registerIpc', () => {
       lastPageIndex: 3,
       locator: null
     })
+    store.getPageState.mockReturnValue(
+      pageState({
+        imagePaths: ['/r/Vol 1/1.webp', '/r/Vol 1/2.webp'],
+        pageCount: 2,
+        lastPageIndex: 3,
+        progress: 0.5,
+        isFinished: true
+      })
+    )
 
     const result = mocks.handlers.get('comic:open')!({}, '/r/Vol 1')
     expect(result).toEqual({
@@ -218,15 +263,16 @@ describe('registerIpc', () => {
       epubMode: null,
       reader: 'pages',
       pageCount: 2,
-      progress: 0,
-      isFinished: false,
+      progress: 0.5,
+      isFinished: true,
       locator: null,
       imagePaths: ['/r/Vol 1/1.webp', '/r/Vol 1/2.webp'],
       lastPageIndex: 3,
       bookmarks: [],
+      previousVolume: null,
       nextVolume: null
     })
-    expect(store.getBookmarks).toHaveBeenCalledWith('/r/Vol 1')
+    expect(store.getPageState).toHaveBeenCalledWith('/r/Vol 1')
   })
 
   it('更新系列元数据后推送', () => {
@@ -680,6 +726,9 @@ describe('document volume open IPC', () => {
     const pdfCtx = makeCtx(snapshot([pdf], [pdfSeries]))
     registerIpc(pdfCtx.ctx)
     pdfCtx.store.getComic.mockReturnValue(pdf)
+    pdfCtx.store.getPageState.mockReturnValue(
+      pageState({ imagePaths: [pdfRef], pageCount: 1 })
+    )
     expect(mocks.handlers.get('comic:open')!({}, '/r/Book.pdf')).toMatchObject({
       kind: 'pdf',
       reader: 'pages',
@@ -697,6 +746,9 @@ describe('document volume open IPC', () => {
     const epubCtx = makeCtx(snapshot([epub], [seriesRecord('/r/Series', [epub])]))
     registerIpc(epubCtx.ctx)
     epubCtx.store.getComic.mockReturnValue(epub)
+    epubCtx.store.getPageState.mockReturnValue(
+      pageState({ imagePaths: ['epub:/r/Comic.epub#0'], pageCount: 2 })
+    )
     expect(mocks.handlers.get('comic:open')!({}, '/r/Comic.epub')).toMatchObject({
       kind: 'epub',
       epubMode: 'images',
@@ -719,6 +771,9 @@ describe('document volume open IPC', () => {
     )
     registerIpc(ctx)
     store.getComic.mockReturnValue(epub)
+    store.getPageState.mockReturnValue(
+      pageState({ pageCount: 10, progress: 0.42 })
+    )
     const result = mocks.handlers.get('comic:open')!({}, '/r/Novel.epub')
     expect(result).toMatchObject({
       kind: 'epub',
@@ -731,19 +786,25 @@ describe('document volume open IPC', () => {
     })
   })
 
-  it('refuses issue, missing and empty volumes', () => {
-    for (const overrides of [
-      { issue: 'pdf-invalid' },
-      { isMissing: true },
-      { pageCount: 0 }
-    ]) {
+  it('refuses issue, missing and volumes with no visible pages', () => {
+    const cases: Array<{
+      comic: Partial<ComicRecord>
+      state: ComicPageState | null
+    }> = [
+      { comic: { issue: 'pdf-invalid' }, state: pageState({ pageCount: 1 }) },
+      { comic: { isMissing: true }, state: pageState({ pageCount: 1 }) },
+      { comic: {}, state: null },
+      { comic: {}, state: pageState({ pageCount: 0 }) }
+    ]
+    for (const item of cases) {
       mocks.handlers.clear()
-      const comic = fullComic('/r/Bad.pdf', { kind: 'pdf', pageCount: 1, ...overrides })
+      const comic = fullComic('/r/Bad.pdf', { kind: 'pdf', pageCount: 1, ...item.comic })
       const { ctx, store } = makeCtx(
         snapshot([comic], [seriesRecord('/r/Series', [comic])])
       )
       registerIpc(ctx)
       store.getComic.mockReturnValue(comic)
+      store.getPageState.mockReturnValue(item.state)
       expect(mocks.handlers.get('comic:open')!({}, '/r/Bad.pdf')).toBeNull()
     }
   })
@@ -773,9 +834,203 @@ describe('document volume open IPC', () => {
     const { ctx, store } = makeCtx(snapshot([current, missing, issue, next], [series]))
     registerIpc(ctx)
     store.getComic.mockReturnValue(current)
+    store.getPageState.mockReturnValue(
+      pageState({
+        imagePaths: [pdfPageRef('/r/Series/1.pdf', 0)],
+        pageCount: 1
+      })
+    )
     expect(mocks.handlers.get('comic:open')!({}, '/r/Series/1.pdf')).toMatchObject({
       nextVolume: { folderPath: '/r/Series/4.pdf', title: '第 4 卷' }
     })
+  })
+})
+
+describe('comic open visibility and adjacent volumes IPC', () => {
+  it('returns visible pages and previous/next volumes skipping missing and issue', () => {
+    const prev = fullComic('/r/Series/0.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfPageRef('/r/Series/0.pdf', 0)]
+    })
+    const prevMissing = fullComic('/r/Series/0m.pdf', { kind: 'pdf', isMissing: true })
+    const prevIssue = fullComic('/r/Series/0i.epub', { kind: 'epub', issue: 'epub-drm' })
+    const current = fullComic('/r/Series/3.pdf', {
+      kind: 'pdf',
+      pageCount: 3,
+      imagePaths: [
+        pdfPageRef('/r/Series/3.pdf', 0),
+        pdfPageRef('/r/Series/3.pdf', 1),
+        pdfPageRef('/r/Series/3.pdf', 2)
+      ],
+      lastPageIndex: 2
+    })
+    const nextMissing = fullComic('/r/Series/4.pdf', {
+      kind: 'pdf',
+      isMissing: true,
+      pageCount: 1
+    })
+    const nextIssue = fullComic('/r/Series/5.epub', {
+      kind: 'epub',
+      issue: 'epub-drm',
+      pageCount: 0
+    })
+    const next = fullComic('/r/Series/6.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfPageRef('/r/Series/6.pdf', 0)]
+    })
+    const series = seriesRecord('/r/Series', [
+      prev,
+      prevMissing,
+      prevIssue,
+      current,
+      nextMissing,
+      nextIssue,
+      next
+    ])
+    const bookmark: Bookmark = {
+      id: 1,
+      pageIndex: 1,
+      locator: null,
+      label: null,
+      createdAt: '2026-01-01T00:00:00.000Z'
+    }
+    const { ctx, store } = makeCtx(
+      snapshot(
+        [prev, prevMissing, prevIssue, current, nextMissing, nextIssue, next],
+        [series]
+      )
+    )
+    registerIpc(ctx)
+    store.getComic.mockReturnValue(current)
+    store.getPageState.mockReturnValue(
+      pageState({
+        imagePaths: [pdfPageRef('/r/Series/3.pdf', 0), pdfPageRef('/r/Series/3.pdf', 2)],
+        pageCount: 2,
+        lastPageIndex: 1,
+        bookmarks: [bookmark],
+        hiddenPages: [hiddenPage(pdfPageRef('/r/Series/3.pdf', 1), 1)]
+      })
+    )
+
+    expect(
+      mocks.handlers.get('comic:open')!({}, '/r/Series/3.pdf')
+    ).toMatchObject({
+      imagePaths: [pdfPageRef('/r/Series/3.pdf', 0), pdfPageRef('/r/Series/3.pdf', 2)],
+      pageCount: 2,
+      lastPageIndex: 1,
+      bookmarks: [bookmark],
+      previousVolume: { folderPath: '/r/Series/0.pdf', title: '第 1 卷' },
+      nextVolume: { folderPath: '/r/Series/6.pdf', title: '第 7 卷' }
+    })
+  })
+
+  it('returns null adjacent volumes at series boundaries', () => {
+    const first = fullComic('/r/Series/A.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfPageRef('/r/Series/A.pdf', 0)]
+    })
+    const last = fullComic('/r/Series/B.pdf', {
+      kind: 'pdf',
+      pageCount: 1,
+      imagePaths: [pdfPageRef('/r/Series/B.pdf', 0)]
+    })
+    const series = seriesRecord('/r/Series', [first, last])
+    const { ctx, store } = makeCtx(snapshot([first, last], [series]))
+    registerIpc(ctx)
+    store.getComic.mockReturnValue(first)
+    store.getPageState.mockReturnValue(
+      pageState({ imagePaths: [pdfPageRef('/r/Series/A.pdf', 0)], pageCount: 1 })
+    )
+    const result = mocks.handlers.get('comic:open')!({}, '/r/Series/A.pdf')
+    expect(result).toMatchObject({ previousVolume: null })
+    expect(result).toMatchObject({
+      nextVolume: { folderPath: '/r/Series/B.pdf', title: '第 2 卷' }
+    })
+  })
+})
+
+describe('page visibility IPC', () => {
+  it('lists hidden pages for a volume', () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const hidden = [hiddenPage('/r/Vol/1.webp', 0)]
+    store.getHiddenPages.mockReturnValue(hidden)
+
+    expect(mocks.handlers.get('comic:hiddenPages')!({}, '/r/Vol')).toEqual(hidden)
+    expect(store.getHiddenPages).toHaveBeenCalledWith('/r/Vol')
+  })
+
+  it('returns an empty list for malformed hidden-pages input', () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const handler = mocks.handlers.get('comic:hiddenPages')!
+
+    expect(handler({}, 42)).toEqual([])
+    expect(handler({}, null)).toEqual([])
+    expect(handler({})).toEqual([])
+    expect(store.getHiddenPages).not.toHaveBeenCalled()
+  })
+
+  it('delegates hide, restore and restore-all to the store unchanged', () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const hidden = [hiddenPage('/r/Vol/2.webp', 1)]
+    const ok: PageVisibilityResult = {
+      ok: true,
+      state: pageState({ imagePaths: ['/r/Vol/1.webp'], pageCount: 1 })
+    }
+    const notFound: PageVisibilityResult = { ok: false, reason: 'not-found' }
+    store.hidePages.mockReturnValue(ok)
+    store.restorePages.mockReturnValue(notFound)
+    store.restoreAllHiddenPages.mockReturnValue(notFound)
+    store.getHiddenPages.mockReturnValue(hidden)
+    const refs = ['/r/Vol/2.webp']
+
+    expect(
+      mocks.handlers.get('comic:hidePages')!({}, '/r/Vol', refs, 0)
+    ).toEqual(ok)
+    expect(store.hidePages).toHaveBeenCalledWith('/r/Vol', refs, 0)
+    expect(
+      mocks.handlers.get('comic:restorePages')!({}, '/r/Vol', refs, 2)
+    ).toEqual(notFound)
+    expect(store.restorePages).toHaveBeenCalledWith('/r/Vol', refs, 2)
+    expect(
+      mocks.handlers.get('comic:restoreAllHiddenPages')!({}, '/r/Vol', 1)
+    ).toEqual(notFound)
+    expect(store.restoreAllHiddenPages).toHaveBeenCalledWith('/r/Vol', 1)
+  })
+
+  it('rejects malformed visibility arguments without touching the store', () => {
+    const { ctx, store } = makeCtx(snapshot([]))
+    registerIpc(ctx)
+    const invalid = { ok: false, reason: 'invalid' as const }
+
+    const hide = mocks.handlers.get('comic:hidePages')!
+    const restore = mocks.handlers.get('comic:restorePages')!
+    const restoreAll = mocks.handlers.get('comic:restoreAllHiddenPages')!
+
+    // 非字符串路径
+    expect(hide({}, 42, ['/r/Vol/1.webp'], 0)).toEqual(invalid)
+    expect(restore({}, null, ['/r/Vol/1.webp'], 0)).toEqual(invalid)
+    expect(restoreAll({}, 42, 0)).toEqual(invalid)
+    // 页引用不是数组、为空或含非字符串
+    expect(hide({}, '/r/Vol', '1.webp', 0)).toEqual(invalid)
+    expect(hide({}, '/r/Vol', [], 0)).toEqual(invalid)
+    expect(hide({}, '/r/Vol', [1], 0)).toEqual(invalid)
+    expect(restore({}, '/r/Vol', ['ok', null], 0)).toEqual(invalid)
+    // 索引不是整数
+    expect(hide({}, '/r/Vol', ['/r/Vol/1.webp'], 1.5)).toEqual(invalid)
+    expect(hide({}, '/r/Vol', ['/r/Vol/1.webp'], '0')).toEqual(invalid)
+    expect(restore({}, '/r/Vol', ['/r/Vol/1.webp'], NaN)).toEqual(invalid)
+    expect(restoreAll({}, '/r/Vol', 2.5)).toEqual(invalid)
+    expect(restoreAll({}, '/r/Vol', null)).toEqual(invalid)
+
+    expect(store.hidePages).not.toHaveBeenCalled()
+    expect(store.restorePages).not.toHaveBeenCalled()
+    expect(store.restoreAllHiddenPages).not.toHaveBeenCalled()
   })
 })
 

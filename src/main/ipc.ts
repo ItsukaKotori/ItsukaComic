@@ -46,6 +46,24 @@ function isSeriesMetadataUpdate(value: unknown): value is SeriesMetadataUpdate {
   )
 }
 
+/**
+ * 隐藏/恢复通道的参数校验:字符串路径、非空字符串数组、整数索引。
+ * 恶意或畸形的 IPC 参数一律返回 invalid,绝不让处理器抛出异常。
+ */
+function isValidVisibilityRequest(
+  folderPath: unknown,
+  pageRefs: unknown,
+  currentVisibleIndex: unknown
+): boolean {
+  return (
+    typeof folderPath === 'string' &&
+    Array.isArray(pageRefs) &&
+    pageRefs.length > 0 &&
+    pageRefs.every(ref => typeof ref === 'string') &&
+    Number.isInteger(currentVisibleIndex)
+  )
+}
+
 export function registerIpc(ctx: MainContext): void {
   ipcMain.handle('library:get', () => ctx.store.getSnapshot())
 
@@ -75,12 +93,12 @@ export function registerIpc(ctx: MainContext): void {
 
   ipcMain.handle('comic:open', (_e, folderPath: string) => {
     const comic = ctx.store.getComic(folderPath)
-    if (
-      !comic ||
-      comic.isMissing ||
-      comic.issue !== null ||
-      comic.pageCount === 0
-    ) {
+    if (!comic || comic.isMissing || comic.issue !== null) {
+      return null
+    }
+    // 页相关字段取可见页状态(隐藏页过滤后),系列等元数据仍取原始记录
+    const state = ctx.store.getPageState(folderPath)
+    if (!state || state.pageCount === 0) {
       return null
     }
     const series = ctx.store
@@ -89,14 +107,23 @@ export function registerIpc(ctx: MainContext): void {
     const index = series
       ? series.volumes.findIndex(volume => volume.folderPath === comic.folderPath)
       : 0
-    const next = series && index >= 0
-      ? series.volumes
-          .slice(index + 1)
-          .find(volume => !volume.isMissing && !volume.issue) ?? null
-      : null
-    const nextIndex = next && series
-      ? series.volumes.findIndex(volume => volume.folderPath === next.folderPath)
-      : -1
+    const adjacent = (direction: 1 | -1) => {
+      if (!series || index < 0) return null
+      const candidates =
+        direction === 1 ? series.volumes.slice(index + 1) : series.volumes.slice(0, index)
+      const volume =
+        direction === 1
+          ? candidates.find(item => !item.isMissing && !item.issue)
+          : candidates.findLast(item => !item.isMissing && !item.issue)
+      if (!volume) return null
+      const volumeIndex = series.volumes.findIndex(
+        item => item.folderPath === volume.folderPath
+      )
+      return {
+        folderPath: volume.folderPath,
+        title: volumeDisplayTitle(volume, Math.max(volumeIndex, 0))
+      }
+    }
     const reader =
       comic.kind === 'epub' &&
       (comic.epubMode === 'fixed' || comic.epubMode === 'reflowable')
@@ -112,21 +139,55 @@ export function registerIpc(ctx: MainContext): void {
       kind: comic.kind,
       epubMode: comic.epubMode,
       reader,
-      pageCount: comic.pageCount,
-      progress: comic.progress,
-      isFinished: comic.isFinished,
+      pageCount: state.pageCount,
+      progress: state.progress,
+      isFinished: state.isFinished,
       locator: comic.locator,
-      imagePaths: reader === 'epub' ? [] : comic.imagePaths,
-      lastPageIndex: comic.lastPageIndex,
-      bookmarks: ctx.store.getBookmarks(comic.folderPath),
-      nextVolume: next
-        ? {
-            folderPath: next.folderPath,
-            title: volumeDisplayTitle(next, Math.max(nextIndex, 0))
-          }
-        : null
+      imagePaths: reader === 'epub' ? [] : state.imagePaths,
+      lastPageIndex: state.lastPageIndex,
+      bookmarks: state.bookmarks,
+      previousVolume: adjacent(-1),
+      nextVolume: adjacent(1)
     }
   })
+
+  ipcMain.handle('comic:hiddenPages', (_e, folderPath: string) => {
+    if (typeof folderPath !== 'string') return []
+    return ctx.store.getHiddenPages(folderPath)
+  })
+
+  ipcMain.handle(
+    'comic:hidePages',
+    (_e, folderPath: string, pageRefs: string[], currentVisibleIndex: number) => {
+      if (!isValidVisibilityRequest(folderPath, pageRefs, currentVisibleIndex)) {
+        return { ok: false, reason: 'invalid' }
+      }
+      return ctx.store.hidePages(folderPath, pageRefs, currentVisibleIndex)
+    }
+  )
+
+  ipcMain.handle(
+    'comic:restorePages',
+    (_e, folderPath: string, pageRefs: string[], currentVisibleIndex: number) => {
+      if (!isValidVisibilityRequest(folderPath, pageRefs, currentVisibleIndex)) {
+        return { ok: false, reason: 'invalid' }
+      }
+      return ctx.store.restorePages(folderPath, pageRefs, currentVisibleIndex)
+    }
+  )
+
+  ipcMain.handle(
+    'comic:restoreAllHiddenPages',
+    (_e, folderPath: string, currentVisibleIndex: number) => {
+      if (
+        typeof folderPath !== 'string' ||
+        !Number.isInteger(currentVisibleIndex)
+      ) {
+        return { ok: false, reason: 'invalid' }
+      }
+      return ctx.store.restoreAllHiddenPages(folderPath, currentVisibleIndex)
+    }
+  )
 
   ipcMain.handle('comic:readEpub', async (_e, folderPath: string) => {
     if (typeof folderPath !== 'string' || !ctx.store.hasEpub(folderPath)) {
