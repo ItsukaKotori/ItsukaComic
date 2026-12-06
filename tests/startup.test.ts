@@ -91,19 +91,21 @@ describe('runStartup', () => {
   it('still exits with 1 when report or release throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const exit = vi.fn()
+    const released = vi.fn(() => {
+      throw new Error('release failed')
+    })
     await runStartup({
       dataDir: '/tmp/itsuka-data',
       start: () => {
         throw new Error('boom')
       },
-      release: () => {
-        throw new Error('release failed')
-      },
+      release: released,
       report: () => {
         throw new Error('no window')
       },
       exit
     })
+    expect(released).toHaveBeenCalledTimes(1)
     expect(exit).toHaveBeenCalledWith(1)
   })
 

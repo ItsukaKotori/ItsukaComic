@@ -47,16 +47,35 @@ function releaseResources(): void {
   store?.close()
 }
 
+const READY_TIMEOUT_MS = 10000
+
+/** 应用迟迟不就绪时不再等:抛错让调用方退回系统弹框 */
+async function waitForAppReady(): Promise<void> {
+  if (app.isReady()) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('app did not become ready in time')), READY_TIMEOUT_MS)
+    timer.unref?.()
+  })
+  try {
+    await Promise.race([app.whenReady(), timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 /** 优先用应用自己的界面展示启动失败;窗口出不来时退回系统弹框 */
 async function reportStartupFailure(failure: StartupFailure): Promise<void> {
   startupFailure = failure
   try {
-    if (!app.isReady()) await app.whenReady()
+    await waitForAppReady()
     await showStartupErrorWindow({
       message: failure.message,
       dataDir: failure.dataDir,
       openDataDir: dir => {
-        void shell.openPath(dir)
+        void shell.openPath(dir).then(error => {
+          if (error) console.error('failed to open the data directory', error)
+        })
       }
     })
     return
