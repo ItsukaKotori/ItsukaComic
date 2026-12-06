@@ -3436,6 +3436,10 @@ describe('newer schema versions', () => {
       (check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
     ).toBe(99)
     check.close()
+    // 最后一个连接关闭时会删掉 -wal / -shm;残留即说明连接没有关闭
+    expect(
+      readdirSync(root).filter(name => name.endsWith('-wal') || name.endsWith('-shm'))
+    ).toEqual([])
     expect(readdirSync(root).some(name => name.includes('corrupt'))).toBe(false)
   })
 })

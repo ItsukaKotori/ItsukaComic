@@ -311,7 +311,12 @@ export class LibraryStore {
       this.rebuildKnownImages()
     } catch (error) {
       // 拒绝打开或迁移失败时先关掉连接,不留下打开的句柄
-      this.db.close()
+      // 关闭失败不能盖住原始错误
+      try {
+        this.db.close()
+      } catch {
+        // 连接已关闭或无法关闭:原始错误照常抛出
+      }
       throw error
     }
   }

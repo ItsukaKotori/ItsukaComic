@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { STARTUP_ERROR_TITLE, formatStartupError, runStartup } from '../src/main/startup'
+
+// 断言失败时也要还原被静音的 console.error
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('formatStartupError', () => {
   it('uses the message of Error values and stringifies strings', () => {
@@ -9,6 +14,8 @@ describe('formatStartupError', () => {
 
   it('falls back to a generic message for empty or unknown errors', () => {
     expect(formatStartupError(new Error(''))).toBe('未知错误')
+    expect(formatStartupError('')).toBe('未知错误')
+    expect(formatStartupError('   ')).toBe('未知错误')
     expect(formatStartupError(undefined)).toBe('未知错误')
     expect(formatStartupError({ code: 1 })).toBe('未知错误')
   })
@@ -50,27 +57,27 @@ describe('runStartup', () => {
       'release',
       'exit:1'
     ])
-    vi.restoreAllMocks()
   })
 
   it('still exits with 1 when release or the dialog throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const exit = vi.fn()
+    const released = vi.fn(() => {
+      throw new Error('release failed')
+    })
     await runStartup({
       dataDir: '/tmp/itsuka-data',
       start: () => {
         throw new Error('boom')
       },
-      release: () => {
-        throw new Error('release failed')
-      },
+      release: released,
       showErrorBox: () => {
         throw new Error('no display')
       },
       exit
     })
+    expect(released).toHaveBeenCalledTimes(1)
     expect(exit).toHaveBeenCalledWith(1)
-    vi.restoreAllMocks()
   })
 
   it('handles a synchronous throw from start', async () => {
@@ -86,6 +93,5 @@ describe('runStartup', () => {
       exit
     })
     expect(exit).toHaveBeenCalledWith(1)
-    vi.restoreAllMocks()
   })
 })

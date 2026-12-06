@@ -1,11 +1,11 @@
 export const STARTUP_ERROR_TITLE = 'ItsukaComic 无法启动'
 
-/** 把任意异常转成可展示的文案:Error 取 message,字符串取自身,其余用兜底文案 */
+/** 把任意异常转成可展示的文案:Error 取 message,字符串取自身;trim 后为空或未知类型用兜底文案 */
 export function formatStartupError(error: unknown): string {
   if (error instanceof Error) {
     return error.message.trim().length > 0 ? error.message : '未知错误'
   }
-  if (typeof error === 'string') return error
+  if (typeof error === 'string') return error.trim().length > 0 ? error : '未知错误'
   return '未知错误'
 }
 
