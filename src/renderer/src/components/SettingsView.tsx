@@ -100,6 +100,15 @@ export function SettingsView(props: {
     () => snapshot?.comics.filter(comic => comic.isMissing).length ?? 0,
     [snapshot]
   )
+  // 正文不变就不重新解析:更新状态每次变化都会重画设置面板
+  const changelogBlocks = useMemo(
+    () => parseReleaseNotes(changelogText),
+    [changelogText]
+  )
+  const releaseBlocks = useMemo(
+    () => parseReleaseNotes(latest?.notes ?? ''),
+    [latest?.notes]
+  )
 
   useEffect(() => {
     return () => {
@@ -545,11 +554,7 @@ export function SettingsView(props: {
                     ? `${latest.name} · 发布于 ${formatPublishedAt(latest.publishedAt)}`
                     : undefined
               }
-              blocks={
-                notesView === 'changelog'
-                  ? parseReleaseNotes(changelogText)
-                  : parseReleaseNotes(latest?.notes ?? '')
-              }
+              blocks={notesView === 'changelog' ? changelogBlocks : releaseBlocks}
               onOpenChange={open => {
                 if (!open) setNotesView(null)
               }}

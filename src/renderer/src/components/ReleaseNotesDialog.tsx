@@ -5,8 +5,11 @@ import type { NoteBlock, NoteInline } from '@shared/releaseNotes'
 import { cn } from '../lib/cn'
 import { Button } from './ui/Button'
 
-/** 行内内容:纯文本、粗体和行内代码,都按文字渲染 */
-function renderInline(inline: NoteInline[]): ReactNode[] {
+/**
+ * 行内内容:纯文本、粗体和行内代码,都按文字渲染。
+ * 引用里的文字跟随容体的灰色,所以 muted 时不给文字上色。
+ */
+function renderInline(inline: NoteInline[], muted: boolean): ReactNode[] {
   return inline.map((node, index) => {
     switch (node.type) {
       case 'code':
@@ -20,13 +23,16 @@ function renderInline(inline: NoteInline[]): ReactNode[] {
         )
       case 'strong':
         return (
-          <strong key={index} className="font-semibold text-ink">
+          <strong
+            key={index}
+            className={muted ? 'font-semibold' : 'font-semibold text-ink'}
+          >
             {node.text}
           </strong>
         )
       default:
         return (
-          <span key={index} className="text-ink-2">
+          <span key={index} className={muted ? undefined : 'text-ink-2'}>
             {node.text}
           </span>
         )
@@ -54,7 +60,7 @@ function renderBlock(block: NoteBlock, key: number): JSX.Element | null {
     case 'paragraph':
       return (
         <p key={key} className="text-[12px] leading-[1.85] text-ink-2 mt-2">
-          {renderInline(block.inline)}
+          {renderInline(block.inline, false)}
         </p>
       )
     case 'quote':
@@ -63,12 +69,12 @@ function renderBlock(block: NoteBlock, key: number): JSX.Element | null {
           key={key}
           className="mt-3 border-l-2 border-tea-soft bg-paper-3/70 px-3 py-2 text-[11.5px] leading-[1.8] text-muted"
         >
-          {renderInline(block.inline)}
+          {renderInline(block.inline, true)}
         </blockquote>
       )
     case 'list': {
       const items = block.items.map((item, index) => (
-        <li key={index}>{renderInline(item)}</li>
+        <li key={index}>{renderInline(item, false)}</li>
       ))
       if (block.ordered) {
         return (
@@ -112,17 +118,20 @@ function renderBlock(block: NoteBlock, key: number): JSX.Element | null {
 export function ReleaseNotesContent(props: { blocks: NoteBlock[] }): JSX.Element {
   const { blocks } = props
 
-  if (blocks.length === 0) {
+  // 开头的一级标题和对话框标题重复,不再显示;去掉后没有内容也算没有更新说明
+  const [first, ...rest] = blocks
+  const visible =
+    first !== undefined && first.type === 'heading' && first.level === 1
+      ? rest
+      : blocks
+
+  if (visible.length === 0) {
     return (
       <p className="text-[12px] leading-[1.85] text-muted">
         这个版本没有提供更新内容。
       </p>
     )
   }
-
-  // 开头的一级标题和对话框标题重复,不再显示
-  const [first, ...rest] = blocks
-  const visible = first.type === 'heading' && first.level === 1 ? rest : blocks
 
   return (
     <div>
@@ -145,7 +154,12 @@ export function ReleaseNotesDialog(props: {
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-ink/30 backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
-        <Dialog.Content className="paper-grain fixed left-1/2 top-1/2 z-50 flex max-h-[min(76vh,680px)] w-[560px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-[6px] border border-line-2 bg-paper-2 p-6 shadow-sheet data-[state=open]:animate-fade-in">
+        <Dialog.Content
+          // 没有说明文字时显式置空,Radix 才不会报缺少 Description 的警告;
+          // 有说明文字时由 Dialog.Description 自动关联
+          {...(description === undefined && { 'aria-describedby': undefined })}
+          className="paper-grain fixed left-1/2 top-1/2 z-50 flex max-h-[min(76vh,680px)] w-[560px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-[6px] border border-line-2 bg-paper-2 p-6 shadow-sheet data-[state=open]:animate-fade-in"
+        >
           <div className="flex items-start justify-between gap-4">
             <Dialog.Title className="font-display text-[22px] font-semibold tracking-[.05em] text-ink">
               {title}

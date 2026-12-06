@@ -80,4 +80,32 @@ describe('parseReleaseNotes', () => {
     ])
     expect(parseReleaseNotes('')).toEqual([])
   })
+
+  it('takes the rest of the document for an unclosed fence', () => {
+    expect(parseReleaseNotes('```bash\necho one')).toEqual([
+      { type: 'code', code: 'echo one' }
+    ])
+  })
+
+  it('keeps an ordered list apart from an adjacent bullet list', () => {
+    expect(parseReleaseNotes('- a\n1. b')).toEqual([
+      { type: 'list', ordered: false, items: [[{ type: 'text', text: 'a' }]] },
+      { type: 'list', ordered: true, items: [[{ type: 'text', text: 'b' }]] }
+    ])
+  })
+
+  it('joins consecutive quote lines with a space', () => {
+    expect(parseReleaseNotes('> 第一行\n> 第二行')).toEqual([
+      { type: 'quote', inline: [{ type: 'text', text: '第一行 第二行' }] }
+    ])
+  })
+
+  it('keeps a link as literal text', () => {
+    expect(parseReleaseNotes('[文字](https://example.com)')).toEqual([
+      {
+        type: 'paragraph',
+        inline: [{ type: 'text', text: '[文字](https://example.com)' }]
+      }
+    ])
+  })
 })

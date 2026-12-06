@@ -498,6 +498,15 @@ describe('UpdateService.check', () => {
 
     expect(status.latest?.notes).toHaveLength(20000)
   })
+
+  it('treats a missing release body as empty notes', async () => {
+    const { impl } = fakeFetch(jsonResponse(releasePayload({ body: null })))
+    const service = makeService(impl)
+
+    const status = await service.check()
+
+    expect(status.latest?.notes).toBe('')
+  })
 })
 
 const INVALID_CASES: Array<[string, unknown, string]> = [
