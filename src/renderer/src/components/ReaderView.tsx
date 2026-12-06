@@ -1146,7 +1146,7 @@ export function ReaderView(props: {
             scheduleSave()
           }}
           totalListHeightChanged={() => {
-            requestAnimationFrame(() => paintProgress(false, true))
+            requestAnimationFrame(() => paintProgress(false))
           }}
         />
       ) : pagedLayout ? (
