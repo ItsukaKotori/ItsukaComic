@@ -22,11 +22,11 @@ interface PageIndexRow {
 }
 
 /**
- * 隐藏页表与索引;幂等,可安全重复执行。
- * 调用方负责 comics/comic_pages 已存在,并在需要时开启 foreign_keys。
+ * hidden_pages 表与索引的 DDL;建库与 v6→v7 迁移共用这一份。
+ * 幂等,可安全重复执行。
+ * 调用方负责 comics 已存在,并在需要时开启 foreign_keys。
  */
-export function createHiddenPagesTable(db: DatabaseSync): void {
-  db.exec(`
+export const HIDDEN_PAGES_DDL = `
     CREATE TABLE IF NOT EXISTS hidden_pages (
       volume_path TEXT NOT NULL REFERENCES comics(folder_path)
         ON DELETE CASCADE ON UPDATE CASCADE,
@@ -35,7 +35,11 @@ export function createHiddenPagesTable(db: DatabaseSync): void {
       PRIMARY KEY (volume_path, page_ref)
     );
     CREATE INDEX IF NOT EXISTS idx_hidden_pages_page ON hidden_pages(page_ref);
-  `)
+  `
+
+/** 建隐藏页表与索引 */
+export function createHiddenPagesTable(db: DatabaseSync): void {
+  db.exec(HIDDEN_PAGES_DDL)
 }
 
 /** 某一卷全部隐藏页引用 */
@@ -56,13 +60,14 @@ export function selectHiddenCounts(db: DatabaseSync): Map<string, number> {
   return new Map(rows.map(row => [row.volume_path, Number(row.count)]))
 }
 
-/** 某一卷全部隐藏页行 */
+/** 某一卷全部隐藏页行,按 page_ref 排序:同卷重写冲突时幸存的行因此可预期 */
 export function selectHiddenRows(db: DatabaseSync, volumePath: string): HiddenPageRow[] {
   return db
     .prepare(
       `SELECT volume_path, page_ref, hidden_at
        FROM hidden_pages
-       WHERE volume_path = ?`
+       WHERE volume_path = ?
+       ORDER BY page_ref`
     )
     .all(volumePath) as unknown as HiddenPageRow[]
 }

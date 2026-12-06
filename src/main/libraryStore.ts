@@ -33,6 +33,7 @@ import { folderIdFor, relativeVolumePath, rewritePageRef } from './seriesIdentit
 import {
   deleteAllHiddenPages,
   deleteHiddenPages,
+  HIDDEN_PAGES_DDL,
   insertHiddenPage,
   mergeHiddenPagesByIndex,
   moveHiddenPages,
@@ -427,14 +428,7 @@ export class LibraryStore {
         PRIMARY KEY (volume_path, tag_id)
       );
       CREATE INDEX IF NOT EXISTS idx_comic_tags_tag ON comic_tags(tag_id);
-      CREATE TABLE IF NOT EXISTS hidden_pages (
-        volume_path TEXT NOT NULL REFERENCES comics(folder_path)
-          ON DELETE CASCADE ON UPDATE CASCADE,
-        page_ref TEXT NOT NULL,
-        hidden_at TEXT NOT NULL,
-        PRIMARY KEY (volume_path, page_ref)
-      );
-      CREATE INDEX IF NOT EXISTS idx_hidden_pages_page ON hidden_pages(page_ref);
+      ${HIDDEN_PAGES_DDL}
     `)
   }
 
@@ -720,16 +714,7 @@ export class LibraryStore {
 
   /** v6 → v7: 隐藏页表 */
   private migrateV7(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS hidden_pages (
-        volume_path TEXT NOT NULL REFERENCES comics(folder_path)
-          ON DELETE CASCADE ON UPDATE CASCADE,
-        page_ref TEXT NOT NULL,
-        hidden_at TEXT NOT NULL,
-        PRIMARY KEY (volume_path, page_ref)
-      );
-      CREATE INDEX IF NOT EXISTS idx_hidden_pages_page ON hidden_pages(page_ref);
-    `)
+    this.db.exec(HIDDEN_PAGES_DDL)
   }
 
   private assignInitialSortOrder(): void {

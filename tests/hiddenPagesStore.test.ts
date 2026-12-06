@@ -244,3 +244,56 @@ describe('mergeHiddenPagesByIndex', () => {
     expect(selectHiddenRefs(db, '/r/New')).toEqual(new Set())
   })
 })
+
+describe('selectHiddenRows order', () => {
+  it('按 page_ref 排序返回,保证同卷移动的幸存者可预期', () => {
+    seedVolume('/v', ['/v/a', '/v/b', '/v/c'])
+    insertHiddenPage(db, '/v', '/v/c', '2026-01-03T00:00:00.000Z')
+    insertHiddenPage(db, '/v', '/v/a', '2026-01-01T00:00:00.000Z')
+    insertHiddenPage(db, '/v', '/v/b', '2026-01-02T00:00:00.000Z')
+    expect(hiddenRows('/v').map(row => row.page_ref)).toEqual([
+      '/v/a',
+      '/v/b',
+      '/v/c'
+    ])
+  })
+})
+
+describe('moveHiddenPages 同卷移动', () => {
+  it('同卷重写时自身行不作为冲突基线', () => {
+    seedVolume('/v', ['/v/a', '/v/b', '/v/c'])
+    insertHiddenPage(db, '/v', '/v/b', '2026-01-02T00:00:00.000Z')
+    insertHiddenPage(db, '/v', '/v/c', '2026-01-03T00:00:00.000Z')
+
+    // b → a, c → b:两行错开后互不冲突,隐藏时间跟着各自的行走
+    moveHiddenPages(db, '/v', '/v', ref => (ref === '/v/b' ? '/v/a' : '/v/b'))
+
+    expect(hiddenRows('/v')).toEqual([
+      { volume_path: '/v', page_ref: '/v/a', hidden_at: '2026-01-02T00:00:00.000Z' },
+      { volume_path: '/v', page_ref: '/v/b', hidden_at: '2026-01-03T00:00:00.000Z' }
+    ])
+  })
+
+  it('重写到同一个引用时按 page_ref 顺序留下确定的那一行', () => {
+    seedVolume('/v', ['/v/a', '/v/b', '/v/c'])
+    insertHiddenPage(db, '/v', '/v/b', '2026-01-02T00:00:00.000Z')
+    insertHiddenPage(db, '/v', '/v/c', '2026-01-03T00:00:00.000Z')
+
+    moveHiddenPages(db, '/v', '/v', () => '/v/a')
+
+    expect(hiddenRows('/v')).toEqual([
+      { volume_path: '/v', page_ref: '/v/a', hidden_at: '2026-01-02T00:00:00.000Z' }
+    ])
+  })
+
+  it('重写为自身引用时保持原样', () => {
+    seedVolume('/v', ['/v/a', '/v/b'])
+    insertHiddenPage(db, '/v', '/v/a', '2026-01-01T00:00:00.000Z')
+
+    moveHiddenPages(db, '/v', '/v', ref => ref)
+
+    expect(hiddenRows('/v')).toEqual([
+      { volume_path: '/v', page_ref: '/v/a', hidden_at: '2026-01-01T00:00:00.000Z' }
+    ])
+  })
+})
