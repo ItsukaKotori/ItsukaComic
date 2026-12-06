@@ -1,11 +1,13 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   Menu,
   net,
   shell,
   type MenuItemConstructorOptions
 } from 'electron'
+import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { registerComicScheme, installComicProtocol } from './comicProtocol'
 import { configureAssetCache } from './assetCache'
@@ -20,6 +22,8 @@ import { registerArchiveIpc } from './archiveIpc'
 import { configureArchiveResolver } from './pageSource'
 import { UpdateService } from './updateService'
 import { registerUpdateIpc } from './updateIpc'
+import { runStartup } from './startup'
+import { resolveUserDataDir } from './userDataDir'
 
 registerComicScheme()
 
@@ -28,6 +32,18 @@ let watcher: WatcherService
 let archives: ArchiveSessionManager | undefined
 let recentArchives: RecentArchivesStore | undefined
 let updateService: UpdateService | undefined
+let autoCheckTimer: ReturnType<typeof setTimeout> | undefined
+let released = false
+
+function releaseResources(): void {
+  if (released) return
+  released = true
+  if (autoCheckTimer !== undefined) clearTimeout(autoCheckTimer)
+  updateService?.dispose()
+  archives?.closeAll()
+  recentArchives?.dispose()
+  store?.close()
+}
 
 function configurePdfjs(): void {
   const root = app.isPackaged
@@ -129,11 +145,24 @@ function createWindow(): BrowserWindow {
   return win
 }
 
-if (process.env.ITSUKA_DATA_DIR) {
-  app.setPath('userData', process.env.ITSUKA_DATA_DIR)
+const dataDir = resolveUserDataDir({
+  packaged: app.isPackaged,
+  defaultPath: app.getPath('userData'),
+  envDir: process.env.ITSUKA_DATA_DIR
+})
+
+/** 把 net.fetch 收口成 UpdateService 需要的签名;Electron 与全局 Response 类型若分叉,只在这里适配 */
+function fetchViaNet(
+  url: string,
+  init?: { headers?: Record<string, string>; signal?: AbortSignal }
+): Promise<Response> {
+  return net.fetch(url, init)
 }
 
-app.whenReady().then(async () => {
+async function start(): Promise<void> {
+  mkdirSync(dataDir, { recursive: true })
+  app.setPath('userData', dataDir)
+  await app.whenReady()
   if (!app.isPackaged && process.platform === 'darwin') {
     try {
       app.dock?.setIcon(join(app.getAppPath(), 'build/icon.png'))
@@ -174,8 +203,7 @@ app.whenReady().then(async () => {
     downloadsDir: app.getPath('downloads'),
     repo: { owner: 'ItsukaKotori', name: 'ItsukaComic' },
     packaged: app.isPackaged,
-    fetchImpl: (url, init) =>
-      net.fetch(url, init as RequestInit) as unknown as Promise<Response>,
+    fetchImpl: fetchViaNet,
     openExternal: url => shell.openExternal(url),
     showItemInFolder: path => shell.showItemInFolder(path)
   })
@@ -183,7 +211,8 @@ app.whenReady().then(async () => {
   registerUpdateIpc(service)
   // 先显示窗口,扫描在后台完成;大库启动时不再白屏等全量扫描
   const win = createWindow()
-  setTimeout(() => {
+  autoCheckTimer = setTimeout(() => {
+    autoCheckTimer = undefined
     void service.check({ auto: true }).catch(() => {})
   }, 5000)
   // watcher 异常时的兜底:窗口聚焦即全量重扫
@@ -191,14 +220,17 @@ app.whenReady().then(async () => {
   await seedFixtureRoot()
   watcher.watch(store.getSnapshot().watchedFolders)
   void refreshAll().catch(() => {})
+}
+
+void runStartup({
+  dataDir,
+  start,
+  release: releaseResources,
+  showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+  exit: code => app.exit(code)
 })
 
-app.on('will-quit', () => {
-  updateService?.dispose()
-  archives?.closeAll()
-  recentArchives?.dispose()
-  store?.close()
-})
+app.on('will-quit', releaseResources)
 
 app.on('window-all-closed', () => {
   app.quit()
