@@ -8,7 +8,7 @@
  *   <out>/library/系列0001/第2卷.pdf                   2 页
  *   <out>/library/系列0001/第3卷.epub                  纯图片，spine 是 2 个图片 item
  *   <out>/library/系列0001/第4卷/001.webp, 002.webp
- *   <out>/pdf/200-page.pdf                             800×1200 pt，拉丁文字 + 矩形 + 1 张透明页
+ *   <out>/pdf/200-page.pdf                             800×1200 pt，拉丁文字 + 矩形，其中 1 页叠了半透明图层
  *   <out>/strip/500-pages/001.webp … 500.webp          1600×2400
  *   <out>/epub/text.epub, fixed.epub, images.epub
  *
@@ -24,8 +24,12 @@ import {
   decodePDFRawStream,
   PDFArray,
   PDFContentStream,
+  PDFDict,
   PDFDocument,
+  PDFName,
+  PDFNumber,
   PDFRawStream,
+  PDFRef,
   StandardFonts,
   rgb
 } from 'pdf-lib'
@@ -54,7 +58,7 @@ const PDF_FILE = '200-page.pdf'
 const PDF_PAGES = 200
 const PDF_WIDTH = 800
 const PDF_HEIGHT = 1200
-/** 0 起；只有这一页不画任何内容，渲染出来就是全透明 */
+/** 0 起；这一页在普通内容之上多叠一层半透明图形，用来覆盖透明度合成（透明图层） */
 const PDF_TRANSPARENT_PAGE = 99
 
 const STRIP_PARENT_DIR = 'strip'
@@ -239,7 +243,7 @@ const PDF_SENTENCES = [
   'Rectangles below the paragraph block change their hue from one page to the next.',
   'The library grid, the reader and the scanner all see the same files on every run of the script.',
   'The six rectangles below the text are stroked in the same dark ink as the header.',
-  'A single page in the middle of the document is left empty, so it renders as fully transparent.',
+  'A single page in the middle of the document carries semi transparent layers, so alpha blending is exercised.',
   'Memory samples are taken once per second while the pages are turned one by one.',
   'Cold start, idle residency and reading peaks are compared with the numbers recorded for the previous build.',
   'Nothing in this file is compressed imagery; the content is plain text and vector shapes only.',
@@ -252,7 +256,7 @@ const PDF_SENTENCES = [
   'Shapes are drawn as filled rectangles with a stroked border, which keeps the content stream easy to inspect.',
   'The header bar and the page counter make it obvious which page is on screen during a manual run.',
   'Several rectangles share a hue across neighbouring pages, which produces a slow colour drift through the book.',
-  'The empty page has no content stream operators at all, so nothing is painted over the background.',
+  'The transparent layers sit on top of ordinary page content, so they blend with text and colour blocks.',
   'Every fixture is synthetic; real libraries will be used for a final manual comparison before the release.'
 ]
 
@@ -291,7 +295,7 @@ function hslToRgb(hue, saturation, lightness) {
 /**
  * pageCount 页的合成 PDF：白底、页眉色条、拉丁正文、3×2 色块。
  * title 进文档元数据（可以是中文）；heading 是页眉上画出来的字，标准字体只认得拉丁字符。
- * transparentPage 为 0 起的页码；该页不加任何绘制。
+ * transparentPage 为 0 起的页码；该页内容与其他页相同，只是额外叠了一层半透明图形。
  */
 async function buildPdf({ pageCount, transparentPage, title, heading }) {
   const doc = await PDFDocument.create()
@@ -314,8 +318,7 @@ async function buildPdf({ pageCount, transparentPage, title, heading }) {
 
   for (let index = 0; index < pageCount; index++) {
     const page = doc.addPage([PDF_WIDTH, PDF_HEIGHT])
-    if (index === transparentPage) continue
-    // 其余页面都铺不透明白底，透明页才区分得出来
+    // 每页都铺不透明白底；透明页的半透明图层就压在这层白底和普通内容之上
     page.drawRectangle({ x: 0, y: 0, width: PDF_WIDTH, height: PDF_HEIGHT, color: rgb(1, 1, 1) })
     page.drawRectangle({ x: 0, y: PDF_HEIGHT - 72, width: PDF_WIDTH, height: 72, color: ink })
     const headerStyle = { y: PDF_HEIGHT - 47, size: 18, font: bold, color: rgb(1, 1, 1) }
@@ -355,21 +358,72 @@ async function buildPdf({ pageCount, transparentPage, title, heading }) {
       borderColor: ink,
       borderWidth: 1.5
     })
+    if (index === transparentPage) drawTransparentLayers(page)
   }
   return Buffer.from(await doc.save())
 }
 
-/** 页面内容流解码后的字节数；0 表示这一页什么都没画 */
-function contentLength(doc, page) {
+/**
+ * 透明图层：两块互相重叠的半透明填充 + 一圈半透明描边，画在普通内容之上，
+ * 分别压到色块、正文和留白，渲染器必须真正做 alpha 混合才能画对。
+ * pdf-lib 把它们写成 ExtGState：/ca 是填充不透明度，/CA 是描边不透明度。
+ */
+function drawTransparentLayers(page) {
+  page.drawRectangle({ x: 150, y: 430, width: 400, height: 370, color: rgb(0, 0, 1), opacity: 0.45 })
+  page.drawRectangle({ x: 330, y: 520, width: 400, height: 370, color: rgb(1, 0, 0), opacity: 0.35 })
+  page.drawRectangle({
+    x: 110,
+    y: 390,
+    width: 640,
+    height: 540,
+    borderColor: rgb(0, 0, 0),
+    borderWidth: 18,
+    borderOpacity: 0.6
+  })
+}
+
+/** 页面的内容流，逐段解码成字节；空数组表示这一页什么都没画 */
+function contentStreams(doc, page) {
   const contents = page.node.Contents()
-  if (!contents) return 0
+  if (!contents) return []
   const members = contents instanceof PDFArray ? contents.asArray() : [contents]
-  return members.reduce((total, member) => {
+  return members.flatMap(member => {
     const stream = doc.context.lookup(member)
-    if (stream instanceof PDFContentStream) return total + stream.getContents().length
-    if (stream instanceof PDFRawStream) return total + decodePDFRawStream(stream).decode().length
-    return total
-  }, 0)
+    if (stream instanceof PDFContentStream) return [stream.getContents()]
+    if (stream instanceof PDFRawStream) return [decodePDFRawStream(stream).decode()]
+    return []
+  })
+}
+
+/**
+ * 内容流通过 `gs` 实际用到的半透明设置：'ca'（填充不透明度）与 'CA'（描边不透明度）。
+ * PDF 规范里 /ca、/CA 只能写在 ExtGState 字典中，内容流用 `/GSn gs` 引用它，所以这里顺着引用去查，
+ * 并且要求不透明度严格落在 (0, 1) 之间，才算真正的半透明图层。
+ */
+function transparencyKeys(doc, page, streams) {
+  const keys = new Set()
+  const resources = page.node.Resources()
+  const states = resources && dereference(doc, resources.get(PDFName.of('ExtGState')))
+  if (!(states instanceof PDFDict)) return keys
+  for (const bytes of streams) {
+    const operators = Buffer.from(bytes).toString('latin1')
+    for (const match of operators.matchAll(/\/([^\s/]+)\s+gs\b/g)) {
+      const state = dereference(doc, states.get(PDFName.of(match[1])))
+      if (!(state instanceof PDFDict)) continue
+      for (const key of ['ca', 'CA']) {
+        const opacity = dereference(doc, state.get(PDFName.of(key)))
+        if (opacity instanceof PDFNumber && opacity.asNumber() > 0 && opacity.asNumber() < 1) {
+          keys.add(key)
+        }
+      }
+    }
+  }
+  return keys
+}
+
+/** 顺着间接引用取出对象。不用 PDFDict.lookup(key, Type)：键不存在时它会抛错而不是返回 undefined */
+function dereference(doc, value) {
+  return value instanceof PDFRef ? doc.context.lookup(value) : value
 }
 
 async function pageCountOf(bytes) {
@@ -856,20 +910,28 @@ async function verifyPdf(out, minBytes, problems) {
   try {
     const doc = await PDFDocument.load(await readFile(path))
     const pages = doc.getPages()
-    const blank = []
     pages.forEach((page, index) => {
       const { width, height } = page.getSize()
       if (width !== PDF_WIDTH || height !== PDF_HEIGHT) {
         problems.push(`wrong page size: ${label} page ${index + 1} is ${width}×${height} pt`)
       }
-      if (contentLength(doc, page) === 0) blank.push(index)
+      // 只有透明页可以带半透明图层，而且它必须有：内容流非空，且通过 gs 用到 /ca 或 /CA
+      const streams = contentStreams(doc, page)
+      const used = [...transparencyKeys(doc, page, streams)]
+      if (index === PDF_TRANSPARENT_PAGE) {
+        if (!streams.some(bytes => bytes.length > 0)) {
+          problems.push(`transparency: ${label} page ${index + 1} has an empty content stream`)
+        }
+        if (used.length === 0) {
+          problems.push(
+            `transparency: ${label} page ${index + 1} does not use a /ca or /CA graphics state`
+          )
+        }
+      } else if (used.length > 0) {
+        const keys = used.map(key => `/${key}`).join(' and ')
+        problems.push(`transparency: ${label} page ${index + 1} unexpectedly uses ${keys}`)
+      }
     })
-    if (blank.length !== 1 || blank[0] !== PDF_TRANSPARENT_PAGE) {
-      const found = blank.length === 1 ? `page ${blank[0] + 1}` : `${blank.length} pages`
-      problems.push(
-        `transparent pages: ${label} has ${found}, expected only page ${PDF_TRANSPARENT_PAGE + 1}`
-      )
-    }
     return pages.length
   } catch (error) {
     problems.push(`corrupt: ${label} (${error.message})`)
