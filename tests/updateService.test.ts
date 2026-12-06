@@ -442,6 +442,39 @@ describe('UpdateService.check', () => {
     expect(a).toEqual(b)
     expect(a.phase).toBe('available')
   })
+
+  it('does not start a second request when a listener re-enters check()', async () => {
+    let calls = 0
+    let resolveFetch!: (response: Response) => void
+    const impl: FetchLike = () => {
+      calls += 1
+      return new Promise(resolve => {
+        resolveFetch = resolve
+      })
+    }
+    const service = makeService(impl)
+
+    const reentered: Array<Promise<UpdateStatus>> = []
+    service.onChange(status => {
+      if (status.phase === 'checking' || status.phase === 'available') {
+        reentered.push(service.check())
+      }
+    })
+
+    const first = service.check()
+    expect(calls).toBe(1)
+    expect(reentered).toHaveLength(1)
+    expect(reentered[0]).toBe(first)
+
+    resolveFetch(jsonResponse(releasePayload()))
+    const status = await first
+    await flush()
+
+    expect(calls).toBe(1)
+    expect(status.phase).toBe('available')
+    expect(reentered).toHaveLength(2)
+    expect(reentered[1]).toBe(first)
+  })
 })
 
 const INVALID_CASES: Array<[string, unknown, string]> = [
