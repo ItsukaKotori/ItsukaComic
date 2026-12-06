@@ -90,8 +90,8 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 
 需要 macOS（Apple Silicon / arm64）。
 
-1. 从 [Releases](https://github.com/ItsukaKotori/ItsukaComic/releases) 下载 `ItsukaComic-mac-arm64.zip`。
-2. 解压后把 `ItsukaComic.app` 拖进「应用程序」。
+1. 从 [Releases](https://github.com/ItsukaKotori/ItsukaComic/releases) 下载 `ItsukaComic-mac-arm64.dmg`。
+2. 打开 dmg，把 ItsukaComic 拖进「应用程序」。
 3. 如果系统提示「已损坏」，移除下载隔离属性：
 
 ```bash
@@ -115,7 +115,7 @@ open /Applications/ItsukaComic.app
 | `APPLE_APP_SPECIFIC_PASSWORD` | Apple ID 的 App 专用密码 |
 | `APPLE_TEAM_ID` | Apple Developer Team ID |
 
-配置后，打包任务会使用 Developer ID 签名、`notarytool` 提交公证、`stapler` 装订票据，再生成 zip 和 SHA-256。未配置 `CSC_LINK` 时自动回退到 ad-hoc 签名。
+配置后，打包任务会使用 Developer ID 签名、`notarytool` 提交公证、`stapler` 装订票据，再用签名后的应用包生成 dmg 和 SHA-256。未配置 `CSC_LINK` 时自动回退到 ad-hoc 签名。
 
 ## 使用
 
@@ -204,7 +204,7 @@ npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
 - `ITSUKA_DATA_DIR=/path/to/data`：显式指定数据目录（正式包同样生效），目录不存在会自动创建。
 - `ITSUKA_UPDATE_CURRENT_VERSION=0.2.0`：仅开发模式生效，覆盖当前版本号以测试更新界面。
 
-CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 Release 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 zip 和校验文件发布到 Release。
+CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 Release 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 dmg 和校验文件发布到 Release。
 
 ## 已知限制
 
