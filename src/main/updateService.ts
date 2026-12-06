@@ -9,7 +9,7 @@ import {
   rmSync
 } from 'fs'
 import { basename, join } from 'path'
-import { Readable, Transform } from 'stream'
+import { Readable, Transform, type Writable } from 'stream'
 import { pipeline } from 'stream/promises'
 import {
   isHttpsUrl,
@@ -546,17 +546,18 @@ export class UpdateService {
       }
     })
 
+    const sink = createWriteStream(partPath)
+    const writing = pipeline(source, counter, sink)
     try {
-      await raceAbort(
-        pipeline(source, counter, createWriteStream(partPath)),
-        signal
-      )
+      await raceAbort(writing, signal)
     } catch {
       try {
         source.destroy()
       } catch {
         // The source may already be closed.
       }
+      // 取消时写入流可能还没关:等它关闭后再删 .part,否则文件会被延迟打开而残留
+      await Promise.all([writing.catch(() => {}), closed(sink)])
       if (signal.aborted) return this.finishDownloadCancelled(partPath)
       return this.finishDownloadFailure('更新文件下载失败', partPath)
     } finally {
@@ -772,6 +773,17 @@ export class UpdateService {
       }
     }
   }
+}
+
+/** 等待写入流真正关闭 */
+function closed(stream: Writable): Promise<void> {
+  return new Promise(resolve => {
+    if (stream.closed) {
+      resolve()
+      return
+    }
+    stream.once('close', () => resolve())
+  })
 }
 
 /** 响应体不再使用时立刻取消,避免连接悬着 */
