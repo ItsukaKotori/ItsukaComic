@@ -9,7 +9,6 @@ import {
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   Download,
-  ExternalLink,
   Folder,
   FolderOpen,
   Plus,
@@ -18,10 +17,13 @@ import {
 } from 'lucide-react'
 import type { LibrarySnapshot } from '@shared/types'
 import { countSeriesByFolder } from '@shared/seriesView'
+import { parseReleaseNotes } from '@shared/releaseNotes'
+import changelogText from '../../../../CHANGELOG.md?raw'
 import { api } from '../api'
 import { cn } from '../lib/cn'
 import type { UpdateController } from '../lib/useUpdateStatus'
 import { CatStamp } from './CatStamp'
+import { ReleaseNotesDialog } from './ReleaseNotesDialog'
 import { Button } from './ui/Button'
 
 function folderName(path: string): string {
@@ -85,6 +87,7 @@ export function SettingsView(props: {
   const [closing, setClosing] = useState(false)
   const [confirmingFolder, setConfirmingFolder] = useState<string | null>(null)
   const [confirmingMissing, setConfirmingMissing] = useState(false)
+  const [notesView, setNotesView] = useState<'release' | 'changelog' | null>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
@@ -330,9 +333,18 @@ export function SettingsView(props: {
                 >
                   更新
                 </h2>
-                <span className="font-mono text-[9px] text-muted">
-                  当前版本 {updateStatus?.currentVersion ?? '…'}
-                </span>
+                <div className="flex items-baseline gap-3">
+                  <span className="font-mono text-[9px] text-muted">
+                    当前版本 {updateStatus?.currentVersion ?? '…'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setNotesView('changelog')}
+                    className="font-mono text-[9px] text-muted transition-colors hover:text-tea hover:underline underline-offset-2"
+                  >
+                    更新日志
+                  </button>
+                </div>
               </div>
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -427,14 +439,9 @@ export function SettingsView(props: {
                       <Button
                         variant="ghost"
                         className="h-8 gap-1.5 border border-line px-2.5 text-[10.5px]"
-                        onClick={() => void update.openRelease()}
+                        onClick={() => setNotesView('release')}
                       >
-                        <ExternalLink
-                          aria-hidden="true"
-                          strokeWidth={1.7}
-                          className="size-3"
-                        />
-                        打开 Release 说明
+                        更新内容
                       </Button>
                     </div>
                   </div>
@@ -527,6 +534,31 @@ export function SettingsView(props: {
                 )}
               </div>
             </section>
+
+            <ReleaseNotesDialog
+              open={notesView !== null}
+              title={notesView === 'changelog' ? '更新日志' : (latest?.tag ?? '更新内容')}
+              description={
+                notesView === 'changelog'
+                  ? `当前版本 ${updateStatus?.currentVersion ?? '…'}`
+                  : latest
+                    ? `${latest.name} · 发布于 ${formatPublishedAt(latest.publishedAt)}`
+                    : undefined
+              }
+              blocks={
+                notesView === 'changelog'
+                  ? parseReleaseNotes(changelogText)
+                  : parseReleaseNotes(latest?.notes ?? '')
+              }
+              onOpenChange={open => {
+                if (!open) setNotesView(null)
+              }}
+              footer={
+                <Button variant="ghost" className="h-8 px-2.5 text-[10.5px]" onClick={() => void update.openRelease()}>
+                  在 GitHub 打开发布页
+                </Button>
+              }
+            />
           </div>
 
           <div className="mt-auto flex items-end justify-between gap-3 border-t border-line pt-5 text-[9.5px] leading-[1.7] text-muted">
