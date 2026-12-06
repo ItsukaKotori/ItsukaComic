@@ -14,6 +14,7 @@ import { pipeline } from 'stream/promises'
 import {
   isHttpsUrl,
   isNewerVersion,
+  MAX_RELEASE_NOTES_LENGTH,
   parseChecksum,
   parseVersion,
   type UpdateDownloaded,
@@ -852,6 +853,12 @@ function parseRelease(payload: unknown): CachedUpdate {
     throw new CheckFailure('最新 Release 缺少更新文件')
   }
 
+  // Release 正文就是更新说明,太长的截断后保存
+  const notes =
+    typeof payload.body === 'string'
+      ? payload.body.slice(0, MAX_RELEASE_NOTES_LENGTH)
+      : ''
+
   return {
     version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`,
     tag,
@@ -860,6 +867,7 @@ function parseRelease(payload: unknown): CachedUpdate {
     publishedAt,
     assetName: ZIP_ASSET_NAME,
     checksumName: SHA256_ASSET_NAME,
+    notes,
     zipUrl,
     sha256Url
   }
@@ -893,7 +901,8 @@ function toPublicRelease(release: CachedUpdate): UpdateRelease {
     releaseUrl: release.releaseUrl,
     publishedAt: release.publishedAt,
     assetName: release.assetName,
-    checksumName: release.checksumName
+    checksumName: release.checksumName,
+    notes: release.notes
   }
 }
 

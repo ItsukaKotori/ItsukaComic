@@ -15,6 +15,7 @@ const release: CachedUpdate = {
   publishedAt: '2026-12-01T00:00:00.000Z',
   assetName: 'ItsukaComic-0.4.0-arm64.dmg',
   checksumName: 'ItsukaComic-0.4.0-arm64.dmg.sha256',
+  notes: '',
   zipUrl:
     'https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.4.0/update.zip',
   sha256Url:
@@ -167,6 +168,46 @@ describe('UpdateStateStore', () => {
       lastCheckAt: null,
       latest: release
     })
+  })
+
+  it('keeps the notes of a cached release', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        autoCheck: true,
+        lastCheckAt: null,
+        latest: { ...release, notes: '## 更新内容\n\n- 一项' }
+      })
+    )
+    expect(store().get().latest?.notes).toBe('## 更新内容\n\n- 一项')
+  })
+
+  it('treats a cached release without notes as empty notes', () => {
+    const { notes: _notes, ...withoutNotes } = release
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        autoCheck: true,
+        lastCheckAt: null,
+        latest: withoutNotes
+      })
+    )
+    expect(store().get().latest?.notes).toBe('')
+  })
+
+  it('caps the notes of a cached release', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        autoCheck: true,
+        lastCheckAt: null,
+        latest: { ...release, notes: 'x'.repeat(25000) }
+      })
+    )
+    expect(store().get().latest?.notes).toHaveLength(20000)
   })
 
   it('keeps other fields when latest is invalid', () => {

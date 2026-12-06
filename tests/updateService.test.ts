@@ -42,7 +42,8 @@ const REFRESHED_PUBLIC_RELEASE = {
   releaseUrl: REFRESHED_RELEASE_URL,
   publishedAt: '2026-12-01T08:00:00Z',
   assetName: ZIP_NAME,
-  checksumName: SHA_NAME
+  checksumName: SHA_NAME,
+  notes: ''
 }
 
 const ZIP_BYTES = Buffer.from(
@@ -59,11 +60,13 @@ const PUBLIC_RELEASE = {
   releaseUrl: RELEASE_URL,
   publishedAt: '2026-11-30T08:00:00Z',
   assetName: ZIP_NAME,
-  checksumName: SHA_NAME
+  checksumName: SHA_NAME,
+  notes: ''
 }
 
 const CACHED_RELEASE: CachedUpdate = {
   ...PUBLIC_RELEASE,
+  notes: '',
   zipUrl: ZIP_URL,
   sha256Url: SHA_URL
 }
@@ -474,6 +477,26 @@ describe('UpdateService.check', () => {
     expect(status.phase).toBe('available')
     expect(reentered).toHaveLength(2)
     expect(reentered[1]).toBe(first)
+  })
+
+  it('captures the release body as notes', async () => {
+    const body = ['# ItsukaComic 0.3.2', '', '- 第一项', '- 第二项'].join('\n')
+    const { impl } = fakeFetch(jsonResponse(releasePayload({ body })))
+    const service = makeService(impl)
+
+    const status = await service.check()
+
+    expect(status.latest?.notes).toBe(body)
+  })
+
+  it('caps very long release bodies', async () => {
+    const body = 'x'.repeat(25000)
+    const { impl } = fakeFetch(jsonResponse(releasePayload({ body })))
+    const service = makeService(impl)
+
+    const status = await service.check()
+
+    expect(status.latest?.notes).toHaveLength(20000)
   })
 })
 

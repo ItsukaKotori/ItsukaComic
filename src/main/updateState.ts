@@ -7,7 +7,11 @@ import {
   writeFileSync
 } from 'fs'
 import { dirname } from 'path'
-import { isHttpsUrl, type UpdateRelease } from '@shared/update'
+import {
+  isHttpsUrl,
+  MAX_RELEASE_NOTES_LENGTH,
+  type UpdateRelease
+} from '@shared/update'
 
 export interface CachedUpdate extends UpdateRelease {
   zipUrl: string
@@ -162,6 +166,11 @@ function sanitizeCachedUpdate(value: unknown): CachedUpdate | null {
     publishedAt: strings.publishedAt,
     assetName: strings.assetName,
     checksumName: strings.checksumName,
+    // 老版本写下的缓存没有这一项,当作空更新说明
+    notes:
+      typeof value.notes === 'string'
+        ? value.notes.slice(0, MAX_RELEASE_NOTES_LENGTH)
+        : '',
     zipUrl: strings.zipUrl,
     sha256Url: strings.sha256Url
   }

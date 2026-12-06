@@ -179,7 +179,8 @@ describe('update IPC', () => {
         releaseUrl: 'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.1',
         publishedAt: '2026-11-30T08:00:00Z',
         assetName: 'ItsukaComic-mac-arm64.zip',
-        checksumName: 'ItsukaComic-mac-arm64.zip.sha256'
+        checksumName: 'ItsukaComic-mac-arm64.zip.sha256',
+        notes: ''
       }
     }
     emit(status)

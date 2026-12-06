@@ -99,7 +99,8 @@ describe('update status types', () => {
       releaseUrl: 'https://example.com/releases/v0.4.0',
       publishedAt: '2026-12-04T00:00:00Z',
       assetName: 'ItsukaComic.zip',
-      checksumName: 'ItsukaComic.zip.sha256'
+      checksumName: 'ItsukaComic.zip.sha256',
+      notes: ''
     }
     const status: UpdateStatus = {
       phase: 'available',

@@ -15,6 +15,8 @@ export interface UpdateRelease {
   publishedAt: string
   assetName: string
   checksumName: string
+  /** Release 正文(更新说明),用于在应用内显示 */
+  notes: string
 }
 
 export interface UpdateDownloadProgress {
@@ -39,6 +41,9 @@ export interface UpdateStatus {
 }
 
 const VERSION_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/
+
+/** Release 正文的长度上限:抓取和缓存时都截断,状态文件才不会变大 */
+export const MAX_RELEASE_NOTES_LENGTH = 20000
 
 export function parseVersion(value: string): [number, number, number] | null {
   const match = VERSION_PATTERN.exec(value)
