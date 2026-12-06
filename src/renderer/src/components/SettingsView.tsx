@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent
+} from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   Download,
@@ -80,7 +87,7 @@ export function SettingsView(props: {
   const [confirmingMissing, setConfirmingMissing] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
-  const focusInsideRef = useRef(false)
+  const lastFocusedRef = useRef<HTMLElement | null>(null)
 
   const counts = useMemo(
     () => countSeriesByFolder(snapshot?.series ?? [], folders),
@@ -97,21 +104,33 @@ export function SettingsView(props: {
     }
   }, [])
 
+  // 记录更新区里最后获得焦点的控件,状态切换导致它消失时把焦点接回来
+  const trackFocus = (event: FocusEvent<HTMLDivElement>): void => {
+    lastFocusedRef.current = event.target instanceof HTMLElement ? event.target : null
+  }
+
   useLayoutEffect(() => {
     const root = statusRef.current
     if (!root) return
     const active = document.activeElement
-    if (active instanceof HTMLElement && root.contains(active)) {
-      focusInsideRef.current = true
+    if (active instanceof HTMLElement && root.contains(active)) return
+    // 焦点被用户移到了更新区之外的其它控件:不再接管
+    if (active instanceof HTMLElement && active !== document.body) {
+      lastFocusedRef.current = null
       return
     }
-    if (!focusInsideRef.current) return
-    // 焦点原本落在更新区,状态切换后按钮被卸载导致焦点掉回 body:
-    // 把焦点交给区内下一个可用按钮
+    const last = lastFocusedRef.current
+    if (!last) return
+    const gone =
+      !last.isConnected || (last instanceof HTMLButtonElement && last.disabled)
+    if (!gone) return
+    // 上次聚焦的控件被卸载或禁用(取消/重试/下载后卡片重建):
+    // 交给区内下一个可用按钮;暂时没有可用的就保留记录,等结果卡片出现再接管
     const next = root.querySelector<HTMLButtonElement>('button:not([disabled])')
-    if (!next) return
-    focusInsideRef.current = false
-    next.focus()
+    if (next) {
+      lastFocusedRef.current = null
+      next.focus()
+    }
   }, [updateStatus])
 
   function requestClose(): void {
@@ -365,7 +384,11 @@ export function SettingsView(props: {
                 </Button>
               </div>
 
-              <div ref={statusRef} className="mt-3 space-y-2.5">
+              <div
+                ref={statusRef}
+                className="mt-3 space-y-2.5"
+                onFocus={trackFocus}
+              >
                 <span role="status" aria-live="polite" className="sr-only">
                   {liveMessage}
                 </span>
