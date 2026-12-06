@@ -57,6 +57,24 @@ export function SettingsView(props: {
     progress && progress.total !== null && progress.total > 0
       ? Math.min(100, Math.round((progress.received / progress.total) * 100))
       : null
+  // 只播报阶段变化,不播报下载百分比:进度每秒变化多次,会淹没屏幕阅读器。
+  const liveMessage = ((): string => {
+    if (updateStatus?.error) return updateStatus.error
+    switch (updateStatus?.phase) {
+      case 'checking':
+        return '正在检查更新'
+      case 'up-to-date':
+        return '当前已是最新版本'
+      case 'available':
+        return latest ? `发现新版本 ${latest.tag}` : ''
+      case 'downloading':
+        return '正在下载更新'
+      case 'downloaded':
+        return downloaded ? `已下载 ${downloaded.tag}` : '更新已下载'
+      default:
+        return ''
+    }
+  })()
   const [closing, setClosing] = useState(false)
   const [confirmingFolder, setConfirmingFolder] = useState<string | null>(null)
   const [confirmingMissing, setConfirmingMissing] = useState(false)
@@ -320,7 +338,11 @@ export function SettingsView(props: {
                 </Button>
               </div>
 
-              <div aria-live="polite" className="mt-3 space-y-2.5">
+              <div className="mt-3 space-y-2.5">
+                <span role="status" aria-live="polite" className="sr-only">
+                  {liveMessage}
+                </span>
+
                 {updateStatus?.phase === 'up-to-date' && (
                   <p className="text-[10.5px] text-muted">当前已是最新版本</p>
                 )}
@@ -382,7 +404,14 @@ export function SettingsView(props: {
                         取消
                       </button>
                     </div>
-                    <div className="mt-2 h-1 overflow-hidden rounded-full bg-line">
+                    <div
+                      role="progressbar"
+                      aria-label="更新下载进度"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={downloadPercent ?? undefined}
+                      className="mt-2 h-1 overflow-hidden rounded-full bg-line"
+                    >
                       <div
                         className={cn(
                           'h-full rounded-full bg-tea transition-[width] duration-200',
@@ -408,7 +437,10 @@ export function SettingsView(props: {
                   <div className="rounded-[3px] border border-line bg-paper-3 px-3 py-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10.5px] font-medium text-ink">
-                        已下载并校验
+                        已下载并校验{' '}
+                        <strong className="font-semibold text-tea">
+                          {downloaded.tag}
+                        </strong>
                       </span>
                       <Button
                         variant="ghost"
