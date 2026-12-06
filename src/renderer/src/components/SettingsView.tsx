@@ -560,7 +560,7 @@ export function SettingsView(props: {
               }}
               footer={
                 <Button variant="ghost" className="h-8 px-2.5 text-[10.5px]" onClick={() => void update.openRelease()}>
-                  在 GitHub 打开发布页
+                  {notesView === 'changelog' ? '在 GitHub 查看 Release 页面' : '在 GitHub 打开发布页'}
                 </Button>
               }
             />

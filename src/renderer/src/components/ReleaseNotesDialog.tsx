@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { NoteBlock, NoteInline } from '@shared/releaseNotes'
+import { parseNoteInline, type NoteBlock, type NoteInline } from '@shared/releaseNotes'
 import { cn } from '../lib/cn'
 import { Button } from './ui/Button'
 
@@ -43,17 +43,19 @@ function renderInline(inline: NoteInline[], muted: boolean): ReactNode[] {
 function renderBlock(block: NoteBlock, key: number): JSX.Element | null {
   switch (block.type) {
     case 'heading': {
+      // 标题里的行内标记(粗体、代码)也按文字渲染,不露出星号
+      const inline = renderInline(parseNoteInline(block.text), false)
       // 三级标题是小节标题,用小一号字;其余按二级标题显示
       if (block.level === 3) {
         return (
           <h4 key={key} className="text-[12.5px] font-semibold text-ink-2 mt-4 first:mt-0">
-            {block.text}
+            {inline}
           </h4>
         )
       }
       return (
         <h3 key={key} className="font-display text-[16px] font-semibold tracking-[.04em] text-ink mt-5 first:mt-0">
-          {block.text}
+          {inline}
         </h3>
       )
     }
