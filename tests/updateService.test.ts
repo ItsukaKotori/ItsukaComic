@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'crypto'
 import {
   existsSync,
@@ -1549,5 +1549,80 @@ describe('UpdateService.download', () => {
     expect(existsSync(finalFile)).toBe(true)
     expect(service.getStatus().phase).toBe('idle')
     expect(calls).toHaveLength(0)
+  })
+})
+
+function trackedResponse(status: number): {
+  response: Response
+  cancel: ReturnType<typeof vi.fn>
+} {
+  const cancel = vi.fn()
+  const body = new ReadableStream<Uint8Array>({
+    start() {},
+    cancel
+  })
+  return { response: new Response(body, { status }), cancel }
+}
+
+async function flush(): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
+
+describe('UpdateService response cleanup', () => {
+  it('cancels the body of a failed release lookup', async () => {
+    const { response, cancel } = trackedResponse(503)
+    const { impl } = fakeFetch(response)
+    const service = makeService(impl)
+
+    const status = await service.check()
+    await flush()
+
+    expect(status.error).toBe('GitHub 返回 HTTP 503')
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the body of a missing checksum and of a missing zip', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const checksum = trackedResponse(404)
+    const refreshed = jsonResponse(refreshedPayload())
+    const zip = trackedResponse(404)
+    // 顺序:旧校验 404 → 重新取 release → 新校验成功 → zip 404
+    const { impl } = fakeFetch(
+      checksum.response,
+      refreshed,
+      checksumResponse(ZIP_BYTES),
+      zip.response
+    )
+    const service = makeService(impl)
+
+    const status = await service.download()
+    await flush()
+
+    expect(status.error).toBe('更新文件已失效，请重新检查更新')
+    expect(checksum.cancel).toHaveBeenCalledTimes(1)
+    expect(zip.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the body of a failed zip response', async () => {
+    writeState({ latest: CACHED_RELEASE })
+    const zip = trackedResponse(500)
+    const { impl } = fakeFetch(checksumResponse(ZIP_BYTES), zip.response)
+    const service = makeService(impl)
+
+    const status = await service.download()
+    await flush()
+
+    expect(status.error).toBe('GitHub 返回 HTTP 500')
+    expect(zip.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not throw when a failed response has no body', async () => {
+    const { impl } = fakeFetch(new Response(null, { status: 500 }))
+    const service = makeService(impl)
+
+    const status = await service.check()
+    await flush()
+
+    expect(status.error).toBe('GitHub 返回 HTTP 500')
   })
 })

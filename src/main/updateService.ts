@@ -251,6 +251,7 @@ export class UpdateService {
     }
 
     if (!response.ok) {
+      discardBody(response)
       throw new CheckFailure(`GitHub 返回 HTTP ${response.status}`)
     }
 
@@ -430,6 +431,7 @@ export class UpdateService {
     }
 
     if (response.status === 404) {
+      discardBody(response)
       if (refreshedOnce) {
         return this.finishDownloadStale(partPath)
       }
@@ -496,11 +498,13 @@ export class UpdateService {
       }
 
       if (response.status === 404) {
+        discardBody(response)
         return this.finishDownloadStale(partPath)
       }
     }
 
     if (!response.ok) {
+      discardBody(response)
       return this.finishDownloadFailure(
         `GitHub 返回 HTTP ${response.status}`,
         partPath
@@ -608,6 +612,7 @@ export class UpdateService {
     }
 
     if (!response.ok) {
+      discardBody(response)
       if (response.status === 404) {
         throw new DownloadAssetMissing('更新文件已失效，请重新检查更新')
       }
@@ -766,6 +771,15 @@ export class UpdateService {
         // A broken listener must not prevent other listeners from running.
       }
     }
+  }
+}
+
+/** 响应体不再使用时立刻取消,避免连接悬着 */
+function discardBody(response: Response): void {
+  try {
+    void response.body?.cancel().catch(() => {})
+  } catch {
+    // 取消失败不影响结果
   }
 }
 
