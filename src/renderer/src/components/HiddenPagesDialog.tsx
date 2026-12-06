@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState, type MouseEvent } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { EyeOff, X } from 'lucide-react'
 import type { HiddenPage } from '@shared/hiddenPages'
@@ -26,15 +26,27 @@ export function HiddenPagesDialog(props: {
 }) {
   const { open, hiddenPages, onRestore, onRestoreAll, onOpenChange } = props
   const [busy, setBusy] = useState(false)
+  const restoreAllRef = useRef<HTMLButtonElement>(null)
 
-  async function restore(pageRef: string): Promise<void> {
+  async function restore(
+    event: MouseEvent<HTMLButtonElement>,
+    pageRef: string
+  ): Promise<void> {
     if (busy) return
+    // 行会在恢复后消失:先记下焦点应该去哪里
+    const row = event.currentTarget.closest('li')
+    const sibling =
+      row?.nextElementSibling ?? row?.previousElementSibling ?? null
+    const next =
+      sibling?.querySelector<HTMLButtonElement>('button:not([disabled])') ??
+      restoreAllRef.current
     setBusy(true)
     try {
       await onRestore(pageRef)
     } finally {
       setBusy(false)
     }
+    if (next?.isConnected) next.focus()
   }
 
   async function restoreAll(): Promise<void> {
@@ -106,7 +118,7 @@ export function HiddenPagesDialog(props: {
                       variant="primary"
                       className="h-7 flex-none px-3 text-[10.5px]"
                       disabled={busy}
-                      onClick={() => void restore(page.pageRef)}
+                      onClick={event => void restore(event, page.pageRef)}
                     >
                       恢复
                     </Button>
@@ -123,6 +135,7 @@ export function HiddenPagesDialog(props: {
               </span>
               <button
                 type="button"
+                ref={restoreAllRef}
                 disabled={busy || hiddenPages.length === 0}
                 onClick={() => void restoreAll()}
                 className="flex-none text-[10.5px] text-tea transition-colors hover:text-tea-hi disabled:pointer-events-none disabled:opacity-50"
