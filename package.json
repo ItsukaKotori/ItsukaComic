@@ -1,7 +1,7 @@
 {
   "name": "itsuka-comic",
   "productName": "ItsukaComic",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "macOS 漫画与文档阅读器",
   "private": true,
   "license": "MIT",
