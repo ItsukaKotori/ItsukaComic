@@ -558,6 +558,27 @@ describe('restorePages', () => {
       reason: 'not-found'
     })
   })
+
+  it('中途失败时回滚,隐藏行保持不变', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+
+    const db = new DatabaseSync(dbFile)
+    db.exec(
+      `CREATE TRIGGER fail_recompute BEFORE UPDATE ON comics
+       BEGIN SELECT RAISE(ABORT, 'boom'); END;`
+    )
+    db.close()
+
+    expect(() => store.restorePages(volume, ['/r/A/3.webp'], 0)).toThrow(/boom/)
+    expect(readHiddenRefs()).toEqual(['/r/A/3.webp'])
+
+    const cleanup = new DatabaseSync(dbFile)
+    cleanup.exec('DROP TRIGGER fail_recompute')
+    cleanup.close()
+
+    expect(store.restorePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+    expect(readHiddenRefs()).toEqual([])
+  })
 })
 
 describe('restoreAllHiddenPages', () => {
