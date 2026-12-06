@@ -1610,6 +1610,67 @@ describe('series identity and path remap', () => {
     store.close()
   })
 
+  it('moves hidden rows of volumes omitted from a partial remap to the expected path', () => {
+    const fsRoot = makeTempRoot()
+    const oldSeries = makeDir(fsRoot, 'old/Series')
+    const oldVol1 = makeComicDir(oldSeries, 'Vol 1', ['1.webp'])
+    const oldVol2 = makeComicDir(oldSeries, 'Vol 2', ['1.webp', '2.webp'])
+    const store = new LibraryStore(join(fsRoot, 'library.sqlite'))
+    store.applyScan(
+      [
+        scanned(oldVol1, [join(oldVol1, '1.webp')], oldSeries),
+        scanned(
+          oldVol2,
+          [join(oldVol2, '1.webp'), join(oldVol2, '2.webp')],
+          oldSeries
+        )
+      ],
+      [fsRoot]
+    )
+    expect(store.hidePages(oldVol2, [join(oldVol2, '2.webp')], 0).ok).toBe(true)
+    const hiddenAt = store.getHiddenPages(oldVol2)[0].hiddenAt
+
+    const newSeries = join(makeDir(fsRoot, 'new'), 'Series')
+    renameSync(oldSeries, newSeries)
+    const newVol1 = join(newSeries, 'Vol 1')
+    const newVol2 = join(newSeries, 'Vol 2')
+
+    // 扫描只看到 Vol 1:Vol 2 没有新匹配,但隐藏行必须跟着走到预期路径
+    store.remapSeriesPaths(oldSeries, newSeries, [
+      scanned(newVol1, [join(newVol1, '1.webp')], newSeries)
+    ])
+
+    expect(
+      store.getHiddenPages(newVol2).map(page => ({
+        pageRef: page.pageRef,
+        originalIndex: page.originalIndex,
+        hiddenAt: page.hiddenAt
+      }))
+    ).toEqual([
+      {
+        pageRef: join(newVol2, '2.webp'),
+        originalIndex: 1,
+        hiddenAt
+      }
+    ])
+    expect(store.getHiddenPages(oldVol2)).toEqual([])
+
+    // 下一次扫描采用这个卷之后,隐藏状态仍在
+    store.applyScan(
+      [
+        scanned(
+          newVol2,
+          [join(newVol2, '1.webp'), join(newVol2, '2.webp')],
+          newSeries
+        )
+      ],
+      [fsRoot]
+    )
+    expect(store.getHiddenPages(newVol2).map(page => page.pageRef)).toEqual([
+      join(newVol2, '2.webp')
+    ])
+  })
+
   it('rewrites PDF page refs when the series folder moves', () => {
     const fsRoot = makeTempRoot()
     const oldSeries = makeDir(fsRoot, 'old/Series')
