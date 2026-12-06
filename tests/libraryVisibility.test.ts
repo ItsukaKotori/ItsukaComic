@@ -693,3 +693,27 @@ describe('applyScan 隐藏页维护', () => {
     expect(store.getSnapshot().comics[0].pageCount).toBe(0)
   })
 })
+
+describe('getBookmarks 读取', () => {
+  it('页索引越界的损坏书签在读取时被丢弃', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+
+    const db = new DatabaseSync(dbFile)
+    db.prepare(
+      `INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
+       VALUES (?, 99, NULL, NULL, ?)`
+    ).run(volume, HIDDEN_AT)
+    db.close()
+
+    expect(store.getBookmarks(volume)).toEqual([])
+    expect(store.getPageState(volume)!.bookmarks).toEqual([])
+  })
+
+  it('正常书签仍按可见序返回', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp'], 0).ok).toBe(true)
+    store.toggleBookmark(volume, 3) // 可见 3 → 原始 4(5.webp)
+
+    expect(store.getBookmarks(volume).map(item => item.pageIndex)).toEqual([3])
+    expect(store.getPageState(volume)!.bookmarks.map(item => item.pageIndex)).toEqual([3])
+  })
+})

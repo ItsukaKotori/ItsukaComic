@@ -1184,7 +1184,11 @@ export class LibraryStore {
         : visibleIndexForRaw(pages, hiddenRefs, row.last_page_index),
       progress: row.progress,
       isFinished: row.is_finished === 1,
-      bookmarks: this.getBookmarks(folderPath),
+      bookmarks: this.visibleBookmarks(
+        pages,
+        hiddenRefs,
+        this.loadBookmarkRows(folderPath)
+      ),
       hiddenPages: this.hiddenPageList(pages, hiddenRefs, hiddenAt)
     }
   }
@@ -1800,7 +1804,8 @@ export class LibraryStore {
       )
   }
 
-  getBookmarks(folderPath: string): Bookmark[] {
+  /** 某一卷的书签行,按页序(locator 书签在前) */
+  private loadBookmarkRows(folderPath: string): Bookmark[] {
     const rows = this.db
       .prepare(
         `SELECT id, page_index, locator, label, created_at
@@ -1814,31 +1819,50 @@ export class LibraryStore {
       label: string | null
       created_at: string
     }[]
-    const bookmarks: Bookmark[] = rows.map(row => ({
+    return rows.map(row => ({
       id: row.id,
       pageIndex: row.page_index,
       locator: row.locator,
       label: row.label,
       createdAt: row.created_at
     }))
-    const { hiddenRefs } = this.loadHiddenPages(folderPath)
-    if (hiddenRefs.size === 0) return bookmarks
-    const pages = this.loadPageRefs(folderPath)
+  }
+
+  /**
+   * 把书签行换算成可见序:
+   * - 没有隐藏页时原样返回,不做页查询;
+   * - locator 书签(文本 EPUB)原样通过;
+   * - 页书签映射到可见序;落在隐藏页上的丢弃,
+   *   页索引越界的损坏书签也丢弃,不被夹到别的页上。
+   */
+  private visibleBookmarks(
+    pages: readonly string[],
+    hiddenRefs: ReadonlySet<string>,
+    rows: Bookmark[]
+  ): Bookmark[] {
+    if (hiddenRefs.size === 0) return rows
     const result: Bookmark[] = []
-    for (const bookmark of bookmarks) {
-      // locator 书签(文本 EPUB)原样通过;页书签映射到可见序,隐藏页上的丢弃
+    for (const bookmark of rows) {
       if (bookmark.locator !== null) {
         result.push(bookmark)
         continue
       }
       const ref = pages[bookmark.pageIndex]
-      if (ref !== undefined && hiddenRefs.has(ref)) continue
+      if (ref === undefined) continue
+      if (hiddenRefs.has(ref)) continue
       result.push({
         ...bookmark,
         pageIndex: visibleIndexForRaw(pages, hiddenRefs, bookmark.pageIndex)
       })
     }
     return result
+  }
+
+  getBookmarks(folderPath: string): Bookmark[] {
+    const rows = this.loadBookmarkRows(folderPath)
+    const { hiddenRefs } = this.loadHiddenPages(folderPath)
+    if (hiddenRefs.size === 0) return rows
+    return this.visibleBookmarks(this.loadPageRefs(folderPath), hiddenRefs, rows)
   }
 
   /**
