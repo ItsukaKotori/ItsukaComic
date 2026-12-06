@@ -514,6 +514,7 @@ export function ReaderView(props: {
     const index = clampPageIndex(target, total)
     if (mode === 'scroll') {
       virtuosoRef.current?.scrollToIndex({ index, align: 'start' })
+      requestAnimationFrame(() => paintProgress(false, true))
       pageIndexRef.current = index
       endIndexRef.current = index
       setPageIndex(index)
@@ -1143,6 +1144,9 @@ export function ReaderView(props: {
             endIndexRef.current = range.endIndex
             requestAnimationFrame(() => paintProgress(false, true))
             scheduleSave()
+          }}
+          totalListHeightChanged={() => {
+            requestAnimationFrame(() => paintProgress(false, true))
           }}
         />
       ) : pagedLayout ? (
