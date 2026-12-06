@@ -118,13 +118,13 @@ jobs:
             codesign --verify --deep --strict --verbose=2 ItsukaComic.app
             rm -f ItsukaComic-notarize.zip
             cd ../..
-            npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app
+            npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app --publish never
           else
             CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
             codesign --force --deep --sign - --timestamp=none dist/mac-arm64/ItsukaComic.app
             codesign --verify --deep --strict --verbose=2 dist/mac-arm64/ItsukaComic.app
             # 用已签名的应用包打 dmg;--prepackaged 不会再签名或重新打包
-            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app
+            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app --publish never
           fi
 
           # 侧车文件只放裸文件名,用户在下载目录里就能直接 shasum -c

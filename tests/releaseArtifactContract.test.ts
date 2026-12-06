@@ -18,9 +18,19 @@ describe('release artifact contract', () => {
 
   it('uploads and publishes the dmg and its sidecar, never a zip', () => {
     const workflow = read('.github/workflows/build.yml')
-    expect(workflow).toContain('dist/ItsukaComic-mac-arm64.dmg')
-    expect(workflow).toContain('dist/ItsukaComic-mac-arm64.dmg.sha256')
+    expect(workflow).toContain('dist/ItsukaComic-mac-arm64.dmg\n')
+    expect(workflow).toContain('dist/ItsukaComic-mac-arm64.dmg.sha256\n')
     expect(workflow).not.toContain('ItsukaComic-mac-arm64.zip')
+  })
+
+  it('never lets electron-builder publish; the workflow publishes the release itself', () => {
+    // 标签触发的隐式发布找不到 GH_TOKEN 会让打包失败
+    const workflow = read('.github/workflows/build.yml')
+    const dmgCommands = workflow
+      .split('\n')
+      .filter(line => line.includes('electron-builder --mac dmg'))
+    expect(dmgCommands).toHaveLength(2)
+    for (const command of dmgCommands) expect(command).toContain('--publish never')
   })
 
   it('has the updater resolve the same asset name', () => {
