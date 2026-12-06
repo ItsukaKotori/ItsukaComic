@@ -3412,3 +3412,30 @@ describe('hidden pages across scan and relink', () => {
     store.close()
   })
 })
+
+describe('newer schema versions', () => {
+  it('refuses a database from a newer app, asks for an upgrade, and leaves the file alone', () => {
+    const raw = new DatabaseSync(dbFile)
+    raw.exec('PRAGMA user_version = 99')
+    raw.close()
+
+    let thrown: unknown
+    try {
+      new LibraryStore(dbFile)
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(Error)
+    const message = (thrown as Error).message
+    expect(message).toMatch(/unsupported database version 99/)
+    expect(message).toMatch(/升级/)
+
+    const check = new DatabaseSync(dbFile)
+    expect(
+      (check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+    ).toBe(99)
+    check.close()
+    expect(readdirSync(root).some(name => name.includes('corrupt'))).toBe(false)
+  })
+})

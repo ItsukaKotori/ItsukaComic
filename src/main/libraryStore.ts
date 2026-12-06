@@ -306,8 +306,14 @@ export class LibraryStore {
     this.db.exec('PRAGMA foreign_keys = ON')
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA busy_timeout = 5000')
-    this.initSchema(legacyJsonPath)
-    this.rebuildKnownImages()
+    try {
+      this.initSchema(legacyJsonPath)
+      this.rebuildKnownImages()
+    } catch (error) {
+      // 拒绝打开或迁移失败时先关掉连接,不留下打开的句柄
+      this.db.close()
+      throw error
+    }
   }
 
   private openDatabase(path: string): DatabaseSync {
@@ -431,7 +437,9 @@ export class LibraryStore {
     const version = this.schemaVersion()
     if (version === SCHEMA_VERSION) return
     if (version > SCHEMA_VERSION) {
-      throw new Error(`unsupported database version ${version}`)
+      throw new Error(
+        `unsupported database version ${version}：书库由更新版本的 ItsukaComic 创建，请升级应用后再打开`
+      )
     }
 
     if (version > 0 && version < 6) this.backupBeforeV6()
