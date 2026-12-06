@@ -131,7 +131,8 @@ describe('raw↔visible 往返', () => {
               pages,
               hiddenRefs,
               visibleIndexForRaw(pages, hiddenRefs, raw)
-            )
+            ),
+            JSON.stringify({ size, hidden, raw })
           ).toBe(raw)
         })
 
@@ -141,7 +142,8 @@ describe('raw↔visible 往返', () => {
               pages,
               hiddenRefs,
               rawIndexForVisible(pages, hiddenRefs, visible)
-            )
+            ),
+            JSON.stringify({ size, hidden, visible })
           ).toBe(visible)
         }
       }

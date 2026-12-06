@@ -1669,6 +1669,7 @@ describe('series identity and path remap', () => {
     expect(store.getHiddenPages(newVol2).map(page => page.pageRef)).toEqual([
       join(newVol2, '2.webp')
     ])
+    store.close()
   })
 
   it('rewrites PDF page refs when the series folder moves', () => {
