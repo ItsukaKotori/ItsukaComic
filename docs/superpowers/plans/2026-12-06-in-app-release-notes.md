@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Show the release notes inside the app instead of only offering a link to the GitHub Release page, and show the bundled changelog for the installed version.
+**Goal:** Show the release notes inside the app instead of only offering a link to the GitHub Release page, and show the bundled changelog.
 
 **Architecture:** The update service captures the Release body (the same Markdown the release workflow uploads from `docs/releases/<tag>.md`) and carries it through the cached update state to the renderer. A shared, dependency-free Markdown-subset parser turns that text into a small block list (headings, paragraphs, quotes, bullet/numbered lists, code fences, inline code/bold) that a new dialog renders in the app's visual language. The settings panel gets a「更新内容」action (notes of the available release) and a「更新日志」action (the bundled `CHANGELOG.md`), both shown in the same dialog.
 

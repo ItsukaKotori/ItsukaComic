@@ -25,10 +25,11 @@
 ## Review Focus
 
 - A failure **before** `app.whenReady()` resolves (the data directory cannot be created): the report hook must wait for ready and still show the styled window; only a broken window falls back to the native box. Manual check 3 in Task 4.
-- `Cmd+Q` while the error window is up must exit with `1`, not `0`: `before-quit` is intercepted. Manual check 2 in Task 4 and the handler in Task 4 Step 2.
+- `Cmd+Q` while the error window is up must exit with `1`, not `0`: `before-quit` is intercepted (handler in Task 4 Step 2; it cannot be driven from the background, so it is verified by code reading).
 - Closing the window with the red traffic light races `window-all-closed` (`app.quit()` would exit `0`): the failure flag makes that path release and exit `1` as well. Manual check 1 in Task 4.
 - An error message containing `<` or `"` must not be able to inject markup into the page. Pinned in Task 1.
-- A failure after the main window exists (for example `registerIpc` throws): the main window stays behind the error window and is closed by `app.exit(1)` after dismissal. Manual check 4 in Task 4.
+- A failure after the main window exists (for example `registerIpc` throws): the main window stays behind the error window and is closed by `app.exit(1)` after dismissal. Verified by code reading (the same report → release → exit path as the other cases).
+- A page that fails to load must fall back to the native box: the window promise rejects before the window is destroyed. Pinned by the fake-`BrowserWindow` test in Task 2.
 
 ---
 
@@ -196,6 +197,8 @@ git commit -m "feat: render a self-contained startup error page"
 - Consumes: `renderStartupErrorPage` from Task 1.
 - Produces:
 ```ts
+export type StartupErrorAction = 'open-data-dir' | 'quit'
+export function resolveStartupErrorAction(url: string): StartupErrorAction | null
 export interface StartupErrorWindowOptions {
   message: string
   dataDir: string
@@ -203,7 +206,7 @@ export interface StartupErrorWindowOptions {
 }
 export function showStartupErrorWindow(options: StartupErrorWindowOptions): Promise<void>
 ```
-- The promise resolves when the window has closed; it rejects when the page could not be loaded (the window is destroyed first).
+- The promise resolves when the window has closed; it rejects when the page could not be loaded (the rejection is delivered before the window is destroyed, so a synchronous `closed` event cannot win the race). `resolveStartupErrorAction` is the pure dispatch the `will-navigate` handler relies on; both are pinned in `tests/startupErrorWindow.test.ts` (the window with a fake `BrowserWindow` whose `destroy()` emits `closed` synchronously).
 
 - [ ] **Step 1: Implement `src/main/startupErrorWindow.ts`**
 
@@ -537,7 +540,9 @@ git commit -m "feat: show startup failures in an app-styled window"
 
 - [ ] **Step 5: Manual acceptance (needs a GUI; the controller runs it with a v99 database and records each result)**
 
-1. Red traffic light: launch the built app with a `user_version = 99` library — the styled window appears (paper background, kicker `ITSUKACOMIC`, title「无法启动」, the message in a mono block, 「数据目录：…」, two buttons); closing it with the red traffic light ends the process with exit code `1`.
-2. 「退出」action: same setup, click「退出」— exit code `1`.
-3. Failure before ready: `ITSUKA_DATA_DIR` pointing under a regular file (the directory cannot be created) — the same styled window appears and exits `1`.
-4. Fallback: not reproducible without breaking the window; verified by code reading only (the native box text is unchanged).
+1. Red traffic light: launch the built app with a `user_version = 99` library — the styled window appears (paper background, kicker `ITSUKACOMIC`, title「无法启动」, the message in a mono block, 「数据目录：…」, two buttons); closing it with the red traffic light ends the process with exit code `1`. Verified.
+2. 「退出」action: same setup, click「退出」— exit code `1`. Verified.
+3. Failure before ready: `ITSUKA_DATA_DIR` pointing under a regular file (the directory cannot be created) — the same styled window appears (showing the `ENOTDIR` message) and exits `1`. Verified.
+4. 「打开数据目录」 opens the data directory in Finder (or the nearest existing ancestor when it was never created). Verified.
+5. `Cmd+Q` while the window is up, and a failure after the main window exists: cannot be driven from the background; verified by code reading (the `before-quit` handler and the shared report → release → exit path).
+6. Fallback: pinned by the fake-`BrowserWindow` test in Task 2 — the window promise rejects before the window is destroyed, so `dialog.showErrorBox` runs; its text is unchanged.
