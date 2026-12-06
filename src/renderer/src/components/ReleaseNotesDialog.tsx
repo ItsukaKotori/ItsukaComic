@@ -7,7 +7,7 @@ import { Button } from './ui/Button'
 
 /**
  * 行内内容:纯文本、粗体和行内代码,都按文字渲染。
- * 引用里的文字跟随容体的灰色,所以 muted 时不给文字上色。
+ * muted 表示文字不单独上色,跟随容器的颜色:引用是容器的灰色,标题是标题自己的墨色。
  */
 function renderInline(inline: NoteInline[], muted: boolean): ReactNode[] {
   return inline.map((node, index) => {
@@ -43,8 +43,9 @@ function renderInline(inline: NoteInline[], muted: boolean): ReactNode[] {
 function renderBlock(block: NoteBlock, key: number): JSX.Element | null {
   switch (block.type) {
     case 'heading': {
-      // 标题里的行内标记(粗体、代码)也按文字渲染,不露出星号
-      const inline = renderInline(parseNoteInline(block.text), false)
+      // 标题里的行内标记(粗体、代码)也按文字渲染,不露出星号;
+      // 文字跟随标题自己的墨色,不套正文的灰色
+      const inline = renderInline(parseNoteInline(block.text), true)
       // 三级标题是小节标题,用小一号字;其余按二级标题显示
       if (block.level === 3) {
         return (

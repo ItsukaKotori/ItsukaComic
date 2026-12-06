@@ -1,9 +1,39 @@
 import { describe, expect, it, vi } from 'vitest'
 
-// 只测纯函数:Electron 换成空壳,不在运行时加载
-vi.mock('electron', () => ({ BrowserWindow: class {} }))
+const mocks = vi.hoisted(() => {
+  class FakeBrowserWindow {
+    static last: FakeBrowserWindow | null = null
+    handlers = new Map<string, () => void>()
+    webContents = { on() {} }
+    constructor() {
+      FakeBrowserWindow.last = this
+    }
+    once(event: string, handler: () => void) {
+      this.handlers.set(event, handler)
+    }
+    on() {}
+    loadURL() {
+      return Promise.reject(new Error('load failed'))
+    }
+    destroy() {
+      this.handlers.get('closed')?.() // 和 Electron 一样同步触发 closed
+    }
+    isDestroyed() {
+      return false
+    }
+    show() {}
+    close() {}
+  }
+  return { FakeBrowserWindow }
+})
 
-import { resolveStartupErrorAction } from '../src/main/startupErrorWindow'
+// 不在运行时加载 Electron:窗口换成上面的假对象
+vi.mock('electron', () => ({ BrowserWindow: mocks.FakeBrowserWindow }))
+
+import {
+  resolveStartupErrorAction,
+  showStartupErrorWindow
+} from '../src/main/startupErrorWindow'
 
 describe('resolveStartupErrorAction', () => {
   it('maps the open-data-dir action URL, with or without a trailing path or query', () => {
@@ -24,5 +54,13 @@ describe('resolveStartupErrorAction', () => {
     expect(resolveStartupErrorAction('https://github.com')).toBeNull()
     expect(resolveStartupErrorAction('itsuka-error://unknown')).toBeNull()
     expect(resolveStartupErrorAction('')).toBeNull()
+  })
+})
+
+describe('showStartupErrorWindow', () => {
+  it('rejects when the page fails to load even though destroy emits closed synchronously', async () => {
+    await expect(
+      showStartupErrorWindow({ message: 'boom', dataDir: '/tmp/x', openDataDir: () => {} })
+    ).rejects.toThrow('load failed')
   })
 })
