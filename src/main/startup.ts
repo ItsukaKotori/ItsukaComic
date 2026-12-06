@@ -9,17 +9,23 @@ export function formatStartupError(error: unknown): string {
   return '未知错误'
 }
 
+export interface StartupFailure {
+  title: string
+  message: string
+  dataDir: string
+}
+
 export interface StartupDeps {
   dataDir: string
   start(): void | Promise<void>
   release(): void
-  showErrorBox(title: string, content: string): void
+  report(failure: StartupFailure): void | Promise<void>
   exit(code: number): void
 }
 
 /**
- * 启动失败时的兜底流程:弹出错误框 → 释放资源 → 以退出码 1 结束。
- * 错误框或释放资源本身失败只记录日志,不阻断退出。
+ * 启动失败时的兜底流程:展示失败(等用户处理完)→ 释放资源 → 以退出码 1 结束。
+ * 展示或释放资源本身失败只记录日志,不阻断退出。
  */
 export async function runStartup(deps: StartupDeps): Promise<void> {
   try {
@@ -27,12 +33,13 @@ export async function runStartup(deps: StartupDeps): Promise<void> {
   } catch (error) {
     console.error('startup failed', error)
     try {
-      deps.showErrorBox(
-        STARTUP_ERROR_TITLE,
-        `${formatStartupError(error)}\n\n数据目录：${deps.dataDir}`
-      )
-    } catch (boxError) {
-      console.error('failed to show startup error box', boxError)
+      await deps.report({
+        title: STARTUP_ERROR_TITLE,
+        message: formatStartupError(error),
+        dataDir: deps.dataDir
+      })
+    } catch (reportError) {
+      console.error('failed to report the startup failure', reportError)
     }
     try {
       deps.release()

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { STARTUP_ERROR_TITLE, formatStartupError, runStartup } from '../src/main/startup'
+import { formatStartupError, runStartup } from '../src/main/startup'
 
 // 断言失败时也要还原被静音的 console.error
 afterEach(() => {
@@ -29,8 +29,8 @@ function makeDeps(start: () => Promise<void>) {
     release: () => {
       calls.push('release')
     },
-    showErrorBox: (title: string, content: string) => {
-      calls.push(`box:${title}:${content}`)
+    report: (failure: { title: string; message: string; dataDir: string }) => {
+      calls.push(`report:${failure.title}:${failure.message}:${failure.dataDir}`)
     },
     exit: (code: number) => {
       calls.push(`exit:${code}`)
@@ -46,37 +46,64 @@ describe('runStartup', () => {
     expect(calls).toEqual([])
   })
 
-  it('shows the error with the data dir, releases resources, then exits with 1', async () => {
+  it('reports the failure with the data dir, releases resources, then exits with 1', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { calls, deps } = makeDeps(async () => {
       throw new Error('unsupported database version 7')
     })
     await runStartup(deps)
     expect(calls).toEqual([
-      `box:${STARTUP_ERROR_TITLE}:unsupported database version 7\n\n数据目录：/tmp/itsuka-data`,
+      'report:ItsukaComic 无法启动:unsupported database version 7:/tmp/itsuka-data',
       'release',
       'exit:1'
     ])
   })
 
-  it('still exits with 1 when release or the dialog throws', async () => {
+  it('waits for the report before releasing and exiting', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const calls: string[] = []
+    let dismiss!: () => void
+    const shown = new Promise<void>(resolve => {
+      dismiss = resolve
+    })
+    // 不能 await:runStartup 会等 report 的 promise,而 dismiss() 在后面才调用
+    void runStartup({
+      dataDir: '/tmp/itsuka-data',
+      start: () => {
+        throw new Error('boom')
+      },
+      release: () => {
+        calls.push('release')
+      },
+      report: () => {
+        calls.push('report')
+        return shown
+      },
+      exit: code => calls.push(`exit:${code}`)
+    }).then(() => calls.push('done'))
+    await Promise.resolve()
+    expect(calls).toEqual(['report'])
+    dismiss()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls).toEqual(['report', 'release', 'exit:1', 'done'])
+  })
+
+  it('still exits with 1 when report or release throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const exit = vi.fn()
-    const released = vi.fn(() => {
-      throw new Error('release failed')
-    })
     await runStartup({
       dataDir: '/tmp/itsuka-data',
       start: () => {
         throw new Error('boom')
       },
-      release: released,
-      showErrorBox: () => {
-        throw new Error('no display')
+      release: () => {
+        throw new Error('release failed')
+      },
+      report: () => {
+        throw new Error('no window')
       },
       exit
     })
-    expect(released).toHaveBeenCalledTimes(1)
     expect(exit).toHaveBeenCalledWith(1)
   })
 
@@ -89,7 +116,7 @@ describe('runStartup', () => {
         throw 'disk full'
       },
       release: () => {},
-      showErrorBox: () => {},
+      report: () => {},
       exit
     })
     expect(exit).toHaveBeenCalledWith(1)
