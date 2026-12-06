@@ -22,7 +22,8 @@ import { registerArchiveIpc } from './archiveIpc'
 import { configureArchiveResolver } from './pageSource'
 import { UpdateService } from './updateService'
 import { registerUpdateIpc } from './updateIpc'
-import { runStartup } from './startup'
+import { runStartup, type StartupFailure } from './startup'
+import { showStartupErrorWindow } from './startupErrorWindow'
 import { resolveUserDataDir } from './userDataDir'
 
 registerComicScheme()
@@ -34,6 +35,7 @@ let recentArchives: RecentArchivesStore | undefined
 let updateService: UpdateService | undefined
 let autoCheckTimer: ReturnType<typeof setTimeout> | undefined
 let released = false
+let startupFailure: StartupFailure | null = null
 
 function releaseResources(): void {
   if (released) return
@@ -43,6 +45,25 @@ function releaseResources(): void {
   archives?.closeAll()
   recentArchives?.dispose()
   store?.close()
+}
+
+/** 优先用应用自己的界面展示启动失败;窗口出不来时退回系统弹框 */
+async function reportStartupFailure(failure: StartupFailure): Promise<void> {
+  startupFailure = failure
+  try {
+    if (!app.isReady()) await app.whenReady()
+    await showStartupErrorWindow({
+      message: failure.message,
+      dataDir: failure.dataDir,
+      openDataDir: dir => {
+        void shell.openPath(dir)
+      }
+    })
+    return
+  } catch (error) {
+    console.error('failed to show the startup error window', error)
+  }
+  dialog.showErrorBox(failure.title, `${failure.message}\n\n数据目录：${failure.dataDir}`)
 }
 
 function configurePdfjs(): void {
@@ -226,12 +247,25 @@ void runStartup({
   dataDir,
   start,
   release: releaseResources,
-  showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+  report: reportStartupFailure,
   exit: code => app.exit(code)
 })
 
 app.on('will-quit', releaseResources)
 
+// 启动失败后,无论怎么关掉错误窗口(退出按钮、红绿灯、Cmd+Q)都以 1 退出
 app.on('window-all-closed', () => {
+  if (startupFailure) {
+    releaseResources()
+    app.exit(1)
+    return
+  }
   app.quit()
+})
+
+app.on('before-quit', event => {
+  if (!startupFailure) return
+  event.preventDefault()
+  releaseResources()
+  app.exit(1)
 })
