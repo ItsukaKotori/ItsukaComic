@@ -29,7 +29,7 @@
 - The notes must survive the state file round trip, including the 20000 character cap. Pinned in Task 2.
 - The download flow must keep working: the notes ride along with the release, they do not replace it. Pinned by the existing download tests plus Task 2's new tests.
 - The update card must stay readable when a release has no notes at all (an empty or whitespace body). Manual check 2 in Task 3.
-- The changelog dialog must show the installed version's section, not the whole file. Manual check 3 in Task 3.
+- The changelog dialog must show the whole bundled changelog (newest first, scrollable) and name the installed version in its description. Manual check 3 in Task 3.
 
 ---
 
