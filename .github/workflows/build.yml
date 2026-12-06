@@ -117,7 +117,7 @@ jobs:
             xcrun stapler validate ItsukaComic.app
             codesign --verify --deep --strict --verbose=2 ItsukaComic.app
             rm -f ItsukaComic-notarize.zip
-            cd ..
+            cd ../..
             npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app
           else
             CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
@@ -127,7 +127,8 @@ jobs:
             CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app
           fi
 
-          shasum -a 256 dist/ItsukaComic-mac-arm64.dmg > dist/ItsukaComic-mac-arm64.dmg.sha256
+          # 侧车文件只放裸文件名,用户在下载目录里就能直接 shasum -c
+          (cd dist && shasum -a 256 ItsukaComic-mac-arm64.dmg > ItsukaComic-mac-arm64.dmg.sha256)
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7

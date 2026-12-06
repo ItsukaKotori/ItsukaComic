@@ -713,7 +713,8 @@ export class UpdateService {
       return
     }
     for (const entry of entries) {
-      if (!entry.startsWith('ItsukaComic-') || !entry.endsWith('.dmg.part')) {
+      // 0.5.0 及更早版本中断的下载会留下 .zip.part,和 .dmg.part 一起清理
+      if (!entry.startsWith('ItsukaComic-') || !/\.(zip|dmg)\.part$/.test(entry)) {
         continue
       }
       try {
