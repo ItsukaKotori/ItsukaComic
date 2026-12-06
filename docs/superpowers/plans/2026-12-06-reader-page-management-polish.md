@@ -486,7 +486,7 @@ git commit -m "test: pin that restoring pages is atomic"
 ```ts
 describe('raw↔visible 往返', () => {
   function subsets<T>(items: T[]): T[][] {
-    return items.reduce<T[][][]>(
+    return items.reduce<T[][]>(
       (acc, item) => [...acc, ...acc.map(set => [...set, item])],
       [[]]
     )

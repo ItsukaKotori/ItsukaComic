@@ -2,31 +2,30 @@
 
 记录当前已确认、未排期的改进项。每一项都有明确动机；动手前按 superpowers 流程立设计/计划。
 
-## 1. 启动失败必须可见
+## 1. 2026-12-06 批次已清（待发版写入 CHANGELOG）
 
-- 现状：`app.whenReady()` 内抛错（例如库版本比应用新：`unsupported database version 7`）只会变成未处理的 Promise 拒绝，应用留在 Dock、无窗口、无任何提示。2026-12-06 用户从 0.4.0 回开 0.3.1 时复现。
-- 期望：启动失败时弹 `dialog.showErrorBox`（或等价 UI）说明原因，然后 `app.quit()`；退出码非 0。
-- 顺带：`LibraryStore` 遇到更高 schema 版本时，错误文案应包含「请升级应用」的指引。
+- 启动失败必须可见：启动失败弹「ItsukaComic 无法启动」（含错误原因与数据目录），释放已建资源后以退出码 1 退出；`LibraryStore` 遇到更高 schema 版本给出升级指引且不改动库文件。
+- 开发模式强制隔离数据目录：`npm run dev` 默认使用 `<userData>-dev`，`ITSUKA_DATA_DIR` 可显式指定（正式包同样生效），目录不存在自动创建。
+- 阅读器页面管理遗留：隐藏页 DDL 单一来源、隐藏行按 `page_ref` 读取（冲突幸存者可预期）、扫描按隐藏数量清理、`getPageState` 不再重复查询、损坏书签读取时丢弃而非夹紧、无可见页的卷不再被写入进度、卷边界提示卡补 `role="group"`/`aria-label`/标题 tooltip 且不再吞滚轮、跳到卷末立即显示边界卡、隐藏页面板单行恢复后焦点留在面板内。
+- 更新检查器遗留：HTTPS 校验改为解析 URL（`https://` 前缀不再算数）、未读取的响应体一律取消、取消下载要等写入流关闭才删 `.part`、preload 与主进程通道契约测试、设置界面进度条 `progressbar` 语义与单一只读区域、已下载版本号展示、取消/重试后焦点接管、自动检查开关 pending 态。
 
-## 2. 开发模式强制隔离数据目录
+实现细节见 `docs/superpowers/plans/2026-12-06-startup-failure-and-dev-data-dir.md`、`…-reader-page-management-polish.md`、`…-update-checker-polish.md`。
 
-- 现状：`npm run dev` 默认使用真实 `userData`；功能分支 dev 曾把用户真实书库迁移到更高 schema（2026-12-05，已由 0.4.0 兜住）。
-- 期望：开发模式（`!app.isPackaged`）默认使用独立数据目录（如 `userData` 改指 `ItsukaComic-dev`），显式设置 `ITSUKA_DATA_DIR` 时用该值；文档同步说明。
+## 2. 核对后确认无需再动的项
 
-## 3. deferred minors（两期功能累计）
+- 「对话框恢复后撤销 toast 残留最多 6 秒」：已由 `3e8bbc0` 修复（面板恢复成功时清空撤销提示）。
+- 「`undoHide` busyRef 判断顺序」：已由 `3e8bbc0` 修复（先判 busy 再清提示，忙碌时保留提示）。
+- 「`reentrant check()` 可双请求」：已由 `fcfe414` 修复（in-flight 记账），本批次补了回归测试。
 
-阅读器页面管理（v0.4.0）：
+## 3. 本批次新发现（待排期）
 
-- 跳页直达卷末时边界卡需一次滚动事件才出现（滚动位置判定 atEnd 的代价）。
-- 隐藏页面板单行恢复后键盘焦点落回 body；对话框恢复后撤销 toast 残留最多 6 秒；`undoHide` busyRef 判断顺序。
-- 边界卡 a11y：无 `role="group"`/`aria-label`、截断标题无 tooltip、卡片上滚轮被拦截；coverNotice 提示与边界卡可能重叠。
-- 测试补强：remap 未匹配分支隐藏页、applyScan 清理零可见路径、raw↔visible 往返扫描、`deleteHiddenPages` 事务包装、`moveHiddenPages` 同卷移动/幸存者顺序确定性。
-- 小项：`hadHiddenRows` 可用 `selectHiddenCounts`、`getPageState` 内重复查询、DDL 三处重复、损坏书签越界被夹紧、页少卷 `saveProgress` 孤儿边界写 0。
-
-更新检查器（v0.3.1）：
-
-- HTTPS 校验为前缀式；`reentrant check()` 可双请求；取消时 `.part` 竞态；404/非 ok 响应 body 未取消；`net.fetch` 双重 cast；5s 启动检查定时器未在退出时清除；preload 通道字符串无测试。
-- UI：下载卡不显示已下载 tag；取消/重试后焦点丢失；自动检查开关无 pending 态；进度条缺 `progressbar` 语义、`aria-live` 包住按钮。
+- 退出时不关闭 `WatcherService`：正常退出后 watcher 仍可能向已关闭的 store 写入，直到进程结束。
+- 隐藏页面板关闭后焦点回到 `body`：面板没有 `Dialog.Trigger`，Radix 无处归还焦点（Esc 与关闭按钮同样如此）。
+- 撤销提示条的「撤销」按钮仍吞掉滚轮事件（卷边界卡已不再吞）。
+- 测试输出噪声：`ExperimentalWarning: SQLite is an experimental feature` 与 Vite 的 `configLoader: 'native'` 提示。
+- `runDownload` 里 `createWriteStream(partPath)` 写在 `try` 之外（同步抛错路径实际不可达）。
+- 更新区焦点接管的两个边角：空白点击后记录仍在；下载零进度失败时不归还焦点。
+- `src/main/libraryStore.ts` 已约 2755 行，本批次净增 24 行，审查负担上升。
 
 ## 4. 路线图（另行排期）
 

@@ -295,7 +295,7 @@ describe('newer schema versions', () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `npx vitest run tests/libraryStore.test.ts -t "newer schemas"`
+Run: `npx vitest run tests/libraryStore.test.ts -t "newer schema versions"`
 Expected: FAIL on `expect(message).toMatch(/升级/)`.
 
 - [ ] **Step 3: Implement**
