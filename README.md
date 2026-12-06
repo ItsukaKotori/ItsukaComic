@@ -198,7 +198,8 @@ npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
 开发辅助环境变量：
 
 - `ITSUKA_FIXTURE_ROOT=/path/to/dir`：启动时自动把目录加入监控。
-- `ITSUKA_DATA_DIR=/path/to/data`：使用独立数据目录，避免污染真实书架。
+- 开发模式（`npm run dev`）默认使用独立数据目录 `<userData>-dev`（macOS 为 `~/Library/Application Support/ItsukaComic-dev`），不会读写正式版书架。
+- `ITSUKA_DATA_DIR=/path/to/data`：显式指定数据目录（正式包同样生效），目录不存在会自动创建。
 - `ITSUKA_UPDATE_CURRENT_VERSION=0.2.0`：仅开发模式生效，覆盖当前版本号以测试更新界面。
 
 CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 Release 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 zip 和校验文件发布到 Release。
