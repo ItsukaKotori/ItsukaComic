@@ -27,15 +27,17 @@ export function HiddenPagesDialog(props: {
   const { open, hiddenPages, onRestore, onRestoreAll, onOpenChange } = props
   const [busy, setBusy] = useState(false)
   const restoreAllRef = useRef<HTMLButtonElement>(null)
-  const pendingFocusRef = useRef<HTMLElement | null>(null)
+  const pendingFocusRef = useRef<{ pageRef: string; target: HTMLElement | null } | null>(null)
 
-  // 恢复完成后(busy 复位、列表已更新)再把焦点交给目标控件
+  // 恢复完成后(busy 复位、列表已更新)再把焦点交给目标控件;
+  // 恢复没有生效(那一行还在)时不抢焦点
   useEffect(() => {
     if (busy) return
-    const target = pendingFocusRef.current
-    if (!target) return
+    const pending = pendingFocusRef.current
+    if (!pending) return
     pendingFocusRef.current = null
-    if (target.isConnected) target.focus()
+    if (hiddenPages.some(page => page.pageRef === pending.pageRef)) return
+    if (pending.target?.isConnected) pending.target.focus()
   }, [busy, hiddenPages])
 
   async function restore(
@@ -47,9 +49,12 @@ export function HiddenPagesDialog(props: {
     const row = event.currentTarget.closest('li')
     const sibling =
       row?.nextElementSibling ?? row?.previousElementSibling ?? null
-    pendingFocusRef.current =
-      sibling?.querySelector<HTMLButtonElement>('button:not([disabled])') ??
-      restoreAllRef.current
+    pendingFocusRef.current = {
+      pageRef,
+      target:
+        sibling?.querySelector<HTMLButtonElement>('button:not([disabled])') ??
+        restoreAllRef.current
+    }
     setBusy(true)
     try {
       await onRestore(pageRef)
