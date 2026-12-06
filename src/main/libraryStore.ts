@@ -1785,6 +1785,8 @@ export class LibraryStore {
       const { hiddenRefs } = this.loadHiddenPages(folderPath)
       if (hiddenRefs.size > 0) {
         const pages = this.loadPageRefs(folderPath)
+        // 没有可见页就没有可写的位置:保持存储值不动
+        if (visiblePageCount(pages, hiddenRefs) === 0) return
         rawIndex = rawIndexForVisible(pages, hiddenRefs, pageIndex)
       }
     }

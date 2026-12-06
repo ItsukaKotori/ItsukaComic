@@ -329,6 +329,17 @@ describe('saveProgress 可见索引', () => {
     store.saveProgress(volume, 2, 0.5, false, 'epubcfi(/6/8)')
     expect(readComicField('last_page_index')).toBe(2)
   })
+
+  it('没有可见页时写入被忽略,存储位置保持不变', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp', '/r/A/4.webp'], 0).ok).toBe(true)
+    store.saveProgress(volume, 2, 0.75, false)
+    store.applyScan([scanned(volume, ['/r/A/3.webp'])], ['/r'])
+    const before = readComicRow()
+
+    store.saveProgress(volume, 0, 1, true)
+
+    expect(readComicRow()).toEqual(before)
+  })
 })
 
 describe('setComicCover 隐藏页', () => {
