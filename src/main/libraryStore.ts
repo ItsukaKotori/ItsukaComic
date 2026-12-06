@@ -1290,6 +1290,7 @@ export class LibraryStore {
   /**
    * 隐藏/恢复公共校验:
    * - 卷不存在 → not-found;
+   * - 已标记缺失的卷没有可读来源 → invalid;
    * - 文本 EPUB 或没有 comic_pages 行的卷没有可分页的页 → invalid;
    * - pageRefs 不是非空字符串数组或含未知页引用 → invalid
    *   (null 表示该方法不需要页引用)。
@@ -1302,6 +1303,7 @@ export class LibraryStore {
       .prepare('SELECT * FROM comics WHERE folder_path = ?')
       .get(folderPath) as unknown as ComicRow | undefined
     if (!row) return { ok: false, reason: 'not-found' }
+    if (row.is_missing === 1) return { ok: false, reason: 'invalid' }
     const pages = this.loadPageRefs(folderPath)
     const paged = row.kind !== 'epub' || row.epub_mode === 'images'
     if (!paged || pages.length === 0) return { ok: false, reason: 'invalid' }

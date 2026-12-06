@@ -786,7 +786,7 @@ describe('document volume open IPC', () => {
     })
   })
 
-  it('refuses issue, missing and volumes with no visible pages', () => {
+  it('refuses issue, missing and volumes with no pages at all', () => {
     const cases: Array<{
       comic: Partial<ComicRecord>
       state: ComicPageState | null
@@ -794,7 +794,8 @@ describe('document volume open IPC', () => {
       { comic: { issue: 'pdf-invalid' }, state: pageState({ pageCount: 1 }) },
       { comic: { isMissing: true }, state: pageState({ pageCount: 1 }) },
       { comic: {}, state: null },
-      { comic: {}, state: pageState({ pageCount: 0 }) }
+      // 全部页行都没了且没有隐藏行:没有任何内容可恢复,仍然拒绝
+      { comic: {}, state: pageState({ pageCount: 0, hiddenPages: [] }) }
     ]
     for (const item of cases) {
       mocks.handlers.clear()
@@ -807,6 +808,30 @@ describe('document volume open IPC', () => {
       store.getPageState.mockReturnValue(item.state)
       expect(mocks.handlers.get('comic:open')!({}, '/r/Bad.pdf')).toBeNull()
     }
+  })
+
+  it('opens a volume whose every page is hidden instead of refusing', () => {
+    const comic = fullComic('/r/Series/Vol 1')
+    const series = seriesRecord('/r/Series', [comic])
+    const { ctx, store } = makeCtx(snapshot([comic], [series]))
+    registerIpc(ctx)
+    store.getComic.mockReturnValue(comic)
+    store.getPageState.mockReturnValue(
+      pageState({
+        imagePaths: [],
+        pageCount: 0,
+        hiddenPages: [hiddenPage('/r/Series/Vol 1/1.webp', 0)]
+      })
+    )
+
+    const result = mocks.handlers.get('comic:open')!({}, '/r/Series/Vol 1')
+    expect(result).toMatchObject({
+      folderPath: '/r/Series/Vol 1',
+      reader: 'pages',
+      pageCount: 0,
+      lastPageIndex: 0,
+      imagePaths: []
+    })
   })
 
   it('skips missing and issue volumes when picking the next volume', () => {

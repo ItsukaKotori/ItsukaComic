@@ -445,6 +445,12 @@ export function EpubReaderView(props: {
     setJumpOpen(false)
   }
 
+  const temporary = detail.temporary === true
+  const prevVolume = temporary ? null : detail.previousVolume
+  const nextVolume = temporary ? null : detail.nextVolume
+  const showPrev = atStart && prevVolume !== null && !prevDismissed
+  const showNext = atEnd && nextVolume !== null && !nextDismissed
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target instanceof HTMLElement ? event.target : null
@@ -467,6 +473,12 @@ export function EpubReaderView(props: {
       const key = event.key
       if (key === 'Escape') {
         event.preventDefault()
+        // 边界提示卡显示时,Esc 先关卡片而不是退出
+        if (showPrev || showNext) {
+          if (showPrev) setPrevDismissed(true)
+          if (showNext) setNextDismissed(true)
+          return
+        }
         exit()
         return
       }
@@ -516,17 +528,14 @@ export function EpubReaderView(props: {
     direction,
     chapterLabel,
     onExit,
-    flushSave
+    flushSave,
+    showPrev,
+    showNext
   ])
 
   const percent = Math.round(percentage * 100)
   const typeLabel = fixed ? '固定版式 EPUB' : '文字 EPUB'
   const ChromeButton = readerChromeButton()
-  const temporary = detail.temporary === true
-  const prevVolume = temporary ? null : detail.previousVolume
-  const nextVolume = temporary ? null : detail.nextVolume
-  const showPrev = atStart && prevVolume !== null && !prevDismissed
-  const showNext = atEnd && nextVolume !== null && !nextDismissed
 
   return (
     <div className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]">

@@ -107,9 +107,11 @@ export function registerIpc(ctx: MainContext): void {
     if (!comic || comic.isMissing || comic.issue !== null) {
       return null
     }
-    // 页相关字段取可见页状态(隐藏页过滤后),系列等元数据仍取原始记录
+    // 页相关字段取可见页状态(隐藏页过滤后),系列等元数据仍取原始记录。
+    // 全部页都被隐藏(扫描/重链合并可能造成)仍可打开,阅读器提供恢复入口;
+    // 没有任何页行的卷才拒绝。
     const state = ctx.store.getPageState(folderPath)
-    if (!state || state.pageCount === 0) {
+    if (!state || (state.pageCount === 0 && state.hiddenPages.length === 0)) {
       return null
     }
     const series = ctx.store

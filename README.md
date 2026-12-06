@@ -155,7 +155,7 @@ open /Applications/ItsukaComic.app
 | 搜索书架 | `⌘F` |
 | 跳页 | `G` |
 | 书签 | `B`（临时查看不保存） |
-| 隐藏当前页 | `H`（临时查看不保存） |
+| 隐藏当前页 | `H`（临时查看不支持） |
 | 目录 | `T`（文字 EPUB） |
 | 返回书架 | `Esc` |
 | 翻页 / 滚动 | 方向键、空格、PageUp/PageDown |

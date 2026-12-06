@@ -588,6 +588,28 @@ describe('restoreAllHiddenPages', () => {
   })
 })
 
+describe('缺失卷的隐藏/恢复校验', () => {
+  it('已标记缺失的卷返回 invalid 且不写入', () => {
+    // 重扫时卷缺席且来源不存在 → is_missing 置 1
+    store.applyScan([], ['/r'])
+    expect(store.getSnapshot().comics[0].isMissing).toBe(true)
+
+    expect(store.hidePages(volume, ['/r/A/1.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    expect(store.restorePages(volume, ['/r/A/1.webp'], 0)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    expect(store.restoreAllHiddenPages(volume, 0)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    expect(readHiddenRefs()).toEqual([])
+  })
+})
+
 describe('currentVisibleIndex 锚点', () => {
   it('存储位置过期时用传入的可见索引作锚点', () => {
     store.saveProgress(volume, 0, 0, false) // last_page_index 0 已过期
