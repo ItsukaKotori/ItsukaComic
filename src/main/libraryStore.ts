@@ -1685,6 +1685,10 @@ export class LibraryStore {
         for (const item of list) newOrder.set(item.folderPath, next++)
       }
 
+      // 隐藏页数量按卷取一次:reconcileSeriesIdentities 可能搬动隐藏行,
+      // 所以统计放在它之后;清理只删本卷的行,不影响其他卷的计数。
+      const hiddenCounts = selectHiddenCounts(this.db)
+
       for (const scanned of partial) {
         const seriesPath = scanned.seriesPath || dirname(scanned.folderPath)
         upsertSeries.run(seriesPath, basename(seriesPath))
@@ -1723,13 +1727,14 @@ export class LibraryStore {
             scanned.metadata.author
           )
         }
-        // 页列表替换前登记:只有本来就有隐藏行的卷需要在替换后清理失效引用
-        const hadHiddenRows = selectHiddenRefs(this.db, scanned.folderPath).size > 0
+        // 页列表替换后清理失效引用:只有本来就有隐藏行的卷需要
         deletePages.run(scanned.folderPath)
         scanned.imagePaths.forEach((pagePath, index) =>
           insertPage.run(scanned.folderPath, index, pagePath)
         )
-        if (hadHiddenRows) this.pruneHiddenPagesForVolume(scanned.folderPath)
+        if ((hiddenCounts.get(scanned.folderPath) ?? 0) > 0) {
+          this.pruneHiddenPagesForVolume(scanned.folderPath)
+        }
         this.replaceComicTags(scanned.folderPath, scanned.metadata.tags)
       }
 

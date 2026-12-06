@@ -670,4 +670,26 @@ describe('applyScan 隐藏页维护', () => {
     expect(summary.pageCount).toBe(4)
     expect(summary.lastPageIndex).toBe(3)
   })
+
+  it('扫描清掉部分隐藏引用后已无可见页:保留存储位置', () => {
+    expect(store.hidePages(volume, ['/r/A/3.webp', '/r/A/4.webp'], 0).ok).toBe(true)
+    store.saveProgress(volume, 2, 0.75, false) // 可见 2 → 原始 4(5.webp)
+    const before = readComicRow()
+
+    // 磁盘上只剩被隐藏的 3.webp:4.webp 的隐藏行被清理,但可见页为 0
+    store.applyScan([scanned(volume, ['/r/A/3.webp'])], ['/r'])
+
+    expect(readHiddenRefs()).toEqual(['/r/A/3.webp'])
+    // 扫描会换封面,所以只比较阅读位置
+    const after = readComicRow()
+    expect(after.last_page_index).toBe(before.last_page_index)
+    expect(after.progress).toBe(before.progress)
+    expect(after.is_finished).toBe(before.is_finished)
+
+    const state = store.getPageState(volume)!
+    expect(state.imagePaths).toEqual([])
+    expect(state.pageCount).toBe(0)
+    expect(state.hiddenPages.map(page => page.pageRef)).toEqual(['/r/A/3.webp'])
+    expect(store.getSnapshot().comics[0].pageCount).toBe(0)
+  })
 })
