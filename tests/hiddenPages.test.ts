@@ -108,3 +108,57 @@ describe('rawIndexForVisible', () => {
     expect(rawIndexForVisible([], new Set(), 0)).toBe(0)
   })
 })
+
+describe('raw↔visible 往返', () => {
+  function subsets<T>(items: T[]): T[][] {
+    return items.reduce<T[][]>(
+      (acc, item) => [...acc, ...acc.map(set => [...set, item])],
+      [[]]
+    )
+  }
+
+  it('任意隐藏集合下,可见页的原始索引与可见索引互为逆映射', () => {
+    for (let size = 1; size <= 6; size += 1) {
+      const pages = Array.from({ length: size }, (_, index) => `p${index}`)
+      for (const hidden of subsets(pages)) {
+        const hiddenRefs = new Set(hidden)
+        if (hiddenRefs.size === pages.length) continue
+
+        pages.forEach((page, raw) => {
+          if (hiddenRefs.has(page)) return
+          expect(
+            rawIndexForVisible(
+              pages,
+              hiddenRefs,
+              visibleIndexForRaw(pages, hiddenRefs, raw)
+            )
+          ).toBe(raw)
+        })
+
+        for (let visible = 0; visible < pages.length - hiddenRefs.size; visible += 1) {
+          expect(
+            visibleIndexForRaw(
+              pages,
+              hiddenRefs,
+              rawIndexForVisible(pages, hiddenRefs, visible)
+            )
+          ).toBe(visible)
+        }
+      }
+    }
+  })
+
+  it('越界的可见索引夹到首尾可见页', () => {
+    const pages = ['p0', 'p1', 'p2', 'p3']
+    const hiddenRefs = new Set(['p1', 'p2'])
+    expect(rawIndexForVisible(pages, hiddenRefs, -5)).toBe(0)
+    expect(rawIndexForVisible(pages, hiddenRefs, 99)).toBe(3)
+  })
+
+  it('全部隐藏时两个方向都返回 0', () => {
+    const pages = ['p0', 'p1']
+    const hiddenRefs = new Set(pages)
+    expect(rawIndexForVisible(pages, hiddenRefs, 0)).toBe(0)
+    expect(visibleIndexForRaw(pages, hiddenRefs, 0)).toBe(0)
+  })
+})
