@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, unknown>()
+  const registered: string[] = []
   const invokes: string[] = []
   const listens: string[] = []
   const sends: string[] = []
   let api: Record<string, (...args: unknown[]) => unknown> | undefined
   return {
     handlers,
+    registered,
     invokes,
     listens,
     sends,
@@ -39,6 +41,7 @@ vi.mock('electron', () => ({
   },
   ipcMain: {
     handle: (channel: string, handler: unknown) => {
+      mocks.registered.push(channel)
       mocks.handlers.set(channel, handler)
     }
   },
@@ -61,6 +64,7 @@ import '../src/preload/index'
 import { broadcastLibraryChanged, registerIpc } from '../src/main/ipc'
 import { registerArchiveIpc } from '../src/main/archiveIpc'
 import { registerUpdateIpc } from '../src/main/updateIpc'
+import type { UpdateStatus } from '@shared/update'
 import type { LibrarySnapshot } from '@shared/types'
 
 const snapshot: LibrarySnapshot = { watchedFolders: [], comics: [], series: [] }
@@ -87,7 +91,10 @@ function preloadChannels(): { invoke: Set<string>; listen: Set<string> } {
   return { invoke, listen }
 }
 
-function registerMainHandlers(): Set<string> {
+function registerMainHandlers(): {
+  handled: Set<string>
+  updateListener: ((status: UpdateStatus) => void) | undefined
+} {
   registerIpc({
     store: { getSnapshot: () => snapshot },
     watcher: { watch: vi.fn() },
@@ -98,14 +105,19 @@ function registerMainHandlers(): Set<string> {
     archives: {},
     recent: { list: () => [], remove: () => {}, clear: () => {} }
   } as unknown as Parameters<typeof registerArchiveIpc>[0])
+  let updateListener: ((status: UpdateStatus) => void) | undefined
   registerUpdateIpc({
-    onChange: () => () => {}
+    onChange: (listener: (status: UpdateStatus) => void) => {
+      updateListener = listener
+      return () => {}
+    }
   } as unknown as Parameters<typeof registerUpdateIpc>[0])
-  return new Set(mocks.handlers.keys())
+  return { handled: new Set(mocks.handlers.keys()), updateListener }
 }
 
 beforeEach(() => {
   mocks.handlers.clear()
+  mocks.registered.length = 0
   mocks.invokes.length = 0
   mocks.listens.length = 0
   mocks.sends.length = 0
@@ -114,18 +126,25 @@ beforeEach(() => {
 describe('preload and main IPC channels', () => {
   it('every preload invoke channel has exactly one main handler and vice versa', () => {
     const { invoke } = preloadChannels()
-    const handled = registerMainHandlers()
+    const { handled } = registerMainHandlers()
 
+    // 同一通道重复注册会在 Map 里被覆盖,集合比较看不出来:先断言注册次数等于通道数
+    expect(new Set(mocks.registered).size).toBe(mocks.registered.length)
     expect([...invoke].sort()).toEqual([...handled].sort())
   })
 
   it('the preload listens to every channel the main process sends', () => {
     const { listen } = preloadChannels()
-    registerMainHandlers()
+    const { updateListener } = registerMainHandlers()
 
     broadcastLibraryChanged(snapshot)
+    if (!updateListener) {
+      throw new Error('registerUpdateIpc did not register an onChange listener')
+    }
+    updateListener({ phase: 'idle', currentVersion: '0.0.0', autoCheck: true })
 
     expect(mocks.sends).toContain('library:changed')
+    expect(mocks.sends).toContain('update:changed')
     for (const channel of mocks.sends) {
       expect(listen.has(channel)).toBe(true)
     }
