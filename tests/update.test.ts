@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   compareVersions,
+  isHttpsUrl,
   isNewerVersion,
   parseChecksum,
   parseVersion,
@@ -70,6 +71,22 @@ describe('parseChecksum', () => {
 
   it('rejects text without a hash', () => {
     expect(parseChecksum('not-a-hash')).toBeNull()
+  })
+})
+
+describe('isHttpsUrl', () => {
+  it('accepts absolute https urls', () => {
+    expect(isHttpsUrl('https://github.com/ItsukaKotori/ItsukaComic/releases')).toBe(true)
+    expect(isHttpsUrl('HTTPS://api.github.com/repos')).toBe(true)
+  })
+
+  it('rejects values that only carry the prefix or are not https', () => {
+    expect(isHttpsUrl('https://')).toBe(false)
+    expect(isHttpsUrl('https:// ')).toBe(false)
+    expect(isHttpsUrl('http://github.com')).toBe(false)
+    expect(isHttpsUrl('github.com')).toBe(false)
+    expect(isHttpsUrl('')).toBe(false)
+    expect(isHttpsUrl(42)).toBe(false)
   })
 })
 

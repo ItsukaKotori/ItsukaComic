@@ -202,6 +202,7 @@ describe('UpdateStateStore', () => {
       { ...release, assetName: 7 },
       { ...release, checksumName: missing() },
       { ...release, zipUrl: 'http://github.com/update.zip' },
+      { ...release, zipUrl: 'https://' },
       { ...release, sha256Url: 123 }
     ]
 

@@ -64,3 +64,15 @@ export function parseChecksum(text: string): string | null {
   const match = /\b[0-9a-fA-F]{64}\b/.exec(text)
   return match ? match[0].toLowerCase() : null
 }
+
+/** 只接受能解析、协议为 https 且带主机名的绝对 URL */
+export function isHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return false
+  }
+  return url.protocol === 'https:' && url.hostname !== ''
+}

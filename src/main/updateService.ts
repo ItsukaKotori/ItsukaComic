@@ -12,6 +12,7 @@ import { basename, join } from 'path'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import {
+  isHttpsUrl,
   isNewerVersion,
   parseChecksum,
   parseVersion,
@@ -850,14 +851,6 @@ function findAssetUrl(assets: unknown[], name: string): string | null {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isHttpsUrl(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.startsWith('https://') &&
-    value.length > 'https://'.length
-  )
 }
 
 function parseTimestamp(value: string | null): number | null {

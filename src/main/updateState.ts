@@ -7,7 +7,7 @@ import {
   writeFileSync
 } from 'fs'
 import { dirname } from 'path'
-import type { UpdateRelease } from '@shared/update'
+import { isHttpsUrl, type UpdateRelease } from '@shared/update'
 
 export interface CachedUpdate extends UpdateRelease {
   zipUrl: string
@@ -151,7 +151,7 @@ function sanitizeCachedUpdate(value: unknown): CachedUpdate | null {
   }
 
   for (const field of URL_FIELDS) {
-    if (!strings[field].startsWith('https://')) return null
+    if (!isHttpsUrl(strings[field])) return null
   }
 
   return {
