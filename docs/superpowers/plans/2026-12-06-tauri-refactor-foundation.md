@@ -48,7 +48,7 @@
   - `--quick`: 20 series × 4 volumes, for smoke checks.
   - Output layout:
     - `<out>/library/系列0001/第1卷/001.webp`, `002.webp` (1600×2400 WebP), `第2卷.pdf` (2 pages), `第3卷.epub` (image-only), `第4卷/001.webp`, `002.webp`.
-    - `<out>/pdf/200-page.pdf` (200 pages, 800×1200 pt, Latin text + rectangles + one transparent page).
+    - `<out>/pdf/200-page.pdf` (200 pages, 800×1200 pt, Latin text + rectangles + one page with semi-transparent shapes).
     - `<out>/strip/500-pages/001.webp` … `500.webp` (1600×2400).
     - `<out>/epub/text.epub`, `fixed.epub`, `images.epub`.
   - Exit non-zero with a list of missing/short files when any count is wrong.
@@ -113,7 +113,7 @@ Expected: app launches and prints `app_pid=<pid>`, `idle_rss_kb=<n>`, `app_size=
 
 - [ ] **Step 3: Measure reading peak**
 
-With the app running, run `tools/sample-memory.sh <pid> 180` in the background, open `/tmp/itsuka-fixtures/pdf/200-page.pdf` through the app's library, flip all 200 pages, then open `第1卷` and scroll the 500-page strip. Record `max_rss_kb`.
+With the app running, run `tools/sample-memory.sh <pid> 180` in the background. Open `/tmp/itsuka-fixtures/pdf/200-page.pdf` through the app's library and flip all 200 pages. Then add `/tmp/itsuka-fixtures/strip` as a second watched folder through the app's settings, open `500-pages`, and scroll it end to end. Record `max_rss_kb`.
 Expected: one peak number per scenario.
 
 - [ ] **Step 4: Measure cold start and scan**
