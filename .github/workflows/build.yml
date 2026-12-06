@@ -117,23 +117,25 @@ jobs:
             xcrun stapler validate ItsukaComic.app
             codesign --verify --deep --strict --verbose=2 ItsukaComic.app
             rm -f ItsukaComic-notarize.zip
+            cd ..
+            npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app
           else
             CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
             codesign --force --deep --sign - --timestamp=none dist/mac-arm64/ItsukaComic.app
             codesign --verify --deep --strict --verbose=2 dist/mac-arm64/ItsukaComic.app
-            cd dist/mac-arm64
+            # 用已签名的应用包打 dmg;--prepackaged 不会再签名或重新打包
+            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app
           fi
 
-          ditto -c -k --sequesterRsrc --keepParent ItsukaComic.app ItsukaComic-mac-arm64.zip
-          shasum -a 256 ItsukaComic-mac-arm64.zip > ItsukaComic-mac-arm64.zip.sha256
+          shasum -a 256 dist/ItsukaComic-mac-arm64.dmg > dist/ItsukaComic-mac-arm64.dmg.sha256
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: ItsukaComic-mac-arm64
           path: |
-            dist/mac-arm64/ItsukaComic-mac-arm64.zip
-            dist/mac-arm64/ItsukaComic-mac-arm64.zip.sha256
+            dist/ItsukaComic-mac-arm64.dmg
+            dist/ItsukaComic-mac-arm64.dmg.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -143,7 +145,7 @@ jobs:
         with:
           body_path: docs/releases/${{ github.ref_name }}.md
           files: |
-            dist/mac-arm64/ItsukaComic-mac-arm64.zip
-            dist/mac-arm64/ItsukaComic-mac-arm64.zip.sha256
+            dist/ItsukaComic-mac-arm64.dmg
+            dist/ItsukaComic-mac-arm64.dmg.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

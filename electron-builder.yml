@@ -15,8 +15,10 @@ asarUnpack:
 mac:
   icon: build/icon.icns
   category: public.app-category.books
+  # Release 产物是 dmg;文件名不带版本号,更新检查器按这个名字找
+  artifactName: ItsukaComic-mac-arm64.${ext}
   target:
-    - target: dir
+    - target: dmg
       arch: [arm64]
   hardenedRuntime: true
   gatekeeperAssess: false
