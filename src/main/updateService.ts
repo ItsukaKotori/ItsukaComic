@@ -43,8 +43,9 @@ export interface UpdateServiceOptions {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const ZIP_ASSET_NAME = 'ItsukaComic-mac-arm64.zip'
-const SHA256_ASSET_NAME = `${ZIP_ASSET_NAME}.sha256`
+// 资产名不带版本号,必须和 electron-builder.yml 的 artifactName 一致
+const DMG_ASSET_NAME = 'ItsukaComic-mac-arm64.dmg'
+const SHA256_ASSET_NAME = `${DMG_ASSET_NAME}.sha256`
 const PROGRESS_EMIT_MS = 200
 
 class CheckFailure extends Error {}
@@ -712,7 +713,7 @@ export class UpdateService {
       return
     }
     for (const entry of entries) {
-      if (!entry.startsWith('ItsukaComic-') || !entry.endsWith('.zip.part')) {
+      if (!entry.startsWith('ItsukaComic-') || !entry.endsWith('.dmg.part')) {
         continue
       }
       try {
@@ -847,7 +848,7 @@ function parseRelease(payload: unknown): CachedUpdate {
       : tag
 
   const assets = Array.isArray(payload.assets) ? payload.assets : []
-  const zipUrl = findAssetUrl(assets, ZIP_ASSET_NAME)
+  const zipUrl = findAssetUrl(assets, DMG_ASSET_NAME)
   const sha256Url = findAssetUrl(assets, SHA256_ASSET_NAME)
   if (!zipUrl || !sha256Url) {
     throw new CheckFailure('最新 Release 缺少更新文件')
@@ -865,7 +866,7 @@ function parseRelease(payload: unknown): CachedUpdate {
     name,
     releaseUrl,
     publishedAt,
-    assetName: ZIP_ASSET_NAME,
+    assetName: DMG_ASSET_NAME,
     checksumName: SHA256_ASSET_NAME,
     notes,
     zipUrl,
@@ -908,13 +909,13 @@ function toPublicRelease(release: CachedUpdate): UpdateRelease {
 
 function resolveDownloadTarget(dir: string, tag: string): string {
   const safeTag = tag.replace(/[^A-Za-z0-9._-]+/g, '-')
-  const basePath = join(dir, `ItsukaComic-${safeTag}-mac-arm64.zip`)
+  const basePath = join(dir, `ItsukaComic-${safeTag}-mac-arm64.dmg`)
   if (!existsSync(basePath)) return basePath
 
   for (let suffix = 2; ; suffix++) {
     const candidate = join(
       dir,
-      `ItsukaComic-${safeTag}-mac-arm64-${suffix}.zip`
+      `ItsukaComic-${safeTag}-mac-arm64-${suffix}.dmg`
     )
     if (!existsSync(candidate)) return candidate
   }

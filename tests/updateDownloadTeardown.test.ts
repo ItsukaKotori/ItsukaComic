@@ -29,7 +29,7 @@ import { UpdateService, type FetchLike } from '../src/main/updateService'
 
 const NOW = new Date('2026-12-04T12:00:00.000Z')
 const ZIP_BYTES = Buffer.from('PK fake ItsukaComic update package contents')
-const ZIP_URL = 'https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.3.2/ItsukaComic-mac-arm64.zip'
+const ZIP_URL = 'https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.3.2/ItsukaComic-mac-arm64.dmg'
 const SHA_URL = `${ZIP_URL}.sha256`
 const RELEASE_URL = 'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.2'
 
@@ -53,8 +53,8 @@ beforeEach(() => {
         name: 'ItsukaComic 0.3.2',
         releaseUrl: RELEASE_URL,
         publishedAt: '2026-12-01T08:00:00Z',
-        assetName: 'ItsukaComic-mac-arm64.zip',
-        checksumName: 'ItsukaComic-mac-arm64.zip.sha256',
+        assetName: 'ItsukaComic-mac-arm64.dmg',
+        checksumName: 'ItsukaComic-mac-arm64.dmg.sha256',
         zipUrl: ZIP_URL,
         sha256Url: SHA_URL
       }
@@ -92,7 +92,7 @@ describe('UpdateService download teardown', () => {
   it('removes the part file only after the write stream closed', async () => {
     const impl: FetchLike = async url => {
       if (url === SHA_URL) {
-        return new Response(`${sha256Of(ZIP_BYTES)}  ItsukaComic-mac-arm64.zip\n`, {
+        return new Response(`${sha256Of(ZIP_BYTES)}  ItsukaComic-mac-arm64.dmg\n`, {
           status: 200
         })
       }

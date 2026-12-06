@@ -23,17 +23,17 @@ const RECENT_CHECK = '2026-12-04T10:00:00.000Z'
 const API_URL =
   'https://api.github.com/repos/ItsukaKotori/ItsukaComic/releases/latest'
 const FALLBACK_URL = 'https://github.com/ItsukaKotori/ItsukaComic/releases'
-const ZIP_NAME = 'ItsukaComic-mac-arm64.zip'
-const SHA_NAME = `${ZIP_NAME}.sha256`
+const DMG_NAME = 'ItsukaComic-mac-arm64.dmg'
+const SHA_NAME = `${DMG_NAME}.sha256`
 const RELEASE_URL =
   'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.1'
-const ZIP_URL = `https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.3.1/${ZIP_NAME}`
+const ZIP_URL = `https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.3.1/${DMG_NAME}`
 const SHA_URL = `${ZIP_URL}.sha256`
 
 const REFRESHED_TAG = 'v0.3.2'
 const REFRESHED_RELEASE_URL =
   'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.2'
-const REFRESHED_ZIP_URL = `https://github.com/ItsukaKotori/ItsukaComic/releases/download/${REFRESHED_TAG}/${ZIP_NAME}`
+const REFRESHED_ZIP_URL = `https://github.com/ItsukaKotori/ItsukaComic/releases/download/${REFRESHED_TAG}/${DMG_NAME}`
 const REFRESHED_SHA_URL = `${REFRESHED_ZIP_URL}.sha256`
 const REFRESHED_PUBLIC_RELEASE = {
   version: '0.3.2',
@@ -41,7 +41,7 @@ const REFRESHED_PUBLIC_RELEASE = {
   name: 'ItsukaComic 0.3.2',
   releaseUrl: REFRESHED_RELEASE_URL,
   publishedAt: '2026-12-01T08:00:00Z',
-  assetName: ZIP_NAME,
+  assetName: DMG_NAME,
   checksumName: SHA_NAME,
   notes: ''
 }
@@ -59,7 +59,7 @@ const PUBLIC_RELEASE = {
   name: 'ItsukaComic 0.3.1',
   releaseUrl: RELEASE_URL,
   publishedAt: '2026-11-30T08:00:00Z',
-  assetName: ZIP_NAME,
+  assetName: DMG_NAME,
   checksumName: SHA_NAME,
   notes: ''
 }
@@ -71,7 +71,7 @@ const CACHED_RELEASE: CachedUpdate = {
   sha256Url: SHA_URL
 }
 
-const ZIP_ASSET = { name: ZIP_NAME, browser_download_url: ZIP_URL }
+const ZIP_ASSET = { name: DMG_NAME, browser_download_url: ZIP_URL }
 const SHA_ASSET = { name: SHA_NAME, browser_download_url: SHA_URL }
 
 interface FetchCall {
@@ -169,7 +169,7 @@ function refreshedPayload(): Record<string, unknown> {
     html_url: REFRESHED_RELEASE_URL,
     published_at: REFRESHED_PUBLIC_RELEASE.publishedAt,
     assets: [
-      { name: ZIP_NAME, browser_download_url: REFRESHED_ZIP_URL },
+      { name: DMG_NAME, browser_download_url: REFRESHED_ZIP_URL },
       { name: SHA_NAME, browser_download_url: REFRESHED_SHA_URL }
     ]
   })
@@ -180,7 +180,7 @@ function sha256Of(bytes: Buffer): string {
 }
 
 function checksumResponse(bytes: Buffer): Response {
-  return new Response(`${sha256Of(bytes)}  ${ZIP_NAME}\n`, { status: 200 })
+  return new Response(`${sha256Of(bytes)}  ${DMG_NAME}\n`, { status: 200 })
 }
 
 function zipResponse(bytes: Buffer): Response {
@@ -191,7 +191,7 @@ function zipResponse(bytes: Buffer): Response {
 }
 
 function downloadPath(tag: string): string {
-  return join(root, 'downloads', `ItsukaComic-${tag}-mac-arm64.zip`)
+  return join(root, 'downloads', `ItsukaComic-${tag}-mac-arm64.dmg`)
 }
 
 function listing(dir: string): string[] {
@@ -884,12 +884,12 @@ describe('UpdateService.download', () => {
 
     expect(progress.length).toBeGreaterThanOrEqual(2)
     expect(progress[0]).toEqual({
-      fileName: 'ItsukaComic-v0.3.1-mac-arm64.zip',
+      fileName: 'ItsukaComic-v0.3.1-mac-arm64.dmg',
       received: 0,
       total: null
     })
     expect(progress[progress.length - 1]).toEqual({
-      fileName: 'ItsukaComic-v0.3.1-mac-arm64.zip',
+      fileName: 'ItsukaComic-v0.3.1-mac-arm64.dmg',
       received: ZIP_BYTES.byteLength,
       total: ZIP_BYTES.byteLength
     })
@@ -946,7 +946,7 @@ describe('UpdateService.download', () => {
     expect(calls).toHaveLength(2)
     expect(revealed).toEqual([downloadPath('v0.3.1')])
     expect(listing(join(root, 'downloads'))).toEqual([
-      'ItsukaComic-v0.3.1-mac-arm64.zip'
+      'ItsukaComic-v0.3.1-mac-arm64.dmg'
     ])
   })
 
@@ -1528,7 +1528,7 @@ describe('UpdateService.download', () => {
     const downloads = join(root, 'downloads')
     mkdirSync(downloads, { recursive: true })
     const base = downloadPath('v0.3.1')
-    const second = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64-2.zip')
+    const second = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64-2.dmg')
     writeFileSync(base, 'existing download')
     writeFileSync(second, 'existing second download')
     const revealed: string[] = []
@@ -1544,16 +1544,16 @@ describe('UpdateService.download', () => {
 
     const status = await service.download()
 
-    const third = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64-3.zip')
+    const third = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64-3.dmg')
     expect(status.downloaded).toEqual({ tag: 'v0.3.1', path: third })
     expect(revealed).toEqual([third])
     expect(readFileSync(base, 'utf8')).toBe('existing download')
     expect(readFileSync(second, 'utf8')).toBe('existing second download')
     expect(readFileSync(third).equals(ZIP_BYTES)).toBe(true)
     expect(listing(downloads)).toEqual([
-      'ItsukaComic-v0.3.1-mac-arm64-2.zip',
-      'ItsukaComic-v0.3.1-mac-arm64-3.zip',
-      'ItsukaComic-v0.3.1-mac-arm64.zip'
+      'ItsukaComic-v0.3.1-mac-arm64-2.dmg',
+      'ItsukaComic-v0.3.1-mac-arm64-3.dmg',
+      'ItsukaComic-v0.3.1-mac-arm64.dmg'
     ])
   })
 
@@ -1599,9 +1599,9 @@ describe('UpdateService.download', () => {
   it('removes stale part files on startup without touching final downloads', () => {
     const downloads = join(root, 'downloads')
     mkdirSync(downloads, { recursive: true })
-    const stalePart = join(downloads, 'ItsukaComic-v0.3.0-mac-arm64.zip.part')
-    const otherPart = join(downloads, 'notes.zip.part')
-    const finalFile = join(downloads, 'ItsukaComic-v0.3.0-mac-arm64.zip')
+    const stalePart = join(downloads, 'ItsukaComic-v0.3.0-mac-arm64.dmg.part')
+    const otherPart = join(downloads, 'notes.dmg.part')
+    const finalFile = join(downloads, 'ItsukaComic-v0.3.1-mac-arm64.dmg')
     writeFileSync(stalePart, 'stale')
     writeFileSync(otherPart, 'other')
     writeFileSync(finalFile, 'final')

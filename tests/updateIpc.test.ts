@@ -53,7 +53,7 @@ function makeService() {
       status = {
         ...status,
         phase: 'downloading',
-        download: { fileName: 'ItsukaComic.zip', received: 10, total: 100 }
+        download: { fileName: 'ItsukaComic.dmg', received: 10, total: 100 }
       }
       return status
     }),
@@ -111,14 +111,14 @@ describe('update IPC', () => {
     expect(result).toEqual({
       ...IDLE_STATUS,
       phase: 'downloading',
-      download: { fileName: 'ItsukaComic.zip', received: 10, total: 100 }
+      download: { fileName: 'ItsukaComic.dmg', received: 10, total: 100 }
     })
     expect(service.download).toHaveBeenCalledTimes(1)
 
     const progress: UpdateStatus = {
       ...IDLE_STATUS,
       phase: 'downloading',
-      download: { fileName: 'ItsukaComic.zip', received: 55, total: 100 }
+      download: { fileName: 'ItsukaComic.dmg', received: 55, total: 100 }
     }
     emit(progress)
 
@@ -178,8 +178,8 @@ describe('update IPC', () => {
         name: 'ItsukaComic 0.3.1',
         releaseUrl: 'https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.3.1',
         publishedAt: '2026-11-30T08:00:00Z',
-        assetName: 'ItsukaComic-mac-arm64.zip',
-        checksumName: 'ItsukaComic-mac-arm64.zip.sha256',
+        assetName: 'ItsukaComic-mac-arm64.dmg',
+        checksumName: 'ItsukaComic-mac-arm64.dmg.sha256',
         notes: ''
       }
     }

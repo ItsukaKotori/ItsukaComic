@@ -522,7 +522,7 @@ export function SettingsView(props: {
                       </Button>
                     </div>
                     <p className="mt-1.5 text-[9.5px] leading-[1.7] text-muted">
-                      退出 ItsukaComic 后解压 zip，替换「应用程序」里的旧版本。
+                      退出 ItsukaComic 后打开 dmg，把 ItsukaComic 拖进「应用程序」并替换旧版本。
                     </p>
                   </div>
                 )}
