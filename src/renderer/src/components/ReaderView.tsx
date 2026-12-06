@@ -1082,9 +1082,16 @@ export function ReaderView(props: {
         : `${activeSpread.start + 1}–${activeSpread.end + 1}`
       : `${pageIndex + 1}`
   const bookmarked = bookmarks.includes(currentBookmarkIndex())
-  // 撤销提示往上让位:卷边界卡片(bottom-104)和操作提示(bottom-96)都可能同时出现
-  const undoToastBottom =
-    showPrev || showNext ? 168 : coverNotice ? 148 : 116
+  // 三层浮层自下而上让位:卷边界卡片(bottom-104) → 操作提示 → 撤销提示,同时出现时依次上移
+  const boundaryVisible = showPrev || showNext
+  const coverNoticeBottom = boundaryVisible ? 148 : 96
+  const undoToastBottom = boundaryVisible
+    ? coverNotice
+      ? 180
+      : 168
+    : coverNotice
+      ? 148
+      : 116
 
   return (
     <div
@@ -1680,7 +1687,8 @@ export function ReaderView(props: {
       {coverNotice && (
         <div
           role="status"
-          className="pointer-events-none absolute bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-[3px] border border-paper/15 bg-paper/95 px-3 py-1.5 text-[10px] tracking-[.06em] text-ink shadow-menu"
+          className="pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 rounded-[3px] border border-paper/15 bg-paper/95 px-3 py-1.5 text-[10px] tracking-[.06em] text-ink shadow-menu"
+          style={{ bottom: `${coverNoticeBottom}px` }}
         >
           {coverNotice}
         </div>

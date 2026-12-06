@@ -17,13 +17,15 @@ export function VolumeBoundaryPrompt(props: {
 
   return (
     <div
+      role="group"
+      aria-label="卷切换提示"
       className="app-no-drag absolute bottom-[104px] left-1/2 z-20 flex max-w-[80vw] -translate-x-1/2 animate-fade-in items-center gap-1 rounded-[4px] border border-paper/15 bg-reader/85 p-1 shadow-menu backdrop-blur-sm"
       onClick={event => event.stopPropagation()}
-      onWheel={event => event.stopPropagation()}
     >
       {previous && (
         <button
           type="button"
+          title={`上一卷：${previous.title}`}
           onClick={() => onOpen(previous.folderPath)}
           className="flex h-8 min-w-0 items-center gap-1 rounded-[3px] border border-tea-soft/35 bg-tea/15 px-2.5 text-[10.5px] text-tea-soft transition-colors hover:bg-tea/30 focus-visible:outline-paper"
         >
@@ -34,6 +36,7 @@ export function VolumeBoundaryPrompt(props: {
       {next && (
         <button
           type="button"
+          title={`下一卷：${next.title}`}
           onClick={() => onOpen(next.folderPath)}
           className="flex h-8 min-w-0 items-center gap-1 rounded-[3px] border border-tea-soft/35 bg-tea/15 px-2.5 text-[10.5px] text-tea-soft transition-colors hover:bg-tea/30 focus-visible:outline-paper"
         >
