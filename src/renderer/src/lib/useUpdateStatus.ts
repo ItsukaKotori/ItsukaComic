@@ -4,6 +4,7 @@ import { api } from '../api'
 
 export interface UpdateController {
   status: UpdateStatus | null
+  autoCheckPending: boolean
   check(): Promise<void>
   download(): Promise<void>
   cancel(): Promise<void>
@@ -29,6 +30,7 @@ function withServiceError(previous: UpdateStatus | null): UpdateStatus {
 
 export function useUpdateStatus(): UpdateController {
   const [status, setStatus] = useState<UpdateStatus | null>(null)
+  const [autoCheckPending, setAutoCheckPending] = useState(false)
   const mountedRef = useRef(false)
 
   useEffect(() => {
@@ -68,10 +70,18 @@ export function useUpdateStatus(): UpdateController {
 
   return {
     status,
+    autoCheckPending,
     check: () => run(() => api.checkForUpdates()),
     download: () => run(() => api.downloadUpdate()),
     cancel: () => run(() => api.cancelUpdateDownload()),
-    setAutoCheck: enabled => run(() => api.setAutoCheckUpdates(enabled)),
+    setAutoCheck: async enabled => {
+      setAutoCheckPending(true)
+      try {
+        await run(() => api.setAutoCheckUpdates(enabled))
+      } finally {
+        if (mountedRef.current) setAutoCheckPending(false)
+      }
+    },
     openRelease: () => run(() => api.openUpdateRelease()),
     showDownload: () => run(() => api.showDownloadedUpdate())
   }

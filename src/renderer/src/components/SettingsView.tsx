@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   Download,
@@ -79,6 +79,8 @@ export function SettingsView(props: {
   const [confirmingFolder, setConfirmingFolder] = useState<string | null>(null)
   const [confirmingMissing, setConfirmingMissing] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const statusRef = useRef<HTMLDivElement>(null)
+  const focusInsideRef = useRef(false)
 
   const counts = useMemo(
     () => countSeriesByFolder(snapshot?.series ?? [], folders),
@@ -94,6 +96,23 @@ export function SettingsView(props: {
       if (closeTimer.current) clearTimeout(closeTimer.current)
     }
   }, [])
+
+  useLayoutEffect(() => {
+    const root = statusRef.current
+    if (!root) return
+    const active = document.activeElement
+    if (active instanceof HTMLElement && root.contains(active)) {
+      focusInsideRef.current = true
+      return
+    }
+    if (!focusInsideRef.current) return
+    // 焦点原本落在更新区,状态切换后按钮被卸载导致焦点掉回 body:
+    // 把焦点交给区内下一个可用按钮
+    const next = root.querySelector<HTMLButtonElement>('button:not([disabled])')
+    if (!next) return
+    focusInsideRef.current = false
+    next.focus()
+  }, [updateStatus])
 
   function requestClose(): void {
     if (closing) return
@@ -302,8 +321,16 @@ export function SettingsView(props: {
                   type="button"
                   role="switch"
                   aria-checked={autoCheck}
-                  onClick={() => void update.setAutoCheck(!autoCheck)}
-                  className="flex items-center gap-2 text-[10.5px] text-muted transition-colors hover:text-ink"
+                  aria-busy={update.autoCheckPending}
+                  aria-disabled={update.autoCheckPending}
+                  onClick={() => {
+                    if (update.autoCheckPending) return
+                    void update.setAutoCheck(!autoCheck)
+                  }}
+                  className={cn(
+                    'flex items-center gap-2 text-[10.5px] text-muted transition-colors hover:text-ink',
+                    update.autoCheckPending && 'opacity-60'
+                  )}
                 >
                   <span
                     aria-hidden="true"
@@ -338,7 +365,7 @@ export function SettingsView(props: {
                 </Button>
               </div>
 
-              <div className="mt-3 space-y-2.5">
+              <div ref={statusRef} className="mt-3 space-y-2.5">
                 <span role="status" aria-live="polite" className="sr-only">
                   {liveMessage}
                 </span>
