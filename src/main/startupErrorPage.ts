@@ -30,6 +30,7 @@ export function renderStartupErrorPage(data: StartupErrorPageData): string {
   html, body { height: 100%; margin: 0; }
   body {
     display: flex; flex-direction: column; box-sizing: border-box;
+    overflow-y: auto;
     padding: 44px 40px 28px 96px;
     background: #F5EEE2; color: #211C17;
     font: 13px/1.7 "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
@@ -44,12 +45,18 @@ export function renderStartupErrorPage(data: StartupErrorPageData): string {
   p { margin: 14px 0 0; color: #3C342B; }
   pre {
     margin: 14px 0 0; padding: 12px 14px;
+    max-height: 180px; overflow-y: auto;
     border: 1px solid rgba(33, 28, 23, 0.14); border-radius: 4px; background: #FAF5EC;
     white-space: pre-wrap; word-break: break-all; user-select: text;
     font: 12px/1.7 "SF Mono", Menlo, monospace; color: #211C17;
   }
   .dir { margin: 10px 0 0; font-size: 11.5px; color: #6F6558; user-select: text; word-break: break-all; }
-  .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 24px; }
+  /* 内容把窗口撑高时按钮吸底,长错误信息下「退出」仍点得到 */
+  .actions {
+    position: sticky; bottom: 0;
+    display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 24px;
+    background: #F5EEE2;
+  }
   a {
     display: inline-flex; align-items: center; height: 36px; padding: 0 18px;
     border-radius: 4px; text-decoration: none; font-size: 12.5px; font-weight: 500;

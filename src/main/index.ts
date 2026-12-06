@@ -7,8 +7,8 @@ import {
   shell,
   type MenuItemConstructorOptions
 } from 'electron'
-import { mkdirSync } from 'fs'
-import { join } from 'path'
+import { existsSync, mkdirSync } from 'fs'
+import { dirname, join, resolve } from 'path'
 import { registerComicScheme, installComicProtocol } from './comicProtocol'
 import { configureAssetCache } from './assetCache'
 import { configurePdfjsAssets } from './pdfDocument'
@@ -64,6 +64,17 @@ async function waitForAppReady(): Promise<void> {
   }
 }
 
+/** 数据目录可能根本没建出来:退到最近一级存在的祖先目录 */
+function nearestExistingDirectory(dir: string): string {
+  let current = resolve(dir)
+  while (!existsSync(current)) {
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return current
+}
+
 /** 优先用应用自己的界面展示启动失败;窗口出不来时退回系统弹框 */
 async function reportStartupFailure(failure: StartupFailure): Promise<void> {
   startupFailure = failure
@@ -73,7 +84,7 @@ async function reportStartupFailure(failure: StartupFailure): Promise<void> {
       message: failure.message,
       dataDir: failure.dataDir,
       openDataDir: dir => {
-        void shell.openPath(dir).then(error => {
+        void shell.openPath(nearestExistingDirectory(dir)).then(error => {
           if (error) console.error('failed to open the data directory', error)
         })
       }
