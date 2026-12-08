@@ -149,7 +149,7 @@ git commit -m "docs: record the Electron performance baseline"
 
 **Interfaces:**
 - Produces crate `itsuka_comic_lib` with `pub fn run()`.
-- Produces `src-tauri/Cargo.toml` with `tauri = "2"`, `serde`/`serde_json`, `tauri-build` as a build dependency.
+- Produces `src-tauri/Cargo.toml` with `tauri = { version = "2", features = [] }`, `serde`/`serde_json`, `tauri-build` as a build dependency.
 - Produces `tauri.conf.json` with `productName: "ItsukaComic"`, `version: "0.6.0"`, `identifier: "com.itsuka.comic"`, window label `main`, 1600×1000, min 900×600, `titleBarStyle: "Overlay"`, `hiddenTitle: true`, `trafficLightPosition {x:16,y:16}`, `backgroundColor: "#F5EEE2"`, `bundle.targets: ["app", "dmg"]`, `bundle.macOS.minimumSystemVersion: "13.3"`, `frontendDist: "placeholder"` for this task.
 - Produces capabilities with `core:default` only.
 
@@ -166,7 +166,7 @@ Expected: `npm run tauri -- --version` prints a 2.x version.
 - [ ] **Step 3: Generate icons**
 
 Run: `npm run tauri -- icon build/icon.png`
-Expected: `src-tauri/icons/icon.icns`, `icon.png`, and the `32x32.png`/`128x128.png` set exist.
+Expected: `src-tauri/icons/icon.icns`, `icon.png`, and the `32x32.png`/`128x128.png` set exist. If the CLI requires `tauri.conf.json` first, create that file in Step 5 and re-run this step; keep only the desktop icon set and delete generated `android/`/`ios/` directories.
 
 - [ ] **Step 4: Create the crate files**
 
