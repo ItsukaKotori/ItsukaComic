@@ -263,6 +263,7 @@ Electron 相关文件（`src/main`、`src/preload`、`electron.vite.config.ts`�
 - 监听：`notify` + `notify-debouncer-full`，对齐 chokidar 配置：
   - 去抖 500ms；写入稳定阈值 300ms / 轮询 100ms；忽略点开头文件与目录；深度 12。
   - `addDir` / `unlinkDir` 按目录去抖，其余按父目录去抖；异常静默，窗口聚焦时全量重扫兜底。
+  - **监听粒度**：只对目录建立原生 watch（macOS 上用目录级 FSEvents），绝不为每个文件各开一个 watch；必须有描述符预算与降级路径，并用 5,000 系列 fixture 验证 CPU/RSS 稳定。Electron 版的 chokidar 逐文件监听在 5,000 系列上触发 `EMFILE` 重试风暴（基线文档 §5），这是本次必须修掉的缺陷。
 - 扫描队列串行（`enqueueScan` 语义），避免重扫与增量扫描互相覆盖。
 
 ### 6.8 存储与迁移
@@ -332,6 +333,8 @@ CREATE TABLE settings (
 | 长图滚动峰值 | 500 页 WebP 卷连续滚动 60 秒 |
 | 扫描耗时 | 5,000 系列 / 20,000 卷 fixture 全量扫描 |
 | 关闭阅读器后内存 | 退出阅读视图 30 秒后 |
+
+**基线修正（2026-12-06 实测）**：Electron 在 5,000 系列书库上因 chokidar 逐文件监听触发 `EMFILE` 重试风暴，主进程无法进入稳态（RSS 1.5→3.8 GiB、CPU 约 20%、一次 IPC 104 秒），所以相对门槛使用 22/502 系列的稳态数字；详见 `docs/superpowers/benchmarks/2026-12-06-electron-baseline.md`。5,000 系列单独作为稳定性门槛：Tauri 必须 CPU 接近 0、RSS 不随时间上涨、无 `EMFILE`/重试风暴。Electron 基线：dmg 152.5 MiB、.app 385 MiB。
 
 门槛：
 
