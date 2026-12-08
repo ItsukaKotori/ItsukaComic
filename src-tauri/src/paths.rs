@@ -16,7 +16,7 @@ pub fn default_data_dir(home: &Path) -> PathBuf {
 pub fn resolve_data_dir(packaged: bool, default_path: &Path, env_dir: Option<&str>) -> PathBuf {
     let trimmed = env_dir.map(str::trim).filter(|dir| !dir.is_empty());
     if let Some(dir) = trimmed {
-        return resolve_env_dir(dir);
+        return resolve_path(dir);
     }
     if !packaged {
         return append_dev_suffix(default_path);
@@ -32,7 +32,7 @@ fn append_dev_suffix(path: &Path) -> PathBuf {
 }
 
 /// 匹配 Node 的 `path.resolve(value)`：相对路径基于当前目录解析并规范化。
-fn resolve_env_dir(value: &str) -> PathBuf {
+pub(crate) fn resolve_path(value: &str) -> PathBuf {
     let path = Path::new(value);
     if path.is_absolute() {
         return normalize(path);

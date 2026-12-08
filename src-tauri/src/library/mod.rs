@@ -2,10 +2,15 @@
 
 pub mod error;
 pub mod migrate;
+pub mod natural_sort;
 pub mod open;
 pub mod schema;
 
 pub use error::LibraryError;
-pub use migrate::{init_schema, migrate_v7_to_v8};
+pub use migrate::{
+    assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
+    migrate_v2_to_v3, migrate_v3_to_v4, migrate_v7_to_v8,
+};
+pub use natural_sort::natural_compare;
 pub use open::open_library;
 pub use schema::{SCHEMA_VERSION, create_schema};
