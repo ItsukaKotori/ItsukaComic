@@ -2,16 +2,21 @@
 
 pub mod collation;
 pub mod error;
+pub mod first_run;
 pub mod legacy;
+pub mod local_storage;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
 pub mod schema;
+pub mod settings;
 pub mod snapshot;
 
 pub use collation::compare_paths;
 pub use error::LibraryError;
+pub use first_run::{FirstRunReport, LocalStorageMigration, run_first_run};
 pub use legacy::import_legacy_json;
+pub use local_storage::{decode_local_storage_entry, migrate_local_storage};
 pub use migrate::{
     assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, migrate_v6_to_v7,
@@ -20,4 +25,5 @@ pub use migrate::{
 pub use natural_sort::natural_compare;
 pub use open::open_library;
 pub use schema::{SCHEMA_VERSION, create_schema};
+pub use settings::{SettingsError, get_setting, set_setting, validate_key};
 pub use snapshot::{ComicSummary, LibrarySnapshot, SeriesMeta, SeriesSummary, get_snapshot};
