@@ -424,7 +424,7 @@ Port `migrateV5`, `migrateV6`, `migrateV7`, `backupBeforeV6/V7`, and `importLega
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test --manifest-path src-tauri/Cargo.toml --test library_migrations`
-Expected: 11 passing (5 from Task 6 + 6 new).
+Expected: 14 passing (8 from Task 6 + 6 new).
 
 - [ ] **Step 5: Commit**
 
@@ -440,6 +440,7 @@ git commit -m "feat: port library migrations v5 through v7 and legacy import"
 **Files:**
 - Create: `src-tauri/src/library/snapshot.rs`
 - Create: `src-tauri/src/library/collation.rs`
+- Modify: `src-tauri/src/library/migrate.rs` (use `compare_paths` for the sort-order tie-break)
 - Modify: `src-tauri/src/library/mod.rs`
 - Modify: `src-tauri/Cargo.toml` (`icu = { version = "2", features = ["compiled_data", "sync"] }`, `sys-locale`)
 - Test: `src-tauri/tests/snapshot_golden.rs`
@@ -483,7 +484,7 @@ Expected: FAIL — unresolved modules / missing golden file.
 
 - [ ] **Step 4: Implement collation**
 
-`compare_paths` builds one `icu::collator::Collator` in a `OnceLock` with `Collator::try_new(locale.into(), CollatorOptions::default())` from `sys_locale::get_locale()` (parse to `icu::locale::Locale`, fallback `en`), and returns bytewise comparison when construction fails.
+`compare_paths` builds one `icu::collator::Collator` in a `OnceLock` with `Collator::try_new(locale.into(), CollatorOptions::default())` from `sys_locale::get_locale()` (parse to `icu::locale::Locale`, fallback `en`), and returns bytewise comparison when construction fails. Replace the byte-order folder-path tie-break in `migrate.rs::assign_initial_sort_order` with `compare_paths` (Task 6 left it as a temporary divergence); add a migration test that `Vol 1`/`vol 1` ties follow the collator, not byte order.
 
 - [ ] **Step 5: Implement the snapshot**
 
