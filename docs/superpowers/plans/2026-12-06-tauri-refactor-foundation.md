@@ -410,7 +410,7 @@ Extend `src-tauri/tests/library_migrations.rs`:
 - `v6_to_v7_creates_hidden_pages`: assert `hidden_pages` and `idx_hidden_pages_page` exist.
 - `v5_backup_is_written_before_migration`: assert `library.sqlite.v5.bak` exists and is a valid SQLite file.
 - `legacy_json_imports_and_is_renamed`: create version 0 with a `library.json` containing `{ version: 1, watchedFolders: ["/lib"], comics: [...] }`; open; assert the comics and watched folder exist and `library.json.migrated-*` exists.
-- `malformed_legacy_json_fails_closed`: malformed JSON; assert an error and no partial rows.
+- `malformed_legacy_json_fails_closed`: malformed JSON; assert an empty library, zero rows in `comics`/`comic_pages`/`series`/`watched_folders`, and `library.json.corrupt-*` (Electron `importLegacy` parity, not an open error).
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
