@@ -532,7 +532,7 @@ pub fn run_first_run(conn: &Connection, data_dir: &Path) -> FirstRunReport;
 - `FirstRunReport { local_storage: LocalStorageMigration }` with `LocalStorageMigration::{Done(usize), Skipped, AlreadyDone}`.
 - Marker key: `migration.local-storage` = `done` or `skipped`.
 - Imported keys: `itsuka.reading-mode`, `itsuka.reading-direction`, `itsuka.library-filters`, `itsuka.library-filters-collapsed`, and `itsuka.reader.<encoded volume>.<mode|direction|zoom|theme|font>`.
-- Chromium localStorage key format: `_<origin>\x00\x01<key>`; value prefix `0x00` = UTF-8, `0x01` = UTF-16BE; any other prefix falls back to UTF-8. Unknown keys are ignored.
+- Chromium localStorage key format: `_<origin>\x00<key-tag><key-bytes>` (the tag is `0x00` UTF-16LE or `0x01` Latin-1; our known keys are ASCII, so strip the tag and decode as UTF-8). Value prefix `0x00` = UTF-16LE, `0x01` = Latin-1 (ISO-8859-1); any other prefix falls back to UTF-8. This is the on-disk Chromium format (real-data smoke in Task 12 caught the earlier UTF-8/UTF-16BE assumption). Unknown keys are ignored.
 - **Never open the live Electron store.** `rusty-leveldb` has no read-only mode: `DB::open` takes a LOCK and can rewrite the manifest/compact/delete files. Copy `<data_dir>/Local Storage/leveldb` into a `tempfile::TempDir` and open the copy; drop it afterwards.
 - Marker rule: if the source `Local Storage` directory is absent, write `skipped`. If it exists but the copy/open/iterate fails (locked, corrupt, unparseable), return `Skipped` but leave the marker unset so the next launch retries; do not permanently lose preferences because of a transient lock.
 
@@ -550,7 +550,7 @@ In `src-tauri/tests/first_run.rs`:
 - `first_run_succeeds_without_local_storage`: temp data dir with no `Local Storage`; assert `Skipped`, marker `skipped`, and a second call returns `AlreadyDone`.
 - `present_but_unreadable_store_is_retried`: create `Local Storage/leveldb` with garbage; assert `Skipped` and no marker, and that a second call still attempts (marker still absent).
 - `first_run_is_idempotent`: call twice; assert the marker and no duplicate rows.
-- `decodes_utf8_value`, `decodes_utf16be_value`, `ignores_unknown_keys`, `returns_none_for_malformed_entry` (unit tests in `local_storage.rs`).
+- `decodes_latin1_value`, `decodes_utf16le_value`, `decodes_the_real_chromium_scroll_value` (`_file://\x00\x01itsuka.reading-mode` + `\x01scroll` → `("itsuka.reading-mode", "scroll")`), `ignores_unknown_keys`, `returns_none_for_malformed_entry` (unit tests in `local_storage.rs`).
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
