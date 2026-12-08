@@ -1,12 +1,15 @@
 //! 书库数据层:SQLite 打开、schema 版本与迁移。
 
+pub mod collation;
 pub mod error;
 pub mod legacy;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
 pub mod schema;
+pub mod snapshot;
 
+pub use collation::compare_paths;
 pub use error::LibraryError;
 pub use legacy::import_legacy_json;
 pub use migrate::{
@@ -17,3 +20,4 @@ pub use migrate::{
 pub use natural_sort::natural_compare;
 pub use open::open_library;
 pub use schema::{SCHEMA_VERSION, create_schema};
+pub use snapshot::{ComicSummary, LibrarySnapshot, SeriesMeta, SeriesSummary, get_snapshot};

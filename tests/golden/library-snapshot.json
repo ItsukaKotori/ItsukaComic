@@ -1,0 +1,180 @@
+{
+  "watchedFolders": [
+    "/fixtures/系列A",
+    "/fixtures/单卷系列"
+  ],
+  "comics": [
+    {
+      "folderPath": "/fixtures/系列A/第1卷",
+      "seriesPath": "/fixtures/系列A",
+      "title": "第1卷",
+      "customTitle": null,
+      "author": "",
+      "kind": "images",
+      "epubMode": null,
+      "issue": "1",
+      "coverPath": "/fixtures/系列A/第1卷/001.webp",
+      "pageCount": 2,
+      "lastPageIndex": 0,
+      "progress": 0.5,
+      "lastReadAt": "2026-12-06T12:00:00.000Z",
+      "isFinished": false,
+      "isMissing": false,
+      "addedAt": "2026-12-06T00:00:00.000Z"
+    },
+    {
+      "folderPath": "/fixtures/系列A/第2卷",
+      "seriesPath": "/fixtures/系列A",
+      "title": "第2卷",
+      "customTitle": "第二卷",
+      "author": "作者A",
+      "kind": "images",
+      "epubMode": null,
+      "issue": "2",
+      "coverPath": "/fixtures/系列A/第2卷/001.webp",
+      "pageCount": 2,
+      "lastPageIndex": 1,
+      "progress": 0.25,
+      "lastReadAt": null,
+      "isFinished": false,
+      "isMissing": false,
+      "addedAt": "2026-12-06T00:01:00.000Z"
+    },
+    {
+      "folderPath": "/fixtures/系列A/第10卷",
+      "seriesPath": "/fixtures/系列A",
+      "title": "第10卷",
+      "customTitle": null,
+      "author": "作者A",
+      "kind": "images",
+      "epubMode": null,
+      "issue": "10",
+      "coverPath": null,
+      "pageCount": 2,
+      "lastPageIndex": 0,
+      "progress": 0,
+      "lastReadAt": null,
+      "isFinished": true,
+      "isMissing": false,
+      "addedAt": "2026-12-06T00:02:00.000Z"
+    },
+    {
+      "folderPath": "/fixtures/单卷系列",
+      "seriesPath": "/fixtures/单卷系列",
+      "title": "单卷系列",
+      "customTitle": null,
+      "author": "",
+      "kind": "pdf",
+      "epubMode": null,
+      "issue": null,
+      "coverPath": null,
+      "pageCount": 12,
+      "lastPageIndex": 11,
+      "progress": 1,
+      "lastReadAt": "2026-12-07T08:00:00.000Z",
+      "isFinished": true,
+      "isMissing": false,
+      "addedAt": "2026-12-06T00:03:00.000Z"
+    }
+  ],
+  "series": [
+    {
+      "seriesPath": "/fixtures/系列A",
+      "title": "系列A",
+      "customTitle": null,
+      "author": "作者A",
+      "year": 2020,
+      "status": "ongoing",
+      "tags": [
+        "奇幻"
+      ],
+      "volumes": [
+        {
+          "folderPath": "/fixtures/系列A/第1卷",
+          "seriesPath": "/fixtures/系列A",
+          "title": "第1卷",
+          "customTitle": null,
+          "author": "",
+          "kind": "images",
+          "epubMode": null,
+          "issue": "1",
+          "coverPath": "/fixtures/系列A/第1卷/001.webp",
+          "pageCount": 2,
+          "lastPageIndex": 0,
+          "progress": 0.5,
+          "lastReadAt": "2026-12-06T12:00:00.000Z",
+          "isFinished": false,
+          "isMissing": false,
+          "addedAt": "2026-12-06T00:00:00.000Z"
+        },
+        {
+          "folderPath": "/fixtures/系列A/第2卷",
+          "seriesPath": "/fixtures/系列A",
+          "title": "第2卷",
+          "customTitle": "第二卷",
+          "author": "作者A",
+          "kind": "images",
+          "epubMode": null,
+          "issue": "2",
+          "coverPath": "/fixtures/系列A/第2卷/001.webp",
+          "pageCount": 2,
+          "lastPageIndex": 1,
+          "progress": 0.25,
+          "lastReadAt": null,
+          "isFinished": false,
+          "isMissing": false,
+          "addedAt": "2026-12-06T00:01:00.000Z"
+        },
+        {
+          "folderPath": "/fixtures/系列A/第10卷",
+          "seriesPath": "/fixtures/系列A",
+          "title": "第10卷",
+          "customTitle": null,
+          "author": "作者A",
+          "kind": "images",
+          "epubMode": null,
+          "issue": "10",
+          "coverPath": null,
+          "pageCount": 2,
+          "lastPageIndex": 0,
+          "progress": 0,
+          "lastReadAt": null,
+          "isFinished": true,
+          "isMissing": false,
+          "addedAt": "2026-12-06T00:02:00.000Z"
+        }
+      ]
+    },
+    {
+      "seriesPath": "/fixtures/单卷系列",
+      "title": "单卷系列",
+      "customTitle": null,
+      "author": "作者B",
+      "year": 2021,
+      "status": null,
+      "tags": [
+        "冒险"
+      ],
+      "volumes": [
+        {
+          "folderPath": "/fixtures/单卷系列",
+          "seriesPath": "/fixtures/单卷系列",
+          "title": "单卷系列",
+          "customTitle": null,
+          "author": "",
+          "kind": "pdf",
+          "epubMode": null,
+          "issue": null,
+          "coverPath": null,
+          "pageCount": 12,
+          "lastPageIndex": 11,
+          "progress": 1,
+          "lastReadAt": "2026-12-07T08:00:00.000Z",
+          "isFinished": true,
+          "isMissing": false,
+          "addedAt": "2026-12-06T00:03:00.000Z"
+        }
+      ]
+    }
+  ]
+}

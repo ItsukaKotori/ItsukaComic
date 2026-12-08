@@ -1,6 +1,5 @@
 //! schema 初始化与逐版本迁移,对应 `libraryStore.ts` 的 `initSchema`。
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -8,6 +7,7 @@ use std::path::Path;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
+use super::collation::compare_paths;
 use super::error::LibraryError;
 use super::legacy::import_legacy_json;
 use super::natural_sort::natural_compare;
@@ -457,13 +457,6 @@ pub fn assign_initial_sort_order(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// `folder_path.localeCompare(...)` 的兜底比较。ICU collation 由 Task 8 的
-/// `collation::compare_paths` 提供,在那之前先按字节序;两者只在同一系列里两卷的
-/// 标题自然序打平时才有差别。
-fn compare_paths(a: &str, b: &str) -> Ordering {
-    a.cmp(b)
-}
-
 /// Node 的 `path.resolve`;`paths.rs` 里已有同一语义的实现。
 fn resolve(path: &str) -> String {
     crate::paths::resolve_path(path)
@@ -512,7 +505,38 @@ fn is_inside(path: &str, directory: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{basename, dirname, is_inside};
+    use super::{assign_initial_sort_order, basename, dirname, is_inside};
+    use crate::library::schema::create_schema;
+    use rusqlite::Connection;
+
+    /// 标题自然序打平(只差大小写)时,`sort_order` 的兜底必须走 ICU collator,
+    /// 不能按字节序。ICU 默认让全小写的卷在前,字节序恰好相反(`V` < `v`)。
+    #[test]
+    fn sort_order_ties_follow_collation_not_byte_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_schema(&conn).unwrap();
+        // 先插 `Vol`,再插 `vol`:字节序兜底会给 `Vol` 0、`vol` 1
+        for (folder_path, title) in [("/lib/系列A/Vol 1", "Vol 1"), ("/lib/系列A/vol 1", "vol 1")]
+        {
+            conn.execute(
+                "INSERT INTO comics (folder_path, series_path, title, added_at)
+                 VALUES (?1, '/lib/系列A', ?2, '2026-12-06T00:00:00.000Z')",
+                rusqlite::params![folder_path, title],
+            )
+            .unwrap();
+        }
+
+        assign_initial_sort_order(&conn).unwrap();
+
+        let volumes = {
+            let mut select = conn
+                .prepare("SELECT folder_path FROM comics ORDER BY sort_order")
+                .unwrap();
+            let rows = select.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(volumes, ["/lib/系列A/vol 1", "/lib/系列A/Vol 1"]);
+    }
 
     /// 期望值取自 Node 22 的 `path.posix.dirname`:不规范化,只截到最后一个分隔符。
     #[test]
