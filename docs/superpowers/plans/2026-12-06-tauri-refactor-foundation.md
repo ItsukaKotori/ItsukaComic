@@ -516,7 +516,7 @@ git commit -m "feat: port the library snapshot with golden parity"
 - Create: `src-tauri/src/library/local_storage.rs`
 - Create: `src-tauri/src/library/first_run.rs`
 - Modify: `src-tauri/src/library/mod.rs`
-- Modify: `src-tauri/Cargo.toml` (`rusty-leveldb`)
+- Modify: `src-tauri/Cargo.toml` (`rusty-leveldb`; promote `tempfile` to a runtime dependency for the copied store)
 - Test: `src-tauri/tests/settings.rs`, `src-tauri/tests/first_run.rs`
 
 **Interfaces:**
@@ -532,7 +532,9 @@ pub fn run_first_run(conn: &Connection, data_dir: &Path) -> FirstRunReport;
 - `FirstRunReport { local_storage: LocalStorageMigration }` with `LocalStorageMigration::{Done(usize), Skipped, AlreadyDone}`.
 - Marker key: `migration.local-storage` = `done` or `skipped`.
 - Imported keys: `itsuka.reading-mode`, `itsuka.reading-direction`, `itsuka.library-filters`, `itsuka.library-filters-collapsed`, and `itsuka.reader.<encoded volume>.<mode|direction|zoom|theme|font>`.
-- Chromium localStorage key format: `_<origin>\x00\x01<key>`; value prefix `0x00` = UTF-8, `0x01` = UTF-16BE; any other prefix falls back to UTF-8. Unknown keys are ignored. Any LevelDB error returns `0` and marks `skipped`.
+- Chromium localStorage key format: `_<origin>\x00\x01<key>`; value prefix `0x00` = UTF-8, `0x01` = UTF-16BE; any other prefix falls back to UTF-8. Unknown keys are ignored.
+- **Never open the live Electron store.** `rusty-leveldb` has no read-only mode: `DB::open` takes a LOCK and can rewrite the manifest/compact/delete files. Copy `<data_dir>/Local Storage/leveldb` into a `tempfile::TempDir` and open the copy; drop it afterwards.
+- Marker rule: if the source `Local Storage` directory is absent, write `skipped`. If it exists but the copy/open/iterate fails (locked, corrupt, unparseable), return `Skipped` but leave the marker unset so the next launch retries; do not permanently lose preferences because of a transient lock.
 
 - [ ] **Step 1: Write the failing settings tests**
 
@@ -546,6 +548,7 @@ In `src-tauri/tests/settings.rs`:
 
 In `src-tauri/tests/first_run.rs`:
 - `first_run_succeeds_without_local_storage`: temp data dir with no `Local Storage`; assert `Skipped`, marker `skipped`, and a second call returns `AlreadyDone`.
+- `present_but_unreadable_store_is_retried`: create `Local Storage/leveldb` with garbage; assert `Skipped` and no marker, and that a second call still attempts (marker still absent).
 - `first_run_is_idempotent`: call twice; assert the marker and no duplicate rows.
 - `decodes_utf8_value`, `decodes_utf16be_value`, `ignores_unknown_keys`, `returns_none_for_malformed_entry` (unit tests in `local_storage.rs`).
 
@@ -560,11 +563,11 @@ Use `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE S
 
 - [ ] **Step 5: Implement the localStorage decoder and migration**
 
-Use `rusty_leveldb` read-only iteration over `<data_dir>/Local Storage/leveldb`. For each key starting with `_`, strip the origin and the `\x00\x01` version bytes, decode the value prefix, and keep only the known keys. Wrap the whole walk in `catch_unwind`-free error handling: return `0` on any `Err`.
+Copy the flat `leveldb/` directory into a `tempfile::TempDir`, then use `rusty_leveldb` iteration over the **copy**. For each key starting with `_`, strip the origin and the `\x00\x01` version bytes, decode the value prefix, and keep only the known keys. The source directory is never opened or written. Return `0` on any `Err`, and signal whether the source was absent (skip) or present-but-unreadable (retry) to the first-run orchestrator.
 
 - [ ] **Step 6: Implement first-run orchestration**
 
-Read the marker; if absent, call `migrate_local_storage`, write `done`/`skipped`, and return the report. Do not touch the database when the marker exists.
+Read the marker; if absent, call `migrate_local_storage`. Write `skipped` only when the source directory was absent; write `done` when the read succeeded (even with 0 imported keys); leave the marker unset on a present-but-unreadable store. Do not touch the database when the marker exists.
 
 - [ ] **Step 7: Run the tests to verify they pass**
 
