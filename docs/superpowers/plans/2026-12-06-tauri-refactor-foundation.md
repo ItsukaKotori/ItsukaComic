@@ -316,7 +316,6 @@ git commit -m "feat: open the library database at schema v8"
 **Files:**
 - Create: `src-tauri/src/library/natural_sort.rs`
 - Modify: `src-tauri/src/library/migrate.rs`
-- Modify: `src-tauri/src/library/open.rs` (wire `init_schema` versions 1–4)
 - Modify: `src-tauri/src/library/mod.rs`
 - Modify: `src-tauri/Cargo.toml` (`uuid` with `v4`)
 - Test: `src-tauri/tests/library_migrations.rs`
@@ -333,8 +332,8 @@ pub fn group_existing_comics(conn: &Connection) -> rusqlite::Result<()>;
 pub fn assign_initial_sort_order(conn: &Connection) -> rusqlite::Result<()>;
 pub fn natural_compare(a: &str, b: &str) -> Ordering;
 ```
-- `init_schema` behaviour matches `libraryStore.ts:435-508`: version check, `BEGIN IMMEDIATE`, chain, `PRAGMA user_version = 8`, `COMMIT`, rollback on error.
-- For versions 5–7, this task returns `LibraryError::Migration("migration v5+ not implemented yet")`; Task 7 replaces it.
+- `init_schema` stays temporary in this task: versions 1–6 still return `LibraryError::Migration(...)`. Task 6 tests call the three migration functions directly inside a transaction. Task 7 wires the complete v1–v7 chain into `init_schema`; wiring a partial chain now would always roll back at v5 and could not be tested end to end.
+- For versions 5–7, Task 7 replaces the temporary branch.
 
 - [ ] **Step 1: Write the failing natural-sort unit tests**
 
@@ -356,12 +355,12 @@ Expected: 4 passing.
 
 - [ ] **Step 5: Write the failing migration tests**
 
-In `src-tauri/tests/library_migrations.rs`:
-- `v1_groups_volumes_into_series`: build a v1 database with two volumes under `/lib/系列A` and one watched folder `/lib/系列A/第1卷`; open; assert both comics have `series_path = /lib/系列A`, one series row exists, and the watched folder is now `/lib/系列A`.
+In `src-tauri/tests/library_migrations.rs`, call the migration functions directly inside a transaction (do not use `open_library`; the full chain is wired in Task 7):
+- `v1_groups_volumes_into_series`: build a v1 database with two volumes under `/lib/系列A` and one watched folder `/lib/系列A/第1卷`; run `migrate_v1_to_v2`; assert both comics have `series_path = /lib/系列A`, one series row exists, and the watched folder is now `/lib/系列A`.
 - `v1_single_volume_under_watched_root_stays_own_series`: one volume at `/lib/单卷` with watched root `/lib/单卷`; assert `series_path = /lib/单卷`.
-- `v2_adds_sort_order_naturally`: insert `第1卷`, `第2卷`, `第10卷`; assert `sort_order` is `0,1,2` in that order.
-- `v3_adds_bookmarks_table`: assert `bookmarks` exists with the v4 columns and primary key.
-- `v4_opens_without_data_loss`: insert a comic; open; assert the comic and its `comic_pages` rows survive.
+- `v2_adds_sort_order_naturally`: insert `第1卷`, `第2卷`, `第10卷`; run `migrate_v2_to_v3`; assert `sort_order` is `0,1,2` in that order.
+- `v3_adds_bookmarks_table`: run `migrate_v3_to_v4`; assert `bookmarks` exists with the v4 columns and primary key.
+- `v3_to_v4_preserves_comic_pages`: insert a comic with pages; run `migrate_v3_to_v4`; assert the comic and its `comic_pages` rows survive.
 
 - [ ] **Step 6: Run the migration tests to verify they fail**
 
@@ -370,7 +369,7 @@ Expected: FAIL — unresolved functions.
 
 - [ ] **Step 7: Implement the v1–v4 chain**
 
-Port `groupExistingComics`, `assignInitialSortOrder`, `migrateSortOrder`, and `migrateBookmarks` from `libraryStore.ts`. Use the `uuid` crate with `v4` for `series_id` (also needed by Task 7). `assign_initial_sort_order` uses `natural_compare`.
+Port `groupExistingComics`, `assignInitialSortOrder`, `migrateSortOrder`, and `migrateBookmarks` from `libraryStore.ts`. Use the `uuid` crate with `v4` for `series_id` (also needed by Task 7). `assign_initial_sort_order` uses `natural_compare`. Do not wire these into `init_schema` yet.
 
 - [ ] **Step 8: Run the migration tests to verify they pass**
 
