@@ -5,7 +5,9 @@
 //! 没有这两个前缀的旧值按 UTF-8 解。只搬 ItsukaComic 认识的那几个键,
 //! 其余一概忽略。
 //!
-//! 这一步是尽力而为:库不存在、被锁住或读坏了都只算「跳过」,不能让首次启动失败。
+//! 这一步是尽力而为:库不存在、读坏了都只算「跳过」,不能让首次启动失败。
+//! 源目录绝不直接打开:先把 leveldb 目录复制到临时目录再读副本,
+//! 因为 rusty-leveldb 没有只读模式,打开会拿 LOCK、写 LOG,甚至压缩、删文件。
 
 use std::path::Path;
 
@@ -16,6 +18,15 @@ use super::settings::set_setting;
 
 /// 迁移结果的标记键,写在 `settings` 表里。
 pub const MARKER_KEY: &str = "migration.local-storage";
+
+/// 读源库失败的原因,决定标记怎么写。
+enum StoreError {
+    /// 根本没有 `<data_dir>/Local Storage`:这台机器没跑过 Electron,永久跳过。
+    Missing,
+
+    /// 目录在,但复制/打开/遍历失败:可能被占用或损坏,标记不写,下次再试。
+    Unreadable,
+}
 
 /// Chromium 认的全局偏好键。
 const GLOBAL_KEYS: [&str; 4] = [
@@ -43,17 +54,22 @@ pub fn decode_local_storage_entry(key: &[u8], value: &[u8]) -> Option<(String, S
 
 /// 迁移 `<data_dir>/Local Storage/leveldb` 里的偏好,返回导入的条数。
 ///
-/// 无论成功、跳过还是出错都会写下 [`MARKER_KEY`] 标记;
-/// 任何 LevelDB 错误都返回 `0`。
+/// 标记规则:源目录不存在 → 写 `skipped`;源目录在但读不了 → 不写标记,下次重试;
+/// 成功读完(哪怕 0 条)→ 写 `done`。任何 LevelDB 错误都返回 `0`。
 pub fn migrate_local_storage(conn: &Connection, data_dir: &Path) -> usize {
     migrate_and_record(conn, data_dir).unwrap_or(0)
 }
 
-/// 迁移并写标记:`Some(导入条数)` 表示跑完了,`None` 表示跳过(库缺失/读不了)。
+/// 迁移并写标记:`Some(导入条数)` 表示跑完了,`None` 表示这次跳过。
 pub(super) fn migrate_and_record(conn: &Connection, data_dir: &Path) -> Option<usize> {
-    let Some(entries) = collect_entries(data_dir).ok() else {
-        let _ = set_setting(conn, MARKER_KEY, Some("skipped"));
-        return None;
+    let entries = match collect_entries(data_dir) {
+        Ok(entries) => entries,
+        Err(StoreError::Missing) => {
+            let _ = set_setting(conn, MARKER_KEY, Some("skipped"));
+            return None;
+        }
+        // 暂时读不了:不写标记,下次启动再试
+        Err(StoreError::Unreadable) => return None,
     };
     let mut imported = 0;
     for (key, value) in entries {
@@ -65,18 +81,20 @@ pub(super) fn migrate_and_record(conn: &Connection, data_dir: &Path) -> Option<u
     Some(imported)
 }
 
-/// 打开 LevelDB 并收集所有认得的键;任何错误都返回 `Err`(调用方据此标记跳过)。
-fn collect_entries(data_dir: &Path) -> Result<Vec<(String, String)>, ()> {
+/// 把源库复制到临时目录,打开副本并收集所有认得的键;源目录只读不写。
+fn collect_entries(data_dir: &Path) -> Result<Vec<(String, String)>, StoreError> {
     let directory = data_dir.join("Local Storage").join("leveldb");
     if !directory.is_dir() {
-        return Err(());
+        return Err(StoreError::Missing);
     }
+    let copy = copy_store(&directory).map_err(|_| StoreError::Unreadable)?;
     let options = rusty_leveldb::Options {
         create_if_missing: false,
         ..Default::default()
     };
-    let mut db = rusty_leveldb::DB::open(&directory, options).map_err(|_| ())?;
-    let mut iter = db.new_iter().map_err(|_| ())?;
+    let mut db =
+        rusty_leveldb::DB::open(copy.path(), options).map_err(|_| StoreError::Unreadable)?;
+    let mut iter = db.new_iter().map_err(|_| StoreError::Unreadable)?;
     let mut entries: Vec<(String, String)> = Vec::new();
     while let Some((key, value)) = iter.next() {
         let Some((name, decoded)) = decode_local_storage_entry(&key, &value) else {
@@ -89,6 +107,18 @@ fn collect_entries(data_dir: &Path) -> Result<Vec<(String, String)>, ()> {
         }
     }
     Ok(entries)
+}
+
+/// 把 leveldb 目录里的平铺文件复制进一个新临时目录;副本随 `TempDir` 一起删掉。
+fn copy_store(directory: &Path) -> std::io::Result<tempfile::TempDir> {
+    let copy = tempfile::TempDir::new()?;
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), copy.path().join(entry.file_name()))?;
+        }
+    }
+    Ok(copy)
 }
 
 /// 这个键是不是我们要搬的偏好。

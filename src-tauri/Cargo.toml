@@ -20,10 +20,8 @@ tauri = { version = "2", features = [] }
 dirs = "7"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusty-leveldb = "4"
+tempfile = "3"
 thiserror = "2"
 icu = { version = "2", features = ["compiled_data", "sync"] }
 sys-locale = "0.3"
 uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
-tempfile = "3"

@@ -26,6 +26,16 @@ fn leveldb_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Local Storage").join("leveldb")
 }
 
+/// 目录里的文件名(排序),用来确认迁移没有改动源库。
+fn dir_entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// 用 rusty-leveldb 写一个 Electron 风格的 localStorage 库。
 fn write_store(data_dir: &Path, entries: &[(Vec<u8>, Vec<u8>)]) {
     let dir = leveldb_dir(data_dir);
@@ -102,9 +112,15 @@ fn first_run_imports_local_storage() {
     let root = TempDir::new().unwrap();
     let (data_dir, conn) = open(&root);
     write_store(&data_dir, &imports());
+    let source_before = dir_entries(&leveldb_dir(&data_dir));
 
     let report = run_first_run(&conn, &data_dir);
     assert_eq!(report.local_storage, LocalStorageMigration::Done(3));
+    assert_eq!(
+        dir_entries(&leveldb_dir(&data_dir)),
+        source_before,
+        "写入设置不会改动 Electron 的源库"
+    );
 
     assert_eq!(
         get_setting(&conn, "itsuka.reading-mode")
@@ -151,9 +167,9 @@ fn first_run_is_idempotent() {
     );
 }
 
-/// 坏库不能 panic:返回 0 并标记跳过,之后不再重试。
+/// 源库在但读不了(被占用/损坏):这次跳过,但不写标记,下次启动重试。
 #[test]
-fn first_run_skips_a_corrupt_leveldb() {
+fn present_but_unreadable_store_is_retried() {
     let root = TempDir::new().unwrap();
     let (data_dir, conn) = open(&root);
     let dir = leveldb_dir(&data_dir);
@@ -163,10 +179,20 @@ fn first_run_skips_a_corrupt_leveldb() {
     let report = run_first_run(&conn, &data_dir);
     assert_eq!(report.local_storage, LocalStorageMigration::Skipped);
     assert_eq!(
-        get_setting(&conn, MARKER).unwrap().as_deref(),
-        Some("skipped")
+        get_setting(&conn, MARKER).unwrap(),
+        None,
+        "暂时失败不写标记"
+    );
+    assert_eq!(setting_count(&conn), 0, "只跳过,没写任何设置");
+    assert_eq!(
+        dir_entries(&dir),
+        ["CURRENT"],
+        "源目录只读不写:副本在临时目录里打开"
     );
 
+    // 第二次仍然会尝试,标记依旧没写
     let again = run_first_run(&conn, &data_dir);
-    assert_eq!(again.local_storage, LocalStorageMigration::AlreadyDone);
+    assert_eq!(again.local_storage, LocalStorageMigration::Skipped);
+    assert_eq!(get_setting(&conn, MARKER).unwrap(), None);
+    assert_eq!(setting_count(&conn), 0);
 }
