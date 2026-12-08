@@ -607,7 +607,7 @@ pub fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<Str
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: Option<String>) -> Result<(), String>;
 ```
-- `lib.rs::run()` resolves the data dir from `dirs::home_dir()`, `std::env::var("ITSUKA_DATA_DIR")`, and `cfg!(debug_assertions)`; opens `<data_dir>/library.sqlite` with `<data_dir>/library.json` as the legacy path; runs `run_first_run`; manages `AppState`; registers the three commands.
+- `lib.rs::run()` resolves the data dir from `dirs::home_dir()`, `std::env::var("ITSUKA_DATA_DIR")`, and `!cfg!(debug_assertions)` (the `packaged` flag; debug builds get the `-dev` suffix); opens `<data_dir>/library.sqlite` with `<data_dir>/library.json` as the legacy path; runs `run_first_run`; manages `AppState`; registers the three commands.
 
 - [ ] **Step 1: Write the failing command tests**
 
@@ -627,7 +627,7 @@ Keep the Tauri wrappers one line each: lock the mutex, call the library function
 
 - [ ] **Step 4: Wire `run()`**
 
-Compute `default_data_dir(&home)`, `resolve_data_dir(cfg!(debug_assertions), &default, env)`, `open_library`, `run_first_run`, `AppState::new`, `tauri::Builder::default().manage(state).invoke_handler(tauri::generate_handler![...])`.
+Compute `default_data_dir(&home)`, `resolve_data_dir(!cfg!(debug_assertions), &default, env)`, `open_library`, `run_first_run`, `AppState::new`, `tauri::Builder::default().manage(state).invoke_handler(tauri::generate_handler![...])`.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -650,7 +650,7 @@ git commit -m "feat: expose library and settings commands"
 - Create: `src/renderer/src/tauri/bridge.ts`
 - Modify: `src/renderer/src/main.tsx`
 - Modify: `src/renderer/src/env.d.ts`
-- Modify: `src/renderer/index.html` (CSP `connect-src` adds `ipc: http://ipc.localhost comic:`)
+- Modify: `src/renderer/index.html` (CSP `connect-src` adds `ipc: http://ipc.localhost comic: ws://localhost:1420`)
 - Modify: `src-tauri/tauri.conf.json` (`frontendDist: "../dist"`, `devUrl: "http://localhost:1420"`, `beforeDevCommand: "npm run dev:web"`, `beforeBuildCommand: "npm run build:web"`)
 - Modify: `package.json` (`@tauri-apps/api`, `vite`, scripts `dev:web`, `build:web`, `tauri:dev`, `tauri:build`)
 - Test: `tests/tauriBridge.test.ts`
@@ -661,7 +661,7 @@ git commit -m "feat: expose library and settings commands"
 export async function installTauriBridge(): Promise<void>
 ```
 It assigns `window.comic` with `getLibrary: () => invoke<LibrarySnapshot>('get_library')` and every other `ComicApi` method rejecting with `Error("not implemented in tauri yet: <method>")`.
-- `main.tsx` bootstraps asynchronously: if `__TAURI_INTERNALS__` is present, install the bridge before rendering; otherwise render immediately (Electron keeps working).
+- `main.tsx` bootstraps asynchronously: if `__TAURI_INTERNALS__` is present, install the bridge **before importing `App`**, then render; otherwise import/render immediately (Electron keeps working). A static `import { App }` would evaluate `api.ts` and read `window.comic` before the bridge exists, so use `const { App } = await import('./App')` after the bridge (or make `api.ts` lazy; prefer the dynamic import).
 
 - [ ] **Step 1: Install the frontend dependencies**
 
@@ -679,7 +679,7 @@ Expected: FAIL — cannot find `./tauri/bridge`.
 
 - [ ] **Step 4: Implement the bridge and bootstrap**
 
-Use a `Proxy` over an explicit overrides object so unimplemented methods share one rejection path. Add `__TAURI_INTERNALS__` to `env.d.ts` as `unknown`.
+Use a `Proxy` over an explicit overrides object so unimplemented methods share one rejection path. Add `__TAURI_INTERNALS__` to `env.d.ts` as `unknown`. In `main.tsx`, install the bridge first and only then `await import('./App')`, so `api.ts` never captures `undefined` for `window.comic`.
 
 - [ ] **Step 5: Add Vite config and scripts**
 
@@ -693,8 +693,8 @@ Expected: both exit 0; `dist/index.html` and `dist/assets/*` exist.
 
 - [ ] **Step 7: Run the Tauri dev app**
 
-Run: `npm run tauri:dev`
-Expected: the real React library renders with series/volumes from the migrated database. If the dev data dir is empty, add the fixture root via the UI and verify a refresh.
+Run: `ITSUKA_DATA_DIR=$(mktemp -d) npm run tauri:dev`
+Expected: the real React shell renders its empty-library state (or an existing library if you point `ITSUKA_DATA_DIR` at a populated data dir), and `window.comic.getLibrary()` returns the snapshot via Tauri IPC. This is the first end-to-end bridge check; Task 12 repeats it against a copy of real data.
 
 - [ ] **Step 8: Commit**
 
