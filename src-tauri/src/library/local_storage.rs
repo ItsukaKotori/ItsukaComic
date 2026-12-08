@@ -1,7 +1,8 @@
 //! Electron(Chromium)localStorage 的 best-effort 迁移。
 //!
 //! Chromium 把 localStorage 存在 `Local Storage/leveldb` 里。键是
-//! `_<origin>\x00\x01<键名>`,值是 `0x00`(UTF-8)或 `0x01`(UTF-16BE)加内容;
+//! `_<origin>\x00<tag><键名>`,tag 为 `0x00`(UTF-16LE)或 `0x01`(Latin-1);
+//! 值是同样的 tag 加内容,`0x00` = UTF-16LE,`0x01` = Latin-1(ISO-8859-1)。
 //! 没有这两个前缀的旧值按 UTF-8 解。只搬 ItsukaComic 认识的那几个键,
 //! 其余一概忽略。
 //!
@@ -43,9 +44,14 @@ const READER_SUFFIXES: [&str; 5] = ["mode", "direction", "zoom", "theme", "font"
 /// 解开一条 Chromium localStorage 记录;未知键与坏记录返回 `None`。
 pub fn decode_local_storage_entry(key: &[u8], value: &[u8]) -> Option<(String, String)> {
     let rest = key.strip_prefix(b"_")?;
-    // 跳过 origin,直到 `\x00\x01` 版本分隔符
-    let separator = rest.windows(2).position(|window| window == b"\x00\x01")?;
-    let name = std::str::from_utf8(&rest[separator + 2..]).ok()?;
+    // origin 以 NUL 结束,紧跟一个字节的编码 tag
+    let origin_end = rest.iter().position(|&byte| byte == 0x00)?;
+    let (tag, name) = rest[origin_end + 1..].split_first()?;
+    // 0x00 = UTF-16LE,0x01 = Latin-1;我们的键都是 ASCII,两种 tag 下键名都按 UTF-8 解
+    if !matches!(tag, 0x00 | 0x01) {
+        return None;
+    }
+    let name = std::str::from_utf8(name).ok()?;
     if !is_imported_key(name) {
         return None;
     }
@@ -131,17 +137,17 @@ fn is_imported_key(key: &str) -> bool {
         })
 }
 
-/// 解值:`0x00` = UTF-8,`0x01` = UTF-16BE,其他前缀按整段 UTF-8 解。
+/// 解值:`0x00` = UTF-16LE,`0x01` = Latin-1,其他前缀按整段 UTF-8 解。
 fn decode_value(value: &[u8]) -> Option<String> {
     match value.split_first()? {
-        (0x00, rest) => String::from_utf8(rest.to_vec()).ok(),
-        (0x01, rest) => decode_utf16be(rest),
+        (0x00, rest) => decode_utf16le(rest),
+        (0x01, rest) => Some(rest.iter().map(|&byte| byte as char).collect()),
         _ => String::from_utf8(value.to_vec()).ok(),
     }
 }
 
-/// 大端 UTF-16,奇数字节或非法代理对都算坏值。
-fn decode_utf16be(bytes: &[u8]) -> Option<String> {
+/// 小端 UTF-16,奇数字节或非法代理对都算坏值。
+fn decode_utf16le(bytes: &[u8]) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
         return None;
     }
@@ -149,7 +155,7 @@ fn decode_utf16be(bytes: &[u8]) -> Option<String> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| u16::from_be_bytes(*pair))
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     String::from_utf16(&units).ok()
 }
@@ -158,7 +164,7 @@ fn decode_utf16be(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::decode_local_storage_entry;
 
-    /// Chromium 的键:`_<origin>\x00\x01<键名>`。
+    /// Chromium 的键:`_<origin>\x00\x01<键名>`(Latin-1 tag)。
     fn chromium_key(name: &str) -> Vec<u8> {
         let mut key = b"_http://localhost\x00\x01".to_vec();
         key.extend_from_slice(name.as_bytes());
@@ -166,28 +172,33 @@ mod tests {
     }
 
     #[test]
-    fn decodes_utf8_value() {
+    fn decodes_latin1_value() {
         assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x00page"),
-            Some(("itsuka.reading-mode".to_string(), "page".to_string()))
+            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x01scroll"),
+            Some(("itsuka.reading-mode".to_string(), "scroll".to_string()))
+        );
+        // Latin-1 的 0xE9 是 é,不是 UTF-8 的两个字节
+        assert_eq!(
+            decode_local_storage_entry(&chromium_key("itsuka.library-filters"), b"\x01caf\xe9"),
+            Some(("itsuka.library-filters".to_string(), "café".to_string()))
         );
         assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.library-filters"), "夜读".as_bytes()),
-            Some(("itsuka.library-filters".to_string(), "夜读".to_string())),
-            "没有已知前缀的值按 UTF-8 解"
-        );
-        assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x00"),
+            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x01"),
             Some(("itsuka.reading-mode".to_string(), String::new())),
-            "0x00 后是合法的空串"
+            "0x01 后是合法的空串"
+        );
+        assert_eq!(
+            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), "夜读".as_bytes()),
+            Some(("itsuka.reading-mode".to_string(), "夜读".to_string())),
+            "没有已知前缀的值按 UTF-8 解"
         );
     }
 
     #[test]
-    fn decodes_utf16be_value() {
-        let mut value = vec![0x01];
+    fn decodes_utf16le_value() {
+        let mut value = vec![0x00];
         for unit in "夜读".encode_utf16() {
-            value.extend_from_slice(&unit.to_be_bytes());
+            value.extend_from_slice(&unit.to_le_bytes());
         }
         assert_eq!(
             decode_local_storage_entry(&chromium_key("itsuka.reader.v.mode"), &value),
@@ -195,14 +206,28 @@ mod tests {
         );
     }
 
+    /// 真实 Electron 数据里的字节:`_file://\x00\x01itsuka.reading-mode` + `\x01scroll`。
+    #[test]
+    fn decodes_the_real_chromium_scroll_value() {
+        assert_eq!(
+            decode_local_storage_entry(b"_file://\x00\x01itsuka.reading-mode", b"\x01scroll"),
+            Some(("itsuka.reading-mode".to_string(), "scroll".to_string()))
+        );
+        // key tag 为 0x00 的键也接受
+        assert_eq!(
+            decode_local_storage_entry(b"_file://\x00\x00itsuka.reading-direction", b"\x01rtl"),
+            Some(("itsuka.reading-direction".to_string(), "rtl".to_string()))
+        );
+    }
+
     #[test]
     fn ignores_unknown_keys() {
         assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.not-a-setting"), b"\x00x"),
+            decode_local_storage_entry(&chromium_key("itsuka.not-a-setting"), b"\x01x"),
             None
         );
         assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.reader.v.speed"), b"\x00x"),
+            decode_local_storage_entry(&chromium_key("itsuka.reader.v.speed"), b"\x01x"),
             None,
             "reader 键只认 mode/direction/zoom/theme/font"
         );
@@ -212,7 +237,7 @@ mod tests {
             "Chromium 的元数据键不以 _ 开头"
         );
         assert_eq!(
-            decode_local_storage_entry(b"itsuka.reading-mode", b"\x00page"),
+            decode_local_storage_entry(b"itsuka.reading-mode", b"\x01page"),
             None,
             "没有 Chromium 的 origin 前缀"
         );
@@ -220,28 +245,38 @@ mod tests {
 
     #[test]
     fn returns_none_for_malformed_entry() {
-        // 没有 \x00\x01 分隔
+        // 没有结束 origin 的 NUL
         assert_eq!(
-            decode_local_storage_entry(b"_http://localhostitsuka.reading-mode", b"\x00x"),
+            decode_local_storage_entry(b"_http://localhostitsuka.reading-mode", b"\x01x"),
             None
         );
         // 键名不是 UTF-8
         let mut bad_key = b"_http://localhost\x00\x01".to_vec();
         bad_key.extend_from_slice(&[0xff, 0xfe]);
-        assert_eq!(decode_local_storage_entry(&bad_key, b"\x00x"), None);
+        assert_eq!(decode_local_storage_entry(&bad_key, b"\x01x"), None);
+        // 未知的 key tag
+        assert_eq!(
+            decode_local_storage_entry(b"_http://localhost\x00\x02itsuka.reading-mode", b"\x01x"),
+            None
+        );
+        // 只有 NUL,没有 tag
+        assert_eq!(
+            decode_local_storage_entry(b"_http://localhost\x00", b"\x01x"),
+            None
+        );
         // 空值,连前缀字节都没有
         assert_eq!(
             decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b""),
             None
         );
-        // UTF-16BE 码元必须是偶数个字节
+        // UTF-16LE 码元必须是偶数个字节
         assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x01\x00a\x00"),
+            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x00\x00a\x00"),
             None
         );
-        // 0x00 后不是合法 UTF-8
+        // 没有前缀的旧值必须本身是合法 UTF-8
         assert_eq!(
-            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\x00\xff"),
+            decode_local_storage_entry(&chromium_key("itsuka.reading-mode"), b"\xff"),
             None
         );
     }

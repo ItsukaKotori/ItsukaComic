@@ -54,22 +54,22 @@ fn chromium_key(name: &str) -> Vec<u8> {
     key
 }
 
-fn utf16be(value: &str) -> Vec<u8> {
-    std::iter::once(0x01u8)
-        .chain(value.encode_utf16().flat_map(u16::to_be_bytes))
+fn utf16le(value: &str) -> Vec<u8> {
+    std::iter::once(0x00u8)
+        .chain(value.encode_utf16().flat_map(u16::to_le_bytes))
         .collect()
 }
 
 fn imports() -> Vec<(Vec<u8>, Vec<u8>)> {
     vec![
-        (chromium_key("itsuka.reading-mode"), b"\x00page".to_vec()),
-        (chromium_key("itsuka.library-filters"), b"\x00tags".to_vec()),
+        (chromium_key("itsuka.reading-mode"), b"\x01page".to_vec()),
+        (chromium_key("itsuka.library-filters"), b"\x01tags".to_vec()),
         // 未知键:解码时忽略,不写进 settings
-        (chromium_key("itsuka.unknown"), b"\x00ignored".to_vec()),
-        // UTF-16BE:0x01 前缀 + 大端码元
+        (chromium_key("itsuka.unknown"), b"\x01ignored".to_vec()),
+        // UTF-16LE:0x00 前缀 + 小端码元
         (
             chromium_key("itsuka.reader.%2Fcomics%2F%E5%8D%B7.theme"),
-            utf16be("night"),
+            utf16le("night"),
         ),
     ]
 }
@@ -139,7 +139,7 @@ fn first_run_imports_local_storage() {
             .unwrap()
             .as_deref(),
         Some("night"),
-        "UTF-16BE 值按大端解开"
+        "UTF-16LE 值按小端解开"
     );
     assert_eq!(get_setting(&conn, "itsuka.unknown").unwrap(), None);
     assert_eq!(get_setting(&conn, MARKER).unwrap().as_deref(), Some("done"));
