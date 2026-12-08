@@ -7,6 +7,8 @@
 # （例如 dist/mac-arm64/ItsukaComic.app/Contents/MacOS/ItsukaComic），等待 60 秒后用
 # tools/sample-memory.sh 采样 10 秒空闲 RSS，再输出 .app 的 du -sh。
 # 应用在脚本退出后继续运行，供峰值内存步骤使用；测完请自行 kill。
+# 被 Ctrl-C / kill 打断时（INT / TERM）脚本会先结束自己启动的应用，再以 130 / 143 退出。
+# 例外：作为非交互脚本的后台任务启动时，SIGINT 一进门就被忽略、shell 无法再设 trap，这种情况请用 TERM。
 # 可选的 debug-port 会原样变成 --remote-debugging-port 参数（CDP 自动化用），不传则不加任何参数。
 # 等待/采样时长可用环境变量 ITSUKA_BASELINE_WAIT_SECS / ITSUKA_BASELINE_SAMPLE_SECS 覆盖（默认 60 / 10）。
 #
@@ -80,6 +82,38 @@ fi
 log_file=$data_dir/measure-baseline-app.log
 : > "$log_file"
 
+app_pid=
+wait_pid=
+# Ctrl-C / kill 打断时不能把应用留在后台。bash 要等前台命令结束才处理信号，
+# 所以这里的等待一律写成“后台运行 + wait”：wait 能被信号立刻打断。
+quit_app() {
+  # 收尾期间不再被信号打断
+  trap '' INT TERM
+  [ -z "$wait_pid" ] || kill "$wait_pid" 2>/dev/null
+  if [ -n "$app_pid" ]; then
+    kill "$app_pid" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$app_pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -9 "$app_pid" 2>/dev/null
+  fi
+  # 主进程没了之后 helper 会被过继给 launchd：按包路径再扫一遍
+  for pid in $(ps -axo pid=,command= | awk -v prefix="$app_bundle/Contents/" '
+    { sub(/^ +/, ""); if (index($0, prefix) == length($1) + 2) print $1 }'); do
+    kill -9 "$pid" 2>/dev/null
+  done
+}
+trap 'quit_app; exit 130' INT
+trap 'quit_app; exit 143' TERM
+
+# 在后台运行一条命令并等它结束：wait 能被信号立刻打断，前台命令不能
+run_and_wait() {
+  "$@" &
+  wait_pid=$!
+  wait "$wait_pid"
+}
+
 ITSUKA_DATA_DIR=$data_dir
 ITSUKA_FIXTURE_ROOT=$fixture_root
 export ITSUKA_DATA_DIR ITSUKA_FIXTURE_ROOT
@@ -90,15 +124,18 @@ nohup "$app_binary" ${debug_port:+--remote-debugging-port=$debug_port} >>"$log_f
 app_pid=$!
 
 # 启动即崩溃时把应用日志带出来，而不是等到采样才发现进程没了
-sleep 2
+run_and_wait sleep 2
 if ! kill -0 "$app_pid" 2>/dev/null; then
   echo "measure-baseline: app exited during startup (log: $log_file)" >&2
   tail -n 20 "$log_file" >&2
   exit 1
 fi
 
-sleep "$wait_secs"
-idle_output=$("$sampler" "$app_pid" "$sample_secs")
+run_and_wait sleep "$wait_secs"
+sampler_output=$data_dir/measure-baseline-sampler.txt
+run_and_wait "$sampler" "$app_pid" "$sample_secs" >"$sampler_output"
+idle_output=$(cat "$sampler_output")
+rm -f "$sampler_output"
 idle_rss_kb=$(printf '%s\n' "$idle_output" | sed -n 's/^max_rss_kb=//p')
 idle_footprint_kb=$(printf '%s\n' "$idle_output" | sed -n 's/^max_footprint_kb=//p')
 

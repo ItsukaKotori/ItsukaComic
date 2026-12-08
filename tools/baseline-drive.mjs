@@ -18,13 +18,15 @@
  *                      <fixtures>/library（测试文档/200页.pdf、长条测试/第1卷/001.webp…500.webp），
  *                      或删除这两个系列目录。请在应用未运行时执行。
  *   cold-start         启动 N 次并计时到书架网格出现；--fresh 每次先清空数据目录（即“首次扫描”）。
- *                      数据目录里已有书库时就是普通的冷启动。
+ *                      数据目录里已有书库时就是普通的冷启动。--fresh 只删不存在的、空的、
+ *                      或带着本脚本上次留下的 .itsuka-baseline-scratch 标记的目录，其它非空目录拒绝。
  *   peak               先用 tools/measure-baseline.sh 启动（等待 60 秒、采样 10 秒空闲 RSS），
  *                      再按 brief 的顺序跑两个场景，期间 tools/sample-memory.sh 对主进程采样。
  *                      要求 data-dir 是全新的目录：PDF 页面缓存必须是冷的。
  *
  * 同一个 .app 已经在运行时拒绝启动（参数错误，退出 2）。测量要求窗口没被完全遮住：
  * 被遮住时 Chromium 停止渲染，脚本会用 open -a 把窗口提到最前面（每次驾驶最多 3 次）。
+ * 中途被 Ctrl-C / kill 打断时先结束应用再退出（退出码 130 / 143），不会把应用留在后台。
  *
  * 结果 JSON 只写到 stdout，进度写到 stderr。--out <dir> 另存 summary.json（peak 还带
  * samples.csv、sampler-main.txt）。参数错误退出 2，测量失败退出 1。
@@ -62,6 +64,8 @@ const SCROLL_TIMEOUT_MS = 300000
 const GRACEFUL_QUIT_TIMEOUT_MS = 10000
 /** 窗口被挡住时每次驾驶最多把它拉回前台这么多次，见 ensureVisible */
 const MAX_RESCUES = 3
+/** cold-start --fresh 用过的数据目录里会留下这个标记；再带 --fresh 时只删带标记的非空目录 */
+const SCRATCH_MARKER = '.itsuka-baseline-scratch'
 /** 场景结束、关掉阅读器之后，隔多少秒再采“关闭阅读器后的内存” */
 const AFTER_CLOSE_SECS = 30
 /** 每个场景读完后再把还在收尾的渲染算进窗口的时间 */
@@ -876,6 +880,7 @@ async function freePort() {
 }
 
 function alive(pid) {
+  if (!Number.isInteger(pid)) return false
   try {
     process.kill(pid, 0)
     return true
@@ -916,7 +921,7 @@ function appBundleOf(appPath) {
 }
 
 /**
- * 这个 .app 的全部进程。按命令行里的包路径匹配而不是按父进程：主进程一旦退出，
+ * 这个 .app 的全部进程。按命令行里的包路径匹配而不是只按父进程：主进程一旦退出，
  * helper 会被过继给 launchd，按进程树就找不到它们了。
  */
 async function appProcesses(bundlePath) {
@@ -926,13 +931,23 @@ async function appProcesses(bundlePath) {
     .map(([pid]) => pid)
 }
 
+/** 应用可能留下的全部进程：按包路径匹配到的，加上 rootPid 的后代（命令行里不一定带包路径） */
+async function appProcessList(rootPid, bundlePath) {
+  const byBundle = await appProcesses(bundlePath)
+  if (!Number.isInteger(rootPid) || !alive(rootPid)) return byBundle
+  const processes = await listProcesses()
+  const byTree = processTree(processes, rootPid)
+  return [...new Set([...byTree, ...byBundle])]
+}
+
 /**
  * 像用户关窗口一样退出：window.close() → window-all-closed → app.quit()，数据库被正常关闭。
- * 退不掉时退回 SIGTERM。返回实际用的方式与仍存活的 pid。
+ * 退不掉时退回 SIGTERM。rootPid 可以为空（例如启动器还在跑、还不知道应用的 pid），此时只按包路径收尾。
+ * 返回实际用的方式与仍存活的 pid。
  */
 async function quitApp(cdp, rootPid, bundlePath) {
   let via = 'window.close()'
-  if (cdp) {
+  if (cdp && Number.isInteger(rootPid)) {
     await cdp
       .evaluate(`setTimeout(() => window.close(), 0); 'closing'`, { timeoutMs: 3000 })
       .catch(() => {})
@@ -941,7 +956,7 @@ async function quitApp(cdp, rootPid, bundlePath) {
     while (Date.now() < deadline && alive(rootPid)) await delay(100)
   }
   if (alive(rootPid)) via = 'SIGTERM'
-  const leftover = await killTree(await appProcesses(bundlePath))
+  const leftover = await killTree(await appProcessList(rootPid, bundlePath))
   if (leftover.length) log(`warning: processes still alive after SIGKILL: ${leftover.join(', ')}`)
   return { via, leftover }
 }
@@ -956,6 +971,41 @@ async function assertAppNotRunning(bundlePath) {
     throw new UsageError(
       `this app is already running (pid ${running.join(', ')}); quit it first: ${bundlePath}`
     )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 中断：收到 Ctrl-C 或 kill 时 Node 不会执行 try/finally，应用会被留在后台
+// ---------------------------------------------------------------------------
+
+/** 收尾最多等这么久；卡住也不能把应用留在后台 */
+const INTERRUPT_CLEANUP_TIMEOUT_MS = 30000
+
+/** 此刻该如何结束应用；应用没在运行时为 null */
+let interruptCleanup = null
+
+function onInterrupt(cleanup) {
+  interruptCleanup = cleanup
+}
+
+function installSignalHandlers() {
+  for (const [signal, exitCode] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143]
+  ]) {
+    process.on(signal, () => {
+      const cleanup = interruptCleanup
+      interruptCleanup = null
+      log(`received ${signal}; quitting the app before exiting`)
+      const bail = () => process.exit(exitCode)
+      setTimeout(bail, INTERRUPT_CLEANUP_TIMEOUT_MS).unref()
+      // 再收到一次信号时 cleanup 已清空：立即退出，不必等上一次收尾
+      if (!cleanup) return bail()
+      Promise.resolve()
+        .then(cleanup)
+        .catch(error => log(`cleanup after ${signal} failed: ${error.message}`))
+        .finally(bail)
+    })
   }
 }
 
@@ -1282,6 +1332,43 @@ function runUnstage(opts) {
 }
 
 // ---------------------------------------------------------------------------
+// 数据目录
+// ---------------------------------------------------------------------------
+
+/**
+ * cold-start --fresh 每一轮都会先递归删除 --data-dir。只放行三种：不存在的、空的、
+ * 带着本脚本上次写下的 SCRATCH_MARKER 的。别的非空目录一律拒绝并退出 2，
+ * 免得把真实的书库目录当成参数传进来之后被顺手删掉。
+ */
+function assertRemovableDataDir(dataDir) {
+  let stat
+  try {
+    stat = statSync(dataDir)
+  } catch (error) {
+    if (error.code === 'ENOENT') return
+    throw error
+  }
+  if (!stat.isDirectory()) throw new UsageError(`--data-dir is not a directory: ${dataDir}`)
+  const entries = readdirSync(dataDir)
+  if (entries.length === 0 || entries.includes(SCRATCH_MARKER)) return
+  const preview = entries.slice(0, 5).join(', ') + (entries.length > 5 ? ', …' : '')
+  throw new UsageError(
+    `--fresh would delete ${dataDir}, which is not empty and was not created by this script ` +
+      `(no ${SCRATCH_MARKER} marker). It holds ${entries.length} entries: ${preview}. ` +
+      'Pass an empty or new directory (for example "$(mktemp -d)"), or remove this one yourself.'
+  )
+}
+
+/** 把一个刚建好（或刚清空）的数据目录标记成本脚本的草稿目录 */
+function markScratchDataDir(dataDir) {
+  writeFileSync(
+    join(dataDir, SCRATCH_MARKER),
+    'Scratch data directory of tools/baseline-drive.mjs (cold-start --fresh). ' +
+      'The presence of this file is what lets --fresh delete the directory again.\n'
+  )
+}
+
+// ---------------------------------------------------------------------------
 // cold-start
 // ---------------------------------------------------------------------------
 
@@ -1291,13 +1378,19 @@ async function runColdStart(opts) {
   const app = resolvePath(opts.app)
   const fixtureRoot = resolvePath(opts['fixture-root'])
   const dataDir = resolvePath(opts['data-dir'])
+  const bundle = appBundleOf(app)
   assertExecutable(app)
-  await assertAppNotRunning(appBundleOf(app))
+  if (opts.fresh) assertRemovableDataDir(dataDir)
+  await assertAppNotRunning(bundle)
 
   const results = []
   for (let run = 1; run <= runs; run++) {
-    if (opts.fresh) rmSync(dataDir, { recursive: true, force: true })
+    if (opts.fresh) {
+      assertRemovableDataDir(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    }
     mkdirSync(dataDir, { recursive: true })
+    if (opts.fresh) markScratchDataDir(dataDir)
     const port = await freePort()
     const { pid, t0 } = launchApp({
       app,
@@ -1306,8 +1399,11 @@ async function runColdStart(opts) {
       logPath: join(dataDir, 'baseline-drive-app.log')
     })
     log(`run ${run}/${runs}: pid=${pid} port=${port} fresh=${Boolean(opts.fresh)}`)
-    const cdp = await Cdp.connect(port, ATTACH_TIMEOUT_MS, appBundleOf(app))
+    // 从启动到退出之间被打断（Ctrl-C / kill）时要先结束应用再退出
+    let cdp = null
+    onInterrupt(() => quitApp(cdp, pid, bundle))
     try {
+      cdp = await Cdp.connect(port, ATTACH_TIMEOUT_MS, bundle)
       const debugPortMs = Date.now() - t0
       await attachWhenDocumentReady(cdp, () => evaluateState(cdp, windowInfoInPage))
       await ensureVisible(cdp)
@@ -1356,8 +1452,9 @@ async function runColdStart(opts) {
       )
     } finally {
       // 像用户一样退出，数据目录保持“正常退出后再启动”的状态
-      await quitApp(cdp, pid, appBundleOf(app))
-      cdp.close()
+      await quitApp(cdp, pid, bundle)
+      if (cdp) cdp.close()
+      onInterrupt(null)
     }
     const last = results.at(-1)
     if (last.library_ms === null || last.target_ms === null) {
@@ -1399,9 +1496,13 @@ function parseKeyValues(text) {
   return out
 }
 
+/** 正在运行的启动器（tools/measure-baseline.sh）；被打断时要连它一起停掉 */
+let launcherChild = null
+
 function runLauncher(args) {
   return new Promise((resolve, reject) => {
     const child = spawn('bash', [LAUNCHER, ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    launcherChild = child
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')
@@ -1410,6 +1511,7 @@ function runLauncher(args) {
     child.stderr.on('data', chunk => (stderr += chunk))
     child.on('error', reject)
     child.on('close', code => {
+      launcherChild = null
       if (code === 0) resolve(stdout)
       else reject(new Error(`launcher exited with code ${code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`))
     })
@@ -1454,16 +1556,22 @@ async function runPeak(opts) {
   mkdirSync(outDir, { recursive: true })
 
   const port = await freePort()
+  // 启动器运行期间还不知道应用的 pid：先停启动器（它自己的 trap 会结束应用），再按包路径兜底
+  onInterrupt(async () => {
+    if (launcherChild) launcherChild.kill('SIGTERM')
+    await quitApp(null, null, bundle)
+  })
   log('launching through tools/measure-baseline.sh (it waits for the library to settle)')
   const launch = parseKeyValues(await runLauncher([app, dataDir, fixtureRoot, String(port)]))
   const appPid = Number(launch.app_pid)
+  let cdp = null
+  onInterrupt(() => quitApp(cdp, appPid, bundle))
   if (!Number.isInteger(appPid) || !alive(appPid)) {
-    await quitApp(null, appPid, bundle)
+    await quitApp(null, null, bundle)
     throw new Error(`the launcher did not report a live app_pid: ${JSON.stringify(launch)}`)
   }
   log(`app_pid=${appPid} idle_rss_kb=${launch.idle_rss_kb} app_size=${launch.app_size}`)
 
-  let cdp = null
   const tree = new TreeSampler(appPid)
   const samplerPath = join(outDir, 'sampler-main.txt')
   let samplerDone = null
@@ -1604,6 +1712,7 @@ async function runPeak(opts) {
     await quitApp(null, appPid, bundle)
     await tree.done
     if (samplerDone) await samplerDone
+    onInterrupt(null)
   }
 }
 
@@ -1616,6 +1725,8 @@ async function main() {
     log('Node 22 or newer is required (global WebSocket)')
     return 2
   }
+  // 先装好再解析参数：任何时刻 Ctrl-C / kill 都要先结束应用
+  installSignalHandlers()
   const parsed = parseArgs(process.argv.slice(2))
   if (!parsed) {
     console.error(USAGE)
