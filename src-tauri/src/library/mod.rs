@@ -1,15 +1,18 @@
 //! 书库数据层:SQLite 打开、schema 版本与迁移。
 
 pub mod error;
+pub mod legacy;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
 pub mod schema;
 
 pub use error::LibraryError;
+pub use legacy::import_legacy_json;
 pub use migrate::{
     assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
-    migrate_v2_to_v3, migrate_v3_to_v4, migrate_v7_to_v8,
+    migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, migrate_v6_to_v7,
+    migrate_v7_to_v8,
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;

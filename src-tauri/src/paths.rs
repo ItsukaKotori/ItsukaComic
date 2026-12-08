@@ -24,11 +24,17 @@ pub fn resolve_data_dir(packaged: bool, default_path: &Path, env_dir: Option<&st
     default_path.to_path_buf()
 }
 
+/// 模板字符串的 `${path}${suffix}`:直接拼在路径末尾,不是 `with_extension`。
+/// `library.sqlite` 加上 `-wal`、`.corrupt-<millis>`、`.v5.bak` 都用它。
+pub(crate) fn append(path: &Path, suffix: &str) -> PathBuf {
+    let mut os_string = path.as_os_str().to_os_string();
+    os_string.push(suffix);
+    PathBuf::from(os_string)
+}
+
 /// 把 `-dev` 直接拼在路径字符串末尾（等价于模板字符串拼接，而非 `with_extension`）。
 fn append_dev_suffix(path: &Path) -> PathBuf {
-    let mut os_string = path.as_os_str().to_os_string();
-    os_string.push(DEV_DATA_DIR_SUFFIX);
-    PathBuf::from(os_string)
+    append(path, DEV_DATA_DIR_SUFFIX)
 }
 
 /// 匹配 Node 的 `path.resolve(value)`：相对路径基于当前目录解析并规范化。
@@ -115,6 +121,28 @@ mod tests {
         assert_eq!(
             resolve_data_dir(true, Path::new(DEFAULT), Some("")),
             PathBuf::from(DEFAULT)
+        );
+    }
+
+    /// `${path}${suffix}` 直接拼在末尾:文件名里有几个点都不动它,不是 `with_extension`。
+    #[test]
+    fn append_is_a_template_string_not_with_extension() {
+        let library = Path::new("/data/library.sqlite");
+        assert_eq!(
+            append(library, "-wal"),
+            PathBuf::from("/data/library.sqlite-wal")
+        );
+        assert_eq!(
+            append(library, ".v5.bak"),
+            PathBuf::from("/data/library.sqlite.v5.bak")
+        );
+        assert_eq!(
+            append(Path::new("/data/library.json"), ".migrated-123"),
+            PathBuf::from("/data/library.json.migrated-123")
+        );
+        assert_eq!(
+            append(Path::new("library"), ".bak"),
+            PathBuf::from("library.bak")
         );
     }
 }

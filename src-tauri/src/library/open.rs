@@ -1,13 +1,13 @@
 //! 打开书库数据库,对应 `LibraryStore` 的构造函数。
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use rusqlite::{Connection, ErrorCode};
 
 use super::error::LibraryError;
 use super::migrate::init_schema;
+use crate::clock::now_millis;
+use crate::paths::append;
 
 /// 每个连接都要设的三个 pragma,顺序与 `LibraryStore` 构造函数一致。
 const PRAGMAS: &str = "
@@ -68,20 +68,10 @@ fn is_not_a_database(error: &rusqlite::Error) -> bool {
 /// 改名发生在坏连接关闭之后:SQLite 关连接时会自己清掉空的或头部无效的 WAL(连同 shm),
 /// 所以旁车文件只隔离此时还留在盘上的那些。
 fn quarantine(path: &Path) {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since_epoch| since_epoch.as_millis())
-        .unwrap_or(0);
+    let millis = now_millis();
     for suffix in ["", "-wal", "-shm"] {
         let source = append(path, suffix);
         let target = append(&source, &format!(".corrupt-{millis}"));
         let _ = std::fs::rename(&source, &target);
     }
-}
-
-/// 模板字符串的 `${path}${suffix}`:直接拼在路径末尾,不是 `with_extension`。
-fn append(path: &Path, suffix: &str) -> PathBuf {
-    let mut os_string: OsString = path.as_os_str().to_os_string();
-    os_string.push(suffix);
-    PathBuf::from(os_string)
 }

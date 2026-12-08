@@ -2,15 +2,18 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::error::LibraryError;
+use super::legacy::import_legacy_json;
 use super::natural_sort::natural_compare;
-use super::schema::{SCHEMA_VERSION, SETTINGS_DDL, create_schema};
+use super::schema::{HIDDEN_PAGES_DDL, SCHEMA_VERSION, SETTINGS_DDL, create_schema};
+use crate::clock::{now_iso, now_millis};
+use crate::paths::append;
 
 /// 读 `PRAGMA user_version`。
 pub fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -21,9 +24,11 @@ pub fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
 ///
 /// 1. 已经是当前版本:什么都不做;
 /// 2. 比当前版本新:拒绝打开,不动任何数据;
-/// 3. 否则 `BEGIN IMMEDIATE`,跑完迁移链,写 `PRAGMA user_version`,再 `COMMIT`;
-///    中途出错就回滚。
-pub fn init_schema(conn: &mut Connection, _legacy_json: &Path) -> Result<(), LibraryError> {
+/// 3. 否则在事务外先做一次 best-effort 备份(`<path>.v5.bak` / `.v6.bak` / `.v7.bak`),再
+///    `BEGIN IMMEDIATE`,跑完迁移链,写 `PRAGMA user_version`,再 `COMMIT`;
+///    中途出错就回滚;
+/// 4. 提交之后,如果导入了旧 JSON,把 `legacy_json` 改名为 `<legacy_json>.migrated-<millis>`。
+pub fn init_schema(conn: &mut Connection, legacy_json: &Path) -> Result<(), LibraryError> {
     let version = user_version(conn)?;
     if version == SCHEMA_VERSION {
         return Ok(());
@@ -32,31 +37,60 @@ pub fn init_schema(conn: &mut Connection, _legacy_json: &Path) -> Result<(), Lib
         return Err(LibraryError::UnsupportedVersion(version));
     }
 
+    // 全新的库(v0)还没有东西可备份
+    if version > 0 {
+        backup_before_migration(conn, version);
+    }
+
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    match migrate(conn, version) {
-        Ok(()) => Ok(()),
+    let legacy_imported = match migrate(conn, version, legacy_json) {
+        Ok(legacy_imported) => legacy_imported,
         Err(error) => {
             // 回滚失败不能盖住原始错误
             if !conn.is_autocommit() {
                 let _ = conn.execute_batch("ROLLBACK");
             }
-            Err(error)
+            return Err(error);
         }
+    };
+    // 备份改名失败不影响已提交的数据库
+    if legacy_imported {
+        let _ = fs::rename(
+            legacy_json,
+            append(legacy_json, &format!(".migrated-{}", now_millis())),
+        );
     }
+    Ok(())
 }
 
-/// 调用方已经 `BEGIN IMMEDIATE`;成功返回时已经 `COMMIT`。
-fn migrate(conn: &mut Connection, version: i64) -> Result<(), LibraryError> {
-    match version {
-        0 => create_schema(conn)?,
-        7 => migrate_v7_to_v8(conn)?,
-        // v1–v4 的迁移函数已经移植(migrate_v1_to_v2 等),但链路到 v5 就会断,
-        // 所以先不接进来;等 Task 7 补齐 v5–v7 再接完整的链路。见
-        // docs/superpowers/plans/2026-12-06-tauri-refactor-foundation.md 的 Task 6–7。
-        1..=6 => {
-            return Err(LibraryError::Migration(
-                "migration v1-v6 not implemented yet".to_owned(),
-            ));
+/// 迁移链:`STEPS[i]` 把版本 `i + 1` 升到 `i + 2`,也就是 `initSchema` 里各个版本依次
+/// 调用的那几步。数组长度跟着 `SCHEMA_VERSION` 走:升版本号就必须在这里补上一步。
+/// v0 不在其中:直接 `create_schema` 建出完整 schema。
+const STEPS: [fn(&Connection) -> rusqlite::Result<()>; SCHEMA_VERSION as usize - 1] = [
+    migrate_v1_to_v2,
+    migrate_v2_to_v3,
+    migrate_v3_to_v4,
+    migrate_v4_to_v5,
+    migrate_v5_to_v6,
+    migrate_v6_to_v7,
+    migrate_v7_to_v8,
+];
+
+/// 调用方已经 `BEGIN IMMEDIATE`;成功返回时已经 `COMMIT`。返回是否导入了旧 JSON。
+fn migrate(conn: &mut Connection, version: i64, legacy_json: &Path) -> Result<bool, LibraryError> {
+    let legacy_imported = match version {
+        0 => {
+            create_schema(conn)?;
+            let legacy_imported = import_legacy_json(conn, legacy_json)?;
+            group_existing_comics(conn)?;
+            assign_initial_sort_order(conn)?;
+            legacy_imported
+        }
+        1..SCHEMA_VERSION => {
+            for step in &STEPS[version as usize - 1..] {
+                step(conn)?;
+            }
+            false
         }
         // 任何版本都没写出过负的 user_version;真遇到了也不给它盖 v8 的章。
         _ => {
@@ -64,9 +98,43 @@ fn migrate(conn: &mut Connection, version: i64) -> Result<(), LibraryError> {
                 "unknown database version {version}"
             )));
         }
-    }
+    };
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     conn.execute_batch("COMMIT")?;
+    Ok(legacy_imported)
+}
+
+/// 迁移前的 best-effort 备份,对应 `backupBeforeV6` / `backupBeforeV7`:WAL 模式先把 WAL
+/// checkpoint 进主文件,再把主文件复制成 `<path>.v<n>.bak`。
+///
+/// 文件名沿用 Electron 的叫法:名字里的版本是被保护的那一步之前的 schema 版本,不是文件
+/// 实际的版本——v1–v5 的库都要经过 v5 → v6,备份一律叫 `.v5.bak`;v6、v7 各用自己的
+/// 版本号(v7 → v8 是 Tauri 独有的一步,Electron 没有)。
+///
+/// 必须在 `BEGIN` 之前调用:同一个连接持有写事务时 checkpoint 不了 WAL。
+/// 任何失败只记录日志,不阻断迁移。
+fn backup_before_migration(conn: &Connection, version: i64) {
+    let before = version.max(5);
+    // `Connection::path` 是打开时传入的路径;内存库、临时库没有文件可备份
+    let result = match conn.path().filter(|path| !path.is_empty()) {
+        Some(path) => back_up(conn, Path::new(path), before),
+        None => Ok(()),
+    };
+    if let Err(error) = result {
+        // 与 `console.error` 一样:写 stderr,绝不阻断迁移
+        eprintln!(
+            "failed to back up library database before v{} migration: {error}",
+            before + 1
+        );
+    }
+}
+
+fn back_up(conn: &Connection, path: &Path, before: i64) -> Result<(), Box<dyn std::error::Error>> {
+    let journal_mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if journal_mode.to_lowercase() == "wal" {
+        conn.execute_batch("PRAGMA wal_checkpoint(FULL)")?;
+    }
+    fs::copy(path, append(path, &format!(".v{before}.bak")))?;
     Ok(())
 }
 
@@ -116,6 +184,116 @@ pub fn migrate_v2_to_v3(conn: &Connection) -> rusqlite::Result<()> {
 /// v3 → v4:书签表(`migrateBookmarks`)。在调用方的事务里执行,可重复执行。
 pub fn migrate_v3_to_v4(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(V4_BOOKMARKS_DDL)
+}
+
+/// v4 → v5 的 DDL:`migrateV5` 的那一批。书签表整表重建(旧表的主键里没有 `id`,
+/// 改不出来),旧行搬进新表时 `locator`/`label` 置空,页书签的身份不变。
+const V4_TO_V5_DDL: &str = r#"
+ALTER TABLE comics
+  ADD COLUMN kind TEXT NOT NULL DEFAULT 'images';
+ALTER TABLE comics
+  ADD COLUMN epub_mode TEXT;
+ALTER TABLE comics
+  ADD COLUMN locator TEXT;
+ALTER TABLE comics
+  ADD COLUMN issue TEXT;
+CREATE TABLE bookmarks_v5 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+  page_index INTEGER NOT NULL,
+  locator TEXT,
+  label TEXT,
+  created_at TEXT NOT NULL
+);
+INSERT INTO bookmarks_v5(volume_path, page_index, locator, label, created_at)
+  SELECT volume_path, page_index, NULL, NULL, created_at FROM bookmarks;
+DROP TABLE bookmarks;
+ALTER TABLE bookmarks_v5 RENAME TO bookmarks;
+CREATE UNIQUE INDEX idx_bookmarks_page
+  ON bookmarks(volume_path, page_index) WHERE locator IS NULL;
+CREATE UNIQUE INDEX idx_bookmarks_locator
+  ON bookmarks(volume_path, locator) WHERE locator IS NOT NULL;
+CREATE INDEX idx_bookmarks_volume ON bookmarks(volume_path);
+"#;
+
+/// v4 → v5:卷来源/续读 locator/issue,书签支持 CFI 定位(`migrateV5`)。
+/// 在调用方的事务里执行;`ALTER TABLE` 不能重复执行。
+pub fn migrate_v4_to_v5(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(V4_TO_V5_DDL)
+}
+
+/// v5 → v6 的 DDL 前半:`migrateV6` 的那一批 `ALTER TABLE` 与三张标签表。
+const V5_TO_V6_DDL: &str = r#"
+ALTER TABLE series
+  ADD COLUMN series_id TEXT;
+ALTER TABLE series
+  ADD COLUMN folder_id TEXT;
+ALTER TABLE series
+  ADD COLUMN last_seen_at TEXT;
+ALTER TABLE series
+  ADD COLUMN year INTEGER;
+ALTER TABLE series
+  ADD COLUMN year_auto INTEGER;
+ALTER TABLE series
+  ADD COLUMN status TEXT;
+ALTER TABLE series
+  ADD COLUMN author_auto TEXT NOT NULL DEFAULT '';
+ALTER TABLE series
+  ADD COLUMN tags_manual INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE comics
+  ADD COLUMN year_auto INTEGER;
+ALTER TABLE comics
+  ADD COLUMN author_auto TEXT NOT NULL DEFAULT '';
+CREATE TABLE tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE
+);
+CREATE TABLE series_tags (
+  series_path TEXT NOT NULL REFERENCES series(series_path)
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (source IN ('manual', 'auto')),
+  PRIMARY KEY (series_path, tag_id, source)
+);
+CREATE TABLE comic_tags (
+  volume_path TEXT NOT NULL REFERENCES comics(folder_path)
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (volume_path, tag_id)
+);
+"#;
+
+/// v5 → v6 的 DDL 后半:给每个系列分配完身份之后再建索引。
+const V5_TO_V6_INDEX_DDL: &str = r#"
+CREATE UNIQUE INDEX idx_series_identity ON series(series_id);
+CREATE INDEX idx_series_folder ON series(folder_id);
+CREATE INDEX idx_series_tags_tag ON series_tags(tag_id);
+CREATE INDEX idx_comic_tags_tag ON comic_tags(tag_id);
+"#;
+
+/// v5 → v6:系列身份/元数据字段与标签表,给已有的每个系列分配 `series_id` 和
+/// `last_seen_at`(`migrateV6`)。在调用方的事务里执行;`ALTER TABLE` 不能重复执行。
+pub fn migrate_v5_to_v6(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(V5_TO_V6_DDL)?;
+
+    let seen_at = now_iso();
+    let series_paths = {
+        let mut select = conn.prepare("SELECT series_path FROM series")?;
+        let rows = select.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut update =
+        conn.prepare("UPDATE series SET series_id = ?1, last_seen_at = ?2 WHERE series_path = ?3")?;
+    for series_path in &series_paths {
+        update.execute(params![Uuid::new_v4().to_string(), seen_at, series_path])?;
+    }
+
+    conn.execute_batch(V5_TO_V6_INDEX_DDL)
+}
+
+/// v6 → v7:隐藏页表(`migrateV7`)。在调用方的事务里执行,可重复执行。
+pub fn migrate_v6_to_v7(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(HIDDEN_PAGES_DDL)
 }
 
 /// `groupExistingComics` 用到的卷字段。
@@ -332,46 +510,9 @@ fn is_inside(path: &str, directory: &str) -> bool {
     path.starts_with(d)
 }
 
-/// 当前 UTC 时间的 ISO 8601 文本,与 `new Date().toISOString()` 同格式。
-fn now_iso() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since_epoch| since_epoch.as_millis())
-        .unwrap_or(0);
-    iso_8601(millis)
-}
-
-/// epoch 毫秒 → `YYYY-MM-DDTHH:mm:ss.sssZ`。
-fn iso_8601(millis: u128) -> String {
-    let seconds = (millis / 1000) as i64;
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let time = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        time / 3600,
-        time / 60 % 60,
-        time % 60,
-        millis % 1000
-    )
-}
-
-/// 自 1970-01-01 起的天数 → 公历日期(Hinnant 的 `civil_from_days`)。
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{basename, dirname, is_inside, iso_8601};
+    use super::{basename, dirname, is_inside};
 
     /// 期望值取自 Node 22 的 `path.posix.dirname`:不规范化,只截到最后一个分隔符。
     #[test]
@@ -437,22 +578,5 @@ mod tests {
         assert!(!is_inside("/lib/系列A", "/lib/系"));
         assert!(!is_inside("/library", "/lib"));
         assert!(!is_inside("", "/lib"));
-    }
-
-    /// 期望值取自 Node 的 `new Date(ms).toISOString()`。
-    #[test]
-    fn iso_8601_matches_to_iso_string() {
-        for (millis, expected) in [
-            (0, "1970-01-01T00:00:00.000Z"),
-            (86_399_999, "1970-01-01T23:59:59.999Z"),
-            (951_782_400_000, "2000-02-29T00:00:00.000Z"),
-            (1_709_164_800_000, "2024-02-29T00:00:00.000Z"),
-            (1_735_689_600_000, "2025-01-01T00:00:00.000Z"),
-            (2_000_000_000_000, "2033-05-18T03:33:20.000Z"),
-            (4_102_444_800_000, "2100-01-01T00:00:00.000Z"),
-            (1_794_266_703_456, "2026-11-09T23:25:03.456Z"),
-        ] {
-            assert_eq!(iso_8601(millis), expected, "iso_8601({millis})");
-        }
     }
 }

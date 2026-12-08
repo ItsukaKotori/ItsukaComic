@@ -122,9 +122,108 @@ CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
 CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
 "#;
 
-/// Electron v7 的建库语句:`src/main/libraryStore.ts` 的 `createSchema` 内联
-/// `src/main/hiddenPagesStore.ts` 的 `HIDDEN_PAGES_DDL` 之后的全文,逐字照抄。
-pub const V7_SCHEMA_DDL: &str = r#"
+/// Electron v4 的建库语句:`31471ff` 版 `createSchema` 全文,逐字照抄(只改缩进)。
+/// 比 v3 多书签表:复合主键,还没有 `id`/`locator`/`label`。
+pub const V4_SCHEMA_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS watched_folders (
+  path TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS series (
+  series_path TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  custom_title TEXT,
+  author TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS comics (
+  folder_path TEXT PRIMARY KEY,
+  series_path TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  custom_title TEXT,
+  author TEXT NOT NULL DEFAULT '',
+  cover_path TEXT,
+  page_count INTEGER NOT NULL DEFAULT 0,
+  last_page_index INTEGER NOT NULL DEFAULT 0,
+  progress REAL NOT NULL DEFAULT 0,
+  last_read_at TEXT,
+  is_finished INTEGER NOT NULL DEFAULT 0,
+  is_missing INTEGER NOT NULL DEFAULT 0,
+  added_at TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS comic_pages (
+  folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
+  page_index INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  PRIMARY KEY (folder_path, page_index)
+);
+CREATE TABLE IF NOT EXISTS bookmarks (
+  volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+  page_index INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (volume_path, page_index)
+);
+CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
+CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
+"#;
+
+/// Electron v5 的建库语句:`a96bcde` 版 `createSchema` 全文,逐字照抄(只改缩进)。
+/// 比 v4 多卷来源列(`kind`/`epub_mode`/`locator`/`issue`),书签表重建为带 `id` 的表。
+pub const V5_SCHEMA_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS watched_folders (
+  path TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS series (
+  series_path TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  custom_title TEXT,
+  author TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS comics (
+  folder_path TEXT PRIMARY KEY,
+  series_path TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  custom_title TEXT,
+  author TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'images',
+  epub_mode TEXT,
+  locator TEXT,
+  issue TEXT,
+  cover_path TEXT,
+  page_count INTEGER NOT NULL DEFAULT 0,
+  last_page_index INTEGER NOT NULL DEFAULT 0,
+  progress REAL NOT NULL DEFAULT 0,
+  last_read_at TEXT,
+  is_finished INTEGER NOT NULL DEFAULT 0,
+  is_missing INTEGER NOT NULL DEFAULT 0,
+  added_at TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS comic_pages (
+  folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
+  page_index INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  PRIMARY KEY (folder_path, page_index)
+);
+CREATE TABLE IF NOT EXISTS bookmarks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  volume_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE ON UPDATE CASCADE,
+  page_index INTEGER NOT NULL,
+  locator TEXT,
+  label TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bookmarks_page
+  ON bookmarks(volume_path, page_index) WHERE locator IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bookmarks_locator
+  ON bookmarks(volume_path, locator) WHERE locator IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bookmarks_volume ON bookmarks(volume_path);
+CREATE INDEX IF NOT EXISTS idx_comic_pages_path ON comic_pages(path);
+CREATE INDEX IF NOT EXISTS idx_comics_series ON comics(series_path);
+"#;
+
+/// Electron v6 的建库语句:`47bc36d` 版 `createSchema` 全文,逐字照抄(只改缩进)。
+/// 比 v5 多系列身份/元数据列、卷的 `year_auto`/`author_auto`,以及三张标签表。
+pub const V6_SCHEMA_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS watched_folders (
   path TEXT PRIMARY KEY
 );
@@ -206,6 +305,11 @@ CREATE TABLE IF NOT EXISTS comic_tags (
   PRIMARY KEY (volume_path, tag_id)
 );
 CREATE INDEX IF NOT EXISTS idx_comic_tags_tag ON comic_tags(tag_id);
+"#;
+
+/// `hidden_pages` 表与索引:`src/main/hiddenPagesStore.ts` 的 `HIDDEN_PAGES_DDL`,
+/// 逐字照抄(只改缩进)。v7 的 `createSchema` 把它内联在 v6 的语句之后。
+pub const HIDDEN_PAGES_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS hidden_pages (
   volume_path TEXT NOT NULL REFERENCES comics(folder_path)
     ON DELETE CASCADE ON UPDATE CASCADE,
@@ -232,12 +336,41 @@ pub fn build_v3_database(path: &Path) -> Connection {
     build_database(path, V3_SCHEMA_DDL, 3)
 }
 
-/// 建一个全新的 v7 库,即 Electron 0.6 写出的样子:WAL 模式、v7 的全部表和索引、
-/// `PRAGMA user_version = 7`。
+/// 建一个全新的 v4 库,即 `31471ff` 版 Electron 写出的样子。
+pub fn build_v4_database(path: &Path) -> Connection {
+    build_database(path, V4_SCHEMA_DDL, 4)
+}
+
+/// 建一个全新的 v5 库,即 `a96bcde` 版 Electron 写出的样子。
+pub fn build_v5_database(path: &Path) -> Connection {
+    build_database(path, V5_SCHEMA_DDL, 5)
+}
+
+/// 建一个全新的 v6 库,即 `47bc36d` 版 Electron 写出的样子。
+pub fn build_v6_database(path: &Path) -> Connection {
+    build_database(path, V6_SCHEMA_DDL, 6)
+}
+
+/// 建一个全新的 v7 库,即 Electron 0.6 写出的样子:WAL 模式、v6 的全部表和索引加上
+/// `hidden_pages`、`PRAGMA user_version = 7`。
 ///
 /// 返回的连接保持打开,调用方插完数据后 drop 掉,再交给 `open_library`。
 pub fn build_v7_database(path: &Path) -> Connection {
-    build_database(path, V7_SCHEMA_DDL, 7)
+    build_database(path, &format!("{V6_SCHEMA_DDL}{HIDDEN_PAGES_DDL}"), 7)
+}
+
+/// 按版本号建一个全新的旧库(1–7),用来把同一个场景跑遍整条迁移链。
+pub fn build_version_database(path: &Path, version: i64) -> Connection {
+    match version {
+        1 => build_v1_database(path),
+        2 => build_v2_database(path),
+        3 => build_v3_database(path),
+        4 => build_v4_database(path),
+        5 => build_v5_database(path),
+        6 => build_v6_database(path),
+        7 => build_v7_database(path),
+        _ => panic!("no fixture for schema version {version}"),
+    }
 }
 
 /// 各版本共用的建库步骤:建父目录、开库、WAL、执行该版本的 DDL、写 `user_version`。
