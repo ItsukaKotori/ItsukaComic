@@ -4,7 +4,10 @@
   "version": "0.6.0",
   "identifier": "com.itsuka.comic",
   "build": {
-    "frontendDist": "placeholder"
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist",
+    "beforeDevCommand": "npm run dev:web",
+    "beforeBuildCommand": "npm run build:web"
   },
   "app": {
     "windows": [
