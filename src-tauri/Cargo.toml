@@ -1,0 +1,19 @@
+[package]
+name = "itsuka-comic"
+version = "0.6.0"
+description = "macOS 漫画与文档阅读器"
+authors = ["ItsukaKotori"]
+license = "MIT"
+edition = "2024"
+
+[lib]
+name = "itsuka_comic_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
