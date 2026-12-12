@@ -41,4 +41,22 @@ describe('installTauriBridge', () => {
     )
     expect(typeof bridge().onLibraryChanged(() => {})).toBe('function')
   })
+
+  it('is never a thenable and returns undefined for unknown non-string properties', async () => {
+    await installTauriBridge()
+    const api = bridge() as unknown as Record<PropertyKey, unknown>
+
+    expect(api.then).toBeUndefined()
+    expect(typeof api.then).not.toBe('function')
+    expect(api[Symbol('unknown')]).toBeUndefined()
+    await expect(Promise.resolve(api)).resolves.toBe(api)
+  })
+
+  it('throws synchronously from getPathForFile', async () => {
+    await installTauriBridge()
+
+    expect(() => bridge().getPathForFile({} as File)).toThrow(
+      'not implemented in tauri yet: getPathForFile'
+    )
+  })
 })

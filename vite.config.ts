@@ -1,12 +1,21 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 
-export default defineConfig({
+function devCspPlugin(): Plugin {
+  return {
+    name: 'dev-csp-websocket',
+    transformIndexHtml(html) {
+      return html.replace(/(connect-src\s+[^;"]*)/, '$1 ws://localhost:1420')
+    }
+  }
+}
+
+export default defineConfig(({ command }) => ({
   root: resolve(__dirname, 'src/renderer'),
   base: './',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), ...(command === 'serve' ? [devCspPlugin()] : [])],
   resolve: {
     alias: {
       '@shared': resolve(__dirname, 'src/shared'),
@@ -21,4 +30,4 @@ export default defineConfig({
     outDir: '../../dist',
     emptyOutDir: true
   }
-})
+}))

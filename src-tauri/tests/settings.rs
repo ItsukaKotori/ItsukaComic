@@ -80,13 +80,13 @@ fn rejects_overlong_key() {
     let root = TempDir::new().unwrap();
     let conn = open(&root);
 
-    // 128 字节是上限,129 字节越界
-    let longest = "k".repeat(128);
+    // 4096 字节是上限,4097 字节越界
+    let longest = "k".repeat(4096);
     validate_key(&longest).unwrap();
     set_setting(&conn, &longest, Some("ok")).unwrap();
     assert_eq!(get_setting(&conn, &longest).unwrap().as_deref(), Some("ok"));
 
-    let too_long = "k".repeat(129);
+    let too_long = "k".repeat(4097);
     assert!(invalid_key(validate_key(&too_long).unwrap_err()));
     assert!(invalid_key(
         set_setting(&conn, &too_long, Some("x")).unwrap_err()

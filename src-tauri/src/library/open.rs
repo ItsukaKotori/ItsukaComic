@@ -1,6 +1,7 @@
 //! 打开书库数据库,对应 `LibraryStore` 的构造函数。
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
 
@@ -8,6 +9,9 @@ use super::error::LibraryError;
 use super::migrate::init_schema;
 use crate::clock::now_millis;
 use crate::paths::append;
+
+/// 锁等待上限(毫秒):在损坏探测之前就设好,避免并发锁直接触发 `SQLITE_BUSY`。
+const BUSY_TIMEOUT_MS: u64 = 5000;
 
 /// 每个连接都要设的三个 pragma,顺序与 `LibraryStore` 构造函数一致。
 const PRAGMAS: &str = "
@@ -32,33 +36,35 @@ pub fn open_library(path: &Path, legacy_json: &Path) -> Result<Connection, Libra
     Ok(conn)
 }
 
-/// 开库并确认它真的是一个 SQLite 文件;坏文件先隔离,再重新开一个空库。
+/// 开库并确认它真的是一个可读的 SQLite 文件;坏文件先隔离,再重新开一个空库。
 fn open_connection(path: &Path) -> Result<Connection, LibraryError> {
-    let conn = Connection::open(path)?;
-    match check_readable(&conn) {
-        Ok(()) => Ok(conn),
-        Err(error) if is_not_a_database(&error) => {
-            // 先放开坏文件的句柄,再改名
-            drop(conn);
+    match open_and_probe(path) {
+        Ok(conn) => Ok(conn),
+        Err(error) if is_corrupt(&error) => {
+            // `open_and_probe` 返回错误时已释放坏连接的句柄,可以直接改名
             quarantine(path);
-            let conn = Connection::open(path)?;
-            check_readable(&conn)?;
-            Ok(conn)
+            Ok(open_and_probe(path)?)
         }
         Err(error) => Err(error.into()),
     }
 }
 
-/// SQLite 开库是惰性的,`Connection::open` 并不读文件。
-/// 这里读一次 schema 让坏文件当场暴露,而不是拖到后面某条语句才报错。
-fn check_readable(conn: &Connection) -> rusqlite::Result<()> {
-    conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
+/// 开库、先设 `busy_timeout`,再扫一次 `sqlite_master` 确认文件头和 schema 页都完好。
+///
+/// SQLite 开库是惰性的,`Connection::open` 并不读文件;只读文件头的 `PRAGMA schema_version`
+/// 也查不出损坏的 schema 页。出错时 `conn` 会随函数返回立刻释放。
+fn open_and_probe(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+    Ok(conn)
 }
 
-fn is_not_a_database(error: &rusqlite::Error) -> bool {
+fn is_corrupt(error: &rusqlite::Error) -> bool {
     matches!(
         error,
-        rusqlite::Error::SqliteFailure(code, _) if code.code == ErrorCode::NotADatabase
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(code.code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
     )
 }
 

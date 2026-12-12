@@ -207,6 +207,68 @@ fn quarantines_corrupt_database_and_reopens() {
 }
 
 #[test]
+fn quarantines_database_with_valid_header_and_corrupt_schema_page() {
+    let root = TempDir::new().unwrap();
+    let path = common::library_path(root.path());
+    {
+        // 用默认 DELETE 日志模式落盘,保证 schema 页完整留在主文件里
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE probe (id INTEGER PRIMARY KEY);")
+            .unwrap();
+    }
+
+    // 保留合法的 100 字节 SQLite 文件头,破坏第 1 页(sqlite_master)的 B-tree 页头与内容
+    let mut bytes = fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"SQLite format 3\0"));
+    assert!(bytes.len() >= 4096);
+    bytes[100..].fill(0xff);
+    fs::write(&path, &bytes).unwrap();
+
+    // 确认只看文件头的 PRAGMA schema_version 查不出这种损坏,而读 sqlite_master 会报 DatabaseCorrupt
+    {
+        let probe = Connection::open(&path).unwrap();
+        let _: i64 = probe
+            .pragma_query_value(None, "schema_version", |row| row.get(0))
+            .unwrap();
+        let error = probe
+            .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ffi::ErrorCode::DatabaseCorrupt
+            ),
+            "expected DatabaseCorrupt from sqlite_master probe, got {error:?}"
+        );
+    }
+
+    let conn = open(root.path());
+
+    let names = entries(root.path());
+    let quarantined: Vec<&String> = names
+        .iter()
+        .filter(|name| name.starts_with("library.sqlite.corrupt-"))
+        .collect();
+    assert_eq!(
+        quarantined.len(),
+        1,
+        "expected exactly one quarantined database file: {names:?}"
+    );
+    assert_eq!(
+        fs::read(root.path().join(quarantined[0])).unwrap(),
+        bytes,
+        "corrupt database bytes must be preserved in quarantine"
+    );
+
+    assert_eq!(pragma_int(&conn, "user_version"), 8);
+    assert!(table_exists(&conn, "settings"));
+    assert!(table_exists(&conn, "watched_folders"));
+    conn.execute("INSERT INTO watched_folders (path) VALUES ('/lib')", [])
+        .unwrap();
+}
+
+#[test]
 fn rejects_newer_schema_without_touching_data() {
     let root = TempDir::new().unwrap();
     let path = common::library_path(root.path());

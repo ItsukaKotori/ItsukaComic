@@ -51,3 +51,22 @@ fn snapshot_matches_the_electron_golden() {
     assert_eq!(series[1].meta.tags, ["冒险"]);
     assert_eq!(series[1].meta.year, Some(2021));
 }
+
+#[test]
+fn empty_database_returns_empty_snapshot() {
+    let root = TempDir::new().unwrap();
+    let conn = open_library(
+        &common::library_path(root.path()),
+        &common::legacy_json_path(root.path()),
+    )
+    .unwrap();
+    let snapshot = get_snapshot(&conn).unwrap();
+
+    let actual = serde_json::to_value(&snapshot).unwrap();
+    let expected = serde_json::json!({
+        "watchedFolders": [],
+        "comics": [],
+        "series": [],
+    });
+    assert_eq!(actual, expected);
+}

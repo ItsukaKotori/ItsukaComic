@@ -11,6 +11,10 @@ export async function installTauriBridge(): Promise<void> {
   const noopUnsubscribe = (): void => {}
   const overrides: Partial<ComicApi> = {
     getLibrary: () => invoke<LibrarySnapshot>('get_library'),
+    // Synchronous in ComicApi (returns string, not a Promise), so throw directly.
+    getPathForFile: () => {
+      throw new Error('not implemented in tauri yet: getPathForFile')
+    },
     // Event subscriptions must stay synchronous: the renderer registers them
     // during mount and calls the returned function on cleanup. Returning a
     // rejected promise here would unmount the whole React tree.
@@ -24,7 +28,7 @@ export async function installTauriBridge(): Promise<void> {
       if (typeof property === 'string' && property in target) {
         return Reflect.get(target, property, receiver)
       }
-      if (typeof property !== 'string') return undefined
+      if (typeof property !== 'string' || property === 'then') return undefined
       return notImplemented(property)
     }
   }) as ComicApi

@@ -6,13 +6,13 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-/// 键的字节数上限(UTF-8 编码后的长度)。
-const MAX_KEY_BYTES: usize = 128;
+/// 键的字节数上限(UTF-8 编码后的长度,兼容 URI 编码后的每卷长路径键)。
+const MAX_KEY_BYTES: usize = 4096;
 
 /// 读写设置时的错误。
 #[derive(Debug, Error)]
 pub enum SettingsError {
-    /// 键为空、超过 128 字节,或含有控制字符。
+    /// 键为空、超过 4096 字节,或含有控制字符。
     #[error("invalid setting key {0:?}")]
     InvalidKey(String),
 
@@ -48,7 +48,7 @@ pub fn set_setting(conn: &Connection, key: &str, value: Option<&str>) -> Result<
     Ok(())
 }
 
-/// 校验一个设置键:1..=128 字节,且不含控制字符。
+/// 校验一个设置键:1..=4096 字节,且不含控制字符。
 pub fn validate_key(key: &str) -> Result<(), SettingsError> {
     if key.is_empty() || key.len() > MAX_KEY_BYTES || key.chars().any(char::is_control) {
         return Err(SettingsError::InvalidKey(key.to_string()));
