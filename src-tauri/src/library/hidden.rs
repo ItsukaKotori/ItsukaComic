@@ -192,7 +192,7 @@ fn validate_visibility_request(
     conn: &Connection,
     folder_path: &str,
     page_refs: Option<&[String]>,
-) -> Option<Vec<String>> {
+) -> Result<Vec<String>, &'static str> {
     let row = conn
         .query_row(
             "SELECT kind, epub_mode, is_missing FROM comics WHERE folder_path = ?1",
@@ -206,25 +206,29 @@ fn validate_visibility_request(
             },
         )
         .optional()
-        .ok()??;
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return Err("not-found");
+    };
     if row.2 == 1 {
-        return None;
+        return Err("invalid");
     }
     let paged = row.0 != "epub" || row.1.as_deref() == Some("images");
     let pages = load_page_refs(conn, folder_path);
     if !paged || pages.is_empty() {
-        return None;
+        return Err("invalid");
     }
     if let Some(refs) = page_refs {
         if refs.is_empty() {
-            return None;
+            return Err("invalid");
         }
         let known: HashSet<&String> = pages.iter().collect();
         if refs.iter().any(|page| !known.contains(page)) {
-            return None;
+            return Err("invalid");
         }
     }
-    Some(pages)
+    Ok(pages)
 }
 
 fn visibility_anchor(
@@ -235,7 +239,7 @@ fn visibility_anchor(
     raw_index_for_visible(pages, hidden, current_visible_index)
 }
 
-fn recompute_visibility(
+pub(crate) fn recompute_visibility(
     conn: &Connection,
     folder_path: &str,
     anchor_raw_index: Option<i64>,
@@ -286,8 +290,9 @@ pub fn hide_pages(
     page_refs: &[String],
     current_visible_index: i64,
 ) -> PageVisibilityResult {
-    let Some(pages) = validate_visibility_request(conn, folder_path, Some(page_refs)) else {
-        return invalid("invalid");
+    let pages = match validate_visibility_request(conn, folder_path, Some(page_refs)) {
+        Ok(pages) => pages,
+        Err(reason) => return invalid(reason),
     };
     let (hidden, _) = load_hidden_pages(conn, folder_path);
     let anchor = visibility_anchor(&pages, &hidden, current_visible_index);
@@ -326,8 +331,9 @@ pub fn restore_pages(
     page_refs: &[String],
     current_visible_index: i64,
 ) -> PageVisibilityResult {
-    let Some(pages) = validate_visibility_request(conn, folder_path, Some(page_refs)) else {
-        return invalid("invalid");
+    let pages = match validate_visibility_request(conn, folder_path, Some(page_refs)) {
+        Ok(pages) => pages,
+        Err(reason) => return invalid(reason),
     };
     let (hidden, _) = load_hidden_pages(conn, folder_path);
     let anchor = visibility_anchor(&pages, &hidden, current_visible_index);
@@ -358,8 +364,9 @@ pub fn restore_all_hidden_pages(
     folder_path: &str,
     current_visible_index: i64,
 ) -> PageVisibilityResult {
-    let Some(pages) = validate_visibility_request(conn, folder_path, None) else {
-        return invalid("invalid");
+    let pages = match validate_visibility_request(conn, folder_path, None) {
+        Ok(pages) => pages,
+        Err(reason) => return invalid(reason),
     };
     let (hidden, _) = load_hidden_pages(conn, folder_path);
     let anchor = visibility_anchor(&pages, &hidden, current_visible_index);

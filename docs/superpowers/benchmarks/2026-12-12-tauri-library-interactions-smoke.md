@@ -22,7 +22,7 @@ cargo fmt --check                                   clean
 - `library_hidden`：最后可见页拒绝、快照可见值、恢复幂等、封面回退、隐藏书签恢复。
 - `library_relink`：重联保留进度/书签/隐藏引用、拒绝 not-missing/duplicate/no-images、删除仅目标卷与空系列。
 - `open_comic`：拒绝缺失/issue/空页、EPUB 阅读器、相邻卷跳过缺失/issue。
-- `tauriBridge`：全部交互方法按参数路由到对应命令。
+- `tauriBridge`：9 个代表性交互方法按参数路由到对应命令（未覆盖全部 17 个）。
 
 ## 未自动化
 

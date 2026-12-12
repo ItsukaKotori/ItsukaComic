@@ -1,6 +1,6 @@
 //! 丢失卷重联、删除与自定义封面。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -40,6 +40,7 @@ pub enum SeriesRelinkResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SeriesRelinkOk {
     pub ok: bool,
     pub moved_volumes: usize,
@@ -75,11 +76,12 @@ struct OldComic {
     progress: f64,
     is_finished: i64,
     locator: Option<String>,
+    cover_path: Option<String>,
 }
 
 fn load_comic(conn: &Connection, path: &str) -> rusqlite::Result<Option<OldComic>> {
     conn.query_row(
-        "SELECT last_page_index, progress, is_finished, locator
+        "SELECT last_page_index, progress, is_finished, locator, cover_path
          FROM comics WHERE folder_path = ?1",
         params![path],
         |row| {
@@ -88,6 +90,7 @@ fn load_comic(conn: &Connection, path: &str) -> rusqlite::Result<Option<OldComic
                 progress: row.get(1)?,
                 is_finished: row.get(2)?,
                 locator: row.get(3)?,
+                cover_path: row.get(4)?,
             })
         },
     )
@@ -116,8 +119,8 @@ pub fn relink_comic(conn: &mut Connection, old_path: &str, scanned: &ScannedComi
     }
     let duplicate: Option<i64> = conn
         .query_row(
-            "SELECT 1 FROM comics WHERE folder_path = ?1",
-            params![scanned.folder_path.to_string_lossy()],
+            "SELECT 1 FROM comics WHERE folder_path = ?1 AND folder_path <> ?2",
+            params![scanned.folder_path.to_string_lossy(), old_path],
             |row| row.get(0),
         )
         .optional()
@@ -146,15 +149,33 @@ pub fn relink_comic(conn: &mut Connection, old_path: &str, scanned: &ScannedComi
         None
     };
 
-    let old_hidden = load_hidden_pages(conn, old_path).0;
+    let (old_hidden, hidden_at) = load_hidden_pages(conn, old_path);
     let old_pages = load_page_refs(conn, old_path);
     let new_folder = scanned.folder_path.to_string_lossy().into_owned();
-    let new_cover = scanned.cover_path.clone().or_else(|| {
-        scanned
-            .image_paths
-            .first()
-            .map(|path| path.to_string_lossy().into_owned())
-    });
+    let old_cover_name = row
+        .cover_path
+        .as_deref()
+        .filter(|_| scanned.kind == "images")
+        .and_then(|cover| Path::new(cover).file_name())
+        .and_then(|name| name.to_str());
+    let new_cover = old_cover_name
+        .and_then(|name| {
+            scanned
+                .image_paths
+                .iter()
+                .find(|path| {
+                    Path::new(path).file_name().and_then(|value| value.to_str()) == Some(name)
+                })
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+        .or_else(|| {
+            scanned.cover_path.clone().or_else(|| {
+                scanned
+                    .image_paths
+                    .first()
+                    .map(|path| path.to_string_lossy().into_owned())
+            })
+        });
 
     let result = with_immediate_tx(conn, |conn| {
         conn.execute(
@@ -200,9 +221,17 @@ pub fn relink_comic(conn: &mut Connection, old_path: &str, scanned: &ScannedComi
                 conn.execute(
                     "INSERT OR IGNORE INTO hidden_pages(volume_path, page_ref, hidden_at)
                      VALUES (?1, ?2, ?3)",
-                    params![new_folder, new_ref.as_ref(), now_iso()],
+                    params![
+                        new_folder,
+                        new_ref.as_ref(),
+                        hidden_at.get(old_ref).cloned().unwrap_or_else(now_iso)
+                    ],
                 )?;
             }
+        }
+        if !old_hidden.is_empty() {
+            crate::library::scan::prune_hidden_pages_for_volume(conn, &new_folder)?;
+            crate::library::hidden::recompute_visibility(conn, &new_folder, None)?;
         }
         let first_page = scanned
             .image_paths
@@ -278,7 +307,6 @@ pub fn relink_series(
     if target_exists.is_some() && new_series != old_path {
         return series_err("duplicate");
     }
-
     let mut matched = 0usize;
     for (old_comic, _) in &old_comics {
         let Some(key) = relative_volume_path(old_path, old_comic) else {
@@ -295,11 +323,25 @@ pub fn relink_series(
         return series_err("no-matching-volumes");
     }
 
+    if new_series != old_path {
+        let renamed = conn.execute(
+            "UPDATE series SET series_path = ?1 WHERE series_path = ?2",
+            params![new_series, old_path],
+        );
+        if renamed.is_err() {
+            return series_err("duplicate");
+        }
+    }
     if remap_series_paths(conn, Path::new(old_path), Path::new(&new_series), &volumes).is_err() {
         return series_err("no-matching-volumes");
     }
+    let affected = vec![PathBuf::from(&new_series)];
+    if crate::library::scan::apply_scan(conn, &volumes, &affected).is_err() {
+        return series_err("no-matching-volumes");
+    }
     let _ = conn.execute(
-        "UPDATE series SET title = ?1, folder_id = ?2, last_seen_at = ?3 WHERE series_path = ?4",
+        "UPDATE series SET title = ?1, folder_id = COALESCE(?2, folder_id), last_seen_at = ?3
+         WHERE series_path = ?4",
         params![
             Path::new(&new_series)
                 .file_name()
@@ -348,52 +390,50 @@ fn delete_series_if_empty(conn: &Connection, series_path: &str) -> rusqlite::Res
 }
 
 pub fn remove_comic(conn: &mut Connection, folder_path: &str) -> bool {
-    let series_path: Option<String> = conn
-        .query_row(
-            "SELECT series_path FROM comics WHERE folder_path = ?1 AND is_missing = 1",
-            params![folder_path],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let Some(series_path) = series_path else {
-        return false;
-    };
-    let removed = conn
-        .execute(
+    let mut removed = false;
+    let _ = with_immediate_tx(conn, |conn| {
+        let series_path: Option<String> = conn
+            .query_row(
+                "SELECT series_path FROM comics WHERE folder_path = ?1 AND is_missing = 1",
+                params![folder_path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(series_path) = series_path else {
+            return Ok(());
+        };
+        let changes = conn.execute(
             "DELETE FROM comics WHERE folder_path = ?1 AND is_missing = 1",
             params![folder_path],
-        )
-        .unwrap_or(0)
-        > 0;
-    if removed {
-        let _ = delete_series_if_empty(conn, &series_path);
-        let _ = recompute_series_auto(conn, &series_path);
-    }
+        )?;
+        removed = changes > 0;
+        if removed {
+            delete_series_if_empty(conn, &series_path)?;
+            recompute_series_auto(conn, &series_path)?;
+        }
+        Ok(())
+    });
     removed
 }
 
 pub fn remove_missing_comics(conn: &mut Connection) -> usize {
-    let series_paths: Vec<String> = {
-        let mut statement = conn
-            .prepare("SELECT DISTINCT series_path FROM comics WHERE is_missing = 1")
-            .expect("prepare missing series");
-        statement
-            .query_map([], |row| row.get(0))
-            .expect("query missing series")
-            .filter_map(Result::ok)
-            .collect()
-    };
-    let removed = conn
-        .execute("DELETE FROM comics WHERE is_missing = 1", [])
-        .unwrap_or(0);
-    if removed > 0 {
-        for series_path in series_paths {
-            let _ = delete_series_if_empty(conn, &series_path);
-            let _ = recompute_series_auto(conn, &series_path);
+    let mut removed = 0usize;
+    let _ = with_immediate_tx(conn, |conn| {
+        let series_paths: Vec<String> = {
+            let mut statement =
+                conn.prepare("SELECT DISTINCT series_path FROM comics WHERE is_missing = 1")?;
+            let rows = statement.query_map([], |row| row.get(0))?;
+            rows.filter_map(Result::ok).collect()
+        };
+        removed = conn.execute("DELETE FROM comics WHERE is_missing = 1", [])?;
+        if removed > 0 {
+            for series_path in series_paths {
+                delete_series_if_empty(conn, &series_path)?;
+                recompute_series_auto(conn, &series_path)?;
+            }
         }
-    }
+        Ok(())
+    });
     removed
 }
 

@@ -814,7 +814,10 @@ fn move_hidden_pages(
     Ok(())
 }
 
-fn prune_hidden_pages_for_volume(conn: &Connection, folder_path: &str) -> rusqlite::Result<()> {
+pub(crate) fn prune_hidden_pages_for_volume(
+    conn: &Connection,
+    folder_path: &str,
+) -> rusqlite::Result<()> {
     let removed = conn.execute(
         "DELETE FROM hidden_pages
          WHERE volume_path = ?1

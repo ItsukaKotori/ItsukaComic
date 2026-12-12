@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -265,24 +265,48 @@ pub fn relink_comic_command(
     state: State<'_, AppState>,
     folder_path: String,
 ) -> Result<crate::library::RelinkResult, String> {
-    let kind = state
-        .library
-        .snapshot()
+    let info = read(state.inner(), |conn| {
+        conn.query_row(
+            "SELECT kind, is_missing FROM comics WHERE folder_path = ?1",
+            rusqlite::params![folder_path],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
         .ok()
-        .and_then(|snapshot| {
-            snapshot
-                .comics
-                .into_iter()
-                .find(|comic| comic.folder_path == folder_path)
-                .map(|comic| comic.kind)
-        })
-        .unwrap_or_default();
+        .flatten()
+    });
+    let Some((kind, is_missing)) = info else {
+        return Ok(crate::library::RelinkResult::Err(
+            crate::library::relink::RelinkErr {
+                ok: false,
+                reason: "not-found".into(),
+            },
+        ));
+    };
+    if is_missing != 1 {
+        return Ok(crate::library::RelinkResult::Err(
+            crate::library::relink::RelinkErr {
+                ok: false,
+                reason: "not-missing".into(),
+            },
+        ));
+    }
     let is_document = kind == "pdf" || kind == "epub";
     let mut dialog = app.dialog().file().set_title(if is_document {
         "选择这一卷的新文件"
     } else {
         "选择这一卷的新文件夹"
     });
+    if kind == "pdf" {
+        dialog = dialog.add_filter("PDF", &["pdf"]);
+    } else if kind == "epub" {
+        dialog = dialog.add_filter("EPUB", &["epub"]);
+    }
+    if let Some(parent) = Path::new(&folder_path).parent()
+        && parent.is_dir()
+    {
+        dialog = dialog.set_directory(parent);
+    }
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&window);
     }
@@ -300,6 +324,7 @@ pub fn relink_comic_command(
         ));
     };
     let path = picked
+        .simplified()
         .into_path()
         .map_err(|error| format!("无法解析所选路径：{error}"))?;
     let Some(scanned) = scan_volume_path(&path) else {
@@ -324,6 +349,11 @@ pub fn relink_series_command(
     old_path: String,
 ) -> Result<SeriesRelinkResult, String> {
     let mut dialog = app.dialog().file().set_title("选择系列的新文件夹");
+    if let Some(parent) = Path::new(&old_path).parent()
+        && parent.is_dir()
+    {
+        dialog = dialog.set_directory(parent);
+    }
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&window);
     }
@@ -334,6 +364,7 @@ pub fn relink_series_command(
         }));
     };
     let path = picked
+        .simplified()
         .into_path()
         .map_err(|error| format!("无法解析所选文件夹：{error}"))?;
     if !Path::new(&path).is_dir() {

@@ -179,3 +179,12 @@ fn hidden_bookmarks_return_after_restore() {
     );
     assert!(get_hidden_pages(&conn, "/lib/Series/Vol").is_empty());
 }
+
+#[test]
+fn hide_pages_reports_not_found_for_unknown_volume() {
+    let (_dir, mut conn) = database();
+    match hide_pages(&mut conn, "/lib/Nope", &["/p/1.webp".into()], 0) {
+        PageVisibilityResult::Err(value) => assert_eq!(value.reason, "not-found"),
+        PageVisibilityResult::Ok(_) => panic!("expected not-found"),
+    }
+}

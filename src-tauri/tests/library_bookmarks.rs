@@ -134,7 +134,7 @@ fn save_progress_maps_visible_index_and_clamps() {
         &["/p/1.webp", "/p/2.webp", "/p/3.webp"],
     );
     hide(&conn, "/lib/Series/Vol", "/p/2.webp");
-    save_progress(&conn, "/lib/Series/Vol", 2, 2.0, true, None).unwrap();
+    save_progress(&conn, "/lib/Series/Vol", 1, 2.0, true, None).unwrap();
     let (last, progress, finished): (i64, f64, i64) = conn
         .query_row(
             "SELECT last_page_index, progress, is_finished FROM comics WHERE folder_path = '/lib/Series/Vol'",

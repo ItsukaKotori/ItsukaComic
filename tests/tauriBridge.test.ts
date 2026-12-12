@@ -188,3 +188,33 @@ describe('installTauriBridge interactions', () => {
     })
   })
 })
+
+describe('installTauriBridge relink and removal', () => {
+  it('routes relink, removal, and metadata methods', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    await bridge().relinkSeries('/lib/series')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('relink_series_command', {
+      oldPath: '/lib/series'
+    })
+
+    await bridge().relinkComic('/lib/vol')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('relink_comic_command', {
+      folderPath: '/lib/vol'
+    })
+
+    await bridge().removeMissingComics()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('remove_missing_comics_command')
+
+    await bridge().removeComic('/lib/vol')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('remove_comic_command', {
+      folderPath: '/lib/vol'
+    })
+
+    await bridge().getSeriesMetadata('/lib/series')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_series_metadata_command', {
+      seriesPath: '/lib/series'
+    })
+  })
+})

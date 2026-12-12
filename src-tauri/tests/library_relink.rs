@@ -195,3 +195,56 @@ fn remove_missing_comics_keeps_present_volumes() {
         .unwrap();
     assert_eq!(present, 1);
 }
+
+#[test]
+fn relink_comic_allows_same_path() {
+    let (_dir, mut conn) = database();
+    add_volume(&conn, "/lib/Series/Old", 1, &["/p/1.webp"]);
+    let result = relink_comic(
+        &mut conn,
+        "/lib/Series/Old",
+        &scanned("/lib/Series/Old", &["/p/1.webp"]),
+    );
+    assert!(matches!(result, RelinkResult::Ok(_)));
+    let missing: i64 = conn
+        .query_row(
+            "SELECT is_missing FROM comics WHERE folder_path = '/lib/Series/Old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(missing, 0);
+}
+
+#[test]
+fn relink_series_clears_missing_and_is_openable() {
+    let (_dir, mut conn) = database();
+    add_volume(&conn, "/lib/Series/Vol 1", 1, &["/old/1.webp"]);
+    let mut volume = scanned("/lib/SeriesRenamed/Vol 1", &["/new/1.webp"]);
+    volume.series_path = PathBuf::from("/lib/SeriesRenamed");
+    assert!(matches!(
+        relink_series(&mut conn, "/lib/Series", &[volume]),
+        SeriesRelinkResult::Ok(_)
+    ));
+    let missing: i64 = conn
+        .query_row(
+            "SELECT is_missing FROM comics WHERE folder_path = '/lib/SeriesRenamed/Vol 1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(missing, 0);
+}
+
+#[test]
+fn series_relink_result_uses_camel_case() {
+    let value = serde_json::to_value(SeriesRelinkResult::Ok(
+        itsuka_comic_lib::library::relink::SeriesRelinkOk {
+            ok: true,
+            moved_volumes: 2,
+        },
+    ))
+    .unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["movedVolumes"], 2);
+}
