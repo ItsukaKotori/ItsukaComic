@@ -16,7 +16,7 @@ ItsukaComic_0.6.0_aarch64.dmg  20.55 MiB
 
 ```text
 cargo test --manifest-path src-tauri/Cargo.toml   268 passed
-npm test                                           49 files / 720 tests passed
+npm test                                           49 files / 721 tests passed
 npm run typecheck                                  exit 0
 npm run build                                      exit 0
 cargo clippy --all-targets -- -D warnings           clean
