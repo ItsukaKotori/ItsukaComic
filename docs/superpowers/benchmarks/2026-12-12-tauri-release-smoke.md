@@ -45,7 +45,7 @@ DB: series=5003, comics=20005
 
 ```text
 cargo test --manifest-path src-tauri/Cargo.toml   298 passed
-npm test                                           49 files / 723 tests passed
+npm test                                           12 files / 185 tests passed（Electron 删除后）
 npm run typecheck                                  exit 0
 cargo clippy --all-targets -- -D warnings           clean
 cargo fmt --check                                   clean
