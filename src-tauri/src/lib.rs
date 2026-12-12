@@ -144,8 +144,15 @@ pub fn run() {
             commands::archive::remove_recent_archive,
             commands::archive::clear_recent_archives
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let state = app.state::<AppState>();
+                state.archive.close_all();
+                state.recent_archives.flush();
+            }
+        });
 }
 
 /// 标准菜单 + 文件菜单里的临时压缩包入口。`Cmd+O` 是应用级菜单事件，
