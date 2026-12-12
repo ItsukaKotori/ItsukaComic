@@ -14,6 +14,7 @@ pub mod pdfium;
 pub mod protocol;
 pub mod scanner;
 pub mod state;
+pub mod update;
 pub mod watcher;
 
 use std::thread;
