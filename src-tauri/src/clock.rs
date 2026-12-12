@@ -19,7 +19,7 @@ pub(crate) fn now_iso() -> String {
 }
 
 /// epoch 毫秒 → `YYYY-MM-DDTHH:mm:ss.sssZ`。
-fn iso_8601(millis: u128) -> String {
+pub(crate) fn iso_8601(millis: u128) -> String {
     let seconds = (millis / 1000) as i64;
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
     let time = seconds.rem_euclid(86_400);
@@ -30,6 +30,48 @@ fn iso_8601(millis: u128) -> String {
         time % 60,
         millis % 1000
     )
+}
+
+/// 解析我们自己写出的 `YYYY-MM-DDTHH:mm:ss.sssZ`；其他格式返回 `None`。
+pub(crate) fn parse_iso_millis(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 24 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    if bytes[13] != b':' || bytes[16] != b':' || bytes[19] != b'.' || bytes[23] != b'Z' {
+        return None;
+    }
+    let number = |start: usize, end: usize| -> Option<i64> {
+        let text = value.get(start..end)?;
+        if !bytes[start..end].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        text.parse().ok()
+    };
+    let year = number(0, 4)?;
+    let month = number(5, 7)? as u32;
+    let day = number(8, 10)? as u32;
+    let hour = number(11, 13)?;
+    let minute = number(14, 16)?;
+    let second = number(17, 19)?;
+    let millis = number(20, 23)?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    Some(seconds * 1_000 + millis)
+}
+
+/// 公历日期 → 自 1970-01-01 起的天数(Hinnant 的 `days_from_civil`)。
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = (month as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// 自 1970-01-01 起的天数 → 公历日期(Hinnant 的 `civil_from_days`)。
