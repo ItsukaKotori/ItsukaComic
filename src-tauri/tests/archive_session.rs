@@ -185,6 +185,19 @@ fn limits_concurrent_reads() {
 }
 
 #[test]
+fn opens_a_thousand_page_archive() {
+    let dir = TempDir::new().unwrap();
+    let archive = dir.path().join("1000.cbz");
+    make_zip(&archive, 1000, b"x");
+    let manager = manager(dir.path());
+    let info = manager.open(&archive).unwrap();
+    assert_eq!(info.page_count, 1000);
+    let last = manager.page_path(&info.id, 999).unwrap();
+    assert!(last.is_file());
+    assert_eq!(std::fs::read(&last).unwrap(), b"x");
+}
+
+#[test]
 fn retries_a_failed_page() {
     let dir = TempDir::new().unwrap();
     let archive = dir.path().join("a.cbz");
