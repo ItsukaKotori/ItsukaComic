@@ -13,10 +13,12 @@ pub mod paths;
 pub mod pdfium;
 pub mod protocol;
 pub mod scanner;
+pub mod startup_error;
 pub mod state;
 pub mod update;
 pub mod watcher;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -25,30 +27,57 @@ use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 
 use library_service::seed_fixture_root;
+use startup_error::{StartupFailure, show_startup_error};
 use state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let home = dirs::home_dir().unwrap_or_else(|| {
-        fail_startup("无法定位用户主目录，书库无法打开");
-    });
+    let parts = match open_startup() {
+        Ok(parts) => parts,
+        Err(failure) => show_startup_error(failure),
+    };
+    let state = AppState::with_data_dir(parts.conn, parts.data_dir);
+    run_app(state);
+}
+
+pub(crate) fn app_context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+struct StartupParts {
+    conn: rusqlite::Connection,
+    data_dir: PathBuf,
+}
+
+fn open_startup() -> Result<StartupParts, StartupFailure> {
+    let home = dirs::home_dir().ok_or_else(|| StartupFailure {
+        message: "无法定位用户主目录，书库无法打开".to_string(),
+        data_dir: PathBuf::new(),
+    })?;
     let default_dir = paths::default_data_dir(&home);
     let env_dir = std::env::var("ITSUKA_DATA_DIR").ok();
     let data_dir = paths::resolve_data_dir(runtime_packaged(), &default_dir, env_dir.as_deref());
 
     if let Err(error) = std::fs::create_dir_all(&data_dir) {
-        fail_startup(&format!("无法创建数据目录 {}：{error}", data_dir.display()));
+        return Err(StartupFailure {
+            message: format!("无法创建数据目录 {}：{error}", data_dir.display()),
+            data_dir: data_dir.clone(),
+        });
     }
 
     // 与 Electron 相同:`library.json` 是旧版 JSON 书库,只在首次建库时导入。
     let library_path = data_dir.join("library.sqlite");
     let legacy_path = data_dir.join("library.json");
-    let conn = library::open_library(&library_path, &legacy_path).unwrap_or_else(|error| {
-        fail_startup(&format!("无法打开书库 {}：{error}", library_path.display()));
-    });
+    let conn =
+        library::open_library(&library_path, &legacy_path).map_err(|error| StartupFailure {
+            message: format!("无法打开书库 {}：{error}", library_path.display()),
+            data_dir: data_dir.clone(),
+        })?;
     library::run_first_run(&conn, &data_dir);
+    Ok(StartupParts { conn, data_dir })
+}
 
-    let state = AppState::with_data_dir(conn, data_dir.clone());
+fn run_app(state: AppState) {
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("comic", protocol::handle)
         .plugin(tauri_plugin_dialog::init())
@@ -167,7 +196,7 @@ pub fn run() {
             commands::update::open_update_release,
             commands::update::show_downloaded_update
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
@@ -208,12 +237,6 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 /// 视作未打包,数据目录带 `-dev` 后缀;只有 release 构建写正式目录。
 fn runtime_packaged() -> bool {
     !cfg!(debug_assertions)
-}
-
-/// 启动失败时打印中文错误并以非零码退出。启动失败窗口属于后续计划。
-fn fail_startup(message: &str) -> ! {
-    eprintln!("ItsukaComic 启动失败：{message}");
-    std::process::exit(1);
 }
 
 #[cfg(test)]
