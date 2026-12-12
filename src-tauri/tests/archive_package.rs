@@ -149,3 +149,75 @@ fn rejects_pages_above_the_declared_size() {
     );
     assert!(!dir.path().join("temp").join("page-0.jpg").exists());
 }
+
+#[test]
+fn enforces_image_limit() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("a.cbz");
+    make_zip(&path, &[("1.jpg", b"a"), ("2.jpg", b"b"), ("3.jpg", b"c")]);
+    let limits = itsuka_comic_lib::archive::package::ArchiveLimits {
+        max_images: 2,
+        ..ARCHIVE_LIMITS
+    };
+    assert_eq!(
+        open_archive_listing(&path, &limits).unwrap_err(),
+        ArchiveFailureReason::TooManyEntries
+    );
+}
+
+fn patch_member_fields(path: &Path, flags: u16, method: Option<u16>) {
+    let mut bytes = std::fs::read(path).unwrap();
+    for (signature, flag_offset, method_offset) in [
+        (0x0403_4b50u32.to_le_bytes(), 6usize, 8usize),
+        (0x0201_4b50u32.to_le_bytes(), 8usize, 10usize),
+    ] {
+        let mut index = 0;
+        while index + 4 <= bytes.len() {
+            if bytes[index..index + 4] == signature {
+                bytes[index + flag_offset] |= (flags & 0xff) as u8;
+                bytes[index + flag_offset + 1] |= (flags >> 8) as u8;
+                if let Some(method) = method {
+                    let encoded = method.to_le_bytes();
+                    bytes[index + method_offset] = encoded[0];
+                    bytes[index + method_offset + 1] = encoded[1];
+                }
+                index += 4;
+            } else {
+                index += 1;
+            }
+        }
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn rejects_encrypted_entries() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("a.cbz");
+    let file = std::fs::File::create(&path).unwrap();
+    let mut writer = ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .with_aes_encryption(zip::AesMode::Aes256, "password");
+    writer.start_file("1.jpg", options).unwrap();
+    writer.write_all(b"secret").unwrap();
+    writer.finish().unwrap();
+
+    assert_eq!(
+        open_archive_listing(&path, &ARCHIVE_LIMITS).unwrap_err(),
+        ArchiveFailureReason::Encrypted
+    );
+}
+
+#[test]
+fn classifies_unreadable_entries_as_corrupt() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("a.zip");
+    make_zip(&path, &[("mimetype", b"text/plain"), ("1.jpg", b"page")]);
+    // 未知压缩方法：能打开中央目录，但读取 mimetype 数据时失败。
+    patch_member_fields(&path, 0, Some(99));
+    assert_eq!(
+        open_archive_listing(&path, &ARCHIVE_LIMITS).unwrap_err(),
+        ArchiveFailureReason::Corrupt
+    );
+}

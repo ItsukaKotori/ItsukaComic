@@ -31,6 +31,15 @@ impl AppState {
         }
     }
 
+    pub fn with_data_dir(db: Connection, data_dir: std::path::PathBuf) -> Self {
+        Self {
+            library: LibraryService::new(db),
+            assets: AssetCache::new(data_dir.join("page-cache")),
+            archive: ArchiveSessionManager::new(default_archive_dir()),
+            recent_archives: RecentArchivesStore::new(data_dir.join("recent-archives.json")),
+        }
+    }
+
     pub fn with_cache(db: Connection, cache_dir: std::path::PathBuf) -> Self {
         let recent_file = cache_dir
             .parent()

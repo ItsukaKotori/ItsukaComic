@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use tempfile::TempDir;
@@ -141,7 +142,7 @@ fn reports_session_full() {
 fn limits_concurrent_reads() {
     let dir = TempDir::new().unwrap();
     let archive = dir.path().join("a.cbz");
-    make_zip(&archive, 6, &vec![3u8; 256 * 1024]);
+    make_zip(&archive, 8, &vec![3u8; 4 * 1024 * 1024]);
     let limits = itsuka_comic_lib::archive::package::ArchiveLimits {
         max_concurrent_reads: 1,
         ..ARCHIVE_LIMITS
@@ -152,9 +153,23 @@ fn limits_concurrent_reads() {
     ));
     let info = manager.open(&archive).unwrap();
 
-    let started = std::time::Instant::now();
+    let done = Arc::new(AtomicBool::new(false));
+    let max_observed = Arc::new(AtomicUsize::new(0));
+    let monitor = {
+        let manager = manager.clone();
+        let id = info.id.clone();
+        let done = done.clone();
+        let max_observed = max_observed.clone();
+        thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                max_observed.fetch_max(manager.active_reads(&id), Ordering::Relaxed);
+                thread::yield_now();
+            }
+        })
+    };
+
     let mut handles = Vec::new();
-    for page in 0..6 {
+    for page in 0..8 {
         let manager = manager.clone();
         let id = info.id.clone();
         handles.push(thread::spawn(move || manager.page_path(&id, page)));
@@ -162,8 +177,39 @@ fn limits_concurrent_reads() {
     for handle in handles {
         assert!(handle.join().unwrap().is_ok());
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(30));
-    assert_eq!(std::fs::read_dir(&info.temp_dir).unwrap().count(), 6);
+    done.store(true, Ordering::Relaxed);
+    monitor.join().unwrap();
+
+    assert_eq!(max_observed.load(Ordering::Relaxed), 1);
+    assert_eq!(std::fs::read_dir(&info.temp_dir).unwrap().count(), 8);
+}
+
+#[test]
+fn retries_a_failed_page() {
+    let dir = TempDir::new().unwrap();
+    let archive = dir.path().join("a.cbz");
+    make_zip(&archive, 1, b"hello");
+    let manager = manager(dir.path());
+    let info = manager.open(&archive).unwrap();
+    let bytes = std::fs::read(&archive).unwrap();
+    std::fs::remove_file(&archive).unwrap();
+
+    assert_eq!(
+        manager.page_path(&info.id, 0),
+        Err(ArchivePageFailure::Unavailable)
+    );
+    assert_eq!(
+        manager.page_failure(&format!("archive:{}#0", info.id)),
+        Some(ArchivePageFailure::Unavailable)
+    );
+
+    std::fs::write(&archive, bytes).unwrap();
+    let page = manager.page_path(&info.id, 0).unwrap();
+    assert!(page.is_file());
+    assert_eq!(
+        manager.page_failure(&format!("archive:{}#0", info.id)),
+        None
+    );
 }
 
 #[test]

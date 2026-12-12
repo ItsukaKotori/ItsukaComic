@@ -141,8 +141,9 @@ pub fn open_archive_listing(
     let mut mimetype_index = None;
     let mut entries = Vec::new();
     for zip_index in 0..archive.len() {
+        // 只读元数据，不触发解密：加密条目要报 `encrypted` 而不是 `corrupt`。
         let entry = archive
-            .by_index(zip_index)
+            .by_index_raw(zip_index)
             .map_err(|_| ArchiveFailureReason::Corrupt)?;
         entry_count += 1;
         if entry_count > limits.max_entries {
@@ -245,6 +246,8 @@ pub fn materialize_page(
     if entry.size > limits.max_page_bytes {
         return Err(ArchivePageError::TooLarge);
     }
+    // 每页单独打开 zip：会话不再持有文件句柄，页面可以真正并行提取；
+    // 代价是压缩包在会话中途被替换时，列表和页面可能来自不同文件（按失败处理）。
     let file = File::open(&listing.archive_path).map_err(|_| ArchivePageError::Unavailable)?;
     let mut archive = ZipArchive::new(file).map_err(|_| ArchivePageError::Unavailable)?;
     let mut zip_entry = archive
@@ -253,26 +256,31 @@ pub fn materialize_page(
     std::fs::create_dir_all(temp_dir).map_err(|_| ArchivePageError::Unavailable)?;
     let target = temp_dir.join(format!("page-{page}.{}", entry.ext));
     let temp = temp_dir.join(format!("page-{page}.{}.tmp", std::process::id()));
-    let mut output = File::create(&temp).map_err(|_| ArchivePageError::Unavailable)?;
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut written = 0u64;
-    loop {
-        let read = zip_entry
-            .read(&mut buffer)
-            .map_err(|_| ArchivePageError::Unavailable)?;
-        if read == 0 {
-            break;
+    let written = (|| -> Result<u64, ArchivePageError> {
+        let mut output = File::create(&temp).map_err(|_| ArchivePageError::Unavailable)?;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut written = 0u64;
+        loop {
+            let read = zip_entry
+                .read(&mut buffer)
+                .map_err(|_| ArchivePageError::Unavailable)?;
+            if read == 0 {
+                break;
+            }
+            written += read as u64;
+            if written > limits.max_page_bytes {
+                return Err(ArchivePageError::TooLarge);
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| ArchivePageError::Unavailable)?;
         }
-        written += read as u64;
-        if written > limits.max_page_bytes {
-            let _ = std::fs::remove_file(&temp);
-            return Err(ArchivePageError::TooLarge);
-        }
-        output
-            .write_all(&buffer[..read])
-            .map_err(|_| ArchivePageError::Unavailable)?;
+        drop(output);
+        std::fs::rename(&temp, &target).map_err(|_| ArchivePageError::Unavailable)?;
+        Ok(written)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    drop(output);
-    std::fs::rename(&temp, &target).map_err(|_| ArchivePageError::Unavailable)?;
-    Ok((target, written))
+    written.map(|written| (target, written))
 }

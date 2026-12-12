@@ -76,6 +76,28 @@ const api: ComicApi = {
       target?.removeEventListener('drop', onDrop)
     }
   },
+  onFileDragActive: listener => {
+    const onDragEnter = (): void => listener(true)
+    const onDragOver = (event: DragEvent): void => {
+      event.preventDefault()
+      listener(true)
+    }
+    const onDragLeave = (event: DragEvent): void => {
+      if (event.relatedTarget === null) listener(false)
+    }
+    const onDrop = (): void => listener(false)
+    const target = typeof window === 'undefined' ? null : window
+    target?.addEventListener('dragenter', onDragEnter)
+    target?.addEventListener('dragover', onDragOver)
+    target?.addEventListener('dragleave', onDragLeave)
+    target?.addEventListener('drop', onDrop)
+    return () => {
+      target?.removeEventListener('dragenter', onDragEnter)
+      target?.removeEventListener('dragover', onDragOver)
+      target?.removeEventListener('dragleave', onDragLeave)
+      target?.removeEventListener('drop', onDrop)
+    }
+  },
   getPathForFile: file => webUtils.getPathForFile(file),
   getUpdateStatus: () => ipcRenderer.invoke('update:status'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),

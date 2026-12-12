@@ -15,6 +15,9 @@ pub struct ResolvedAsset {
     pub height: u32,
 }
 
+/// 文档/封面/归档引用。归档引用需要会话管理器，只有 `protocol` 与
+/// `commands::pages` 的 state-aware 路径能解析；这里保留前缀是为了让
+/// 无状态的 free function 明确返回 `None`，而不是把引用当文件路径。
 pub fn is_doc_ref(page_ref: &str) -> bool {
     ["pdf:", "epub:", "epubcover:", "archive:"]
         .iter()

@@ -159,21 +159,7 @@ export function App() {
   }, [route])
 
   useEffect(() => {
-    const onDragOver = (event: DragEvent): void => {
-      if (!event.dataTransfer?.types.includes('Files')) return
-      event.preventDefault()
-      setDropActive(true)
-    }
-    const onDragLeave = (event: DragEvent): void => {
-      if (event.relatedTarget === null) setDropActive(false)
-    }
-    const onDrop = (event: DragEvent): void => {
-      event.preventDefault()
-      setDropActive(false)
-    }
-    window.addEventListener('dragover', onDragOver)
-    window.addEventListener('dragleave', onDragLeave)
-    window.addEventListener('drop', onDrop)
+    const offDragActive = api.onFileDragActive(setDropActive)
     const offFileDrop = api.onFileDrop(paths => {
       setDropActive(false)
       if (route.view === 'reader') {
@@ -188,9 +174,7 @@ export function App() {
       void openArchivePath(paths[0])
     })
     return () => {
-      window.removeEventListener('dragover', onDragOver)
-      window.removeEventListener('dragleave', onDragLeave)
-      window.removeEventListener('drop', onDrop)
+      offDragActive()
       offFileDrop()
     }
   }, [route])

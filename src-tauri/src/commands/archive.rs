@@ -144,10 +144,9 @@ pub fn open_archive_dialog(
     let Some(picked) = dialog.blocking_pick_file() else {
         return Ok(failure(ArchiveFailureReason::Canceled));
     };
-    let path = picked
-        .simplified()
-        .into_path()
-        .map_err(|error| format!("无法解析所选路径：{error}"))?;
+    let Ok(path) = picked.simplified().into_path() else {
+        return Ok(failure(ArchiveFailureReason::Missing));
+    };
     Ok(open_archive_path_with(
         &state.archive,
         &state.recent_archives,
@@ -167,7 +166,7 @@ pub fn open_archive_path(
     ))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_archive_progress(
     state: State<'_, AppState>,
     session_id: String,
@@ -182,14 +181,14 @@ pub fn save_archive_progress(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn close_archive(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     state.archive.close(&session_id);
     state.recent_archives.flush();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_page_failure(
     state: State<'_, AppState>,
     page_ref: String,
@@ -197,18 +196,18 @@ pub fn get_page_failure(
     Ok(state.archive.page_failure(&page_ref))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_recent_archives(state: State<'_, AppState>) -> Result<Vec<RecentArchive>, String> {
     Ok(state.recent_archives.list())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_recent_archive(state: State<'_, AppState>, path: String) -> Result<(), String> {
     state.recent_archives.remove(&path);
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_recent_archives(state: State<'_, AppState>) -> Result<(), String> {
     state.archive.close_all();
     state.recent_archives.clear();

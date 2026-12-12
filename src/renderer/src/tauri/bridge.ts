@@ -132,6 +132,41 @@ export async function installTauriBridge(): Promise<void> {
       subscribe('library:changed', listener),
     onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>
       subscribe('archive:command', listener),
+    onFileDragActive: (listener: (active: boolean) => void) => {
+      let disposed = false
+      let unlisten: UnlistenFn | null = null
+
+      void getCurrentWebviewWindow()
+        .onDragDropEvent(event => {
+          if (disposed) return
+          switch (event.payload.type) {
+            case 'enter':
+            case 'over':
+              listener(true)
+              break
+            case 'leave':
+            case 'drop':
+              listener(false)
+              break
+          }
+        })
+        .then(fn => {
+          if (disposed) {
+            fn()
+          } else {
+            unlisten = fn
+          }
+        })
+        .catch(() => {})
+
+      return () => {
+        if (disposed) return
+        disposed = true
+        const fn = unlisten
+        unlisten = null
+        fn?.()
+      }
+    },
     onFileDrop: (listener: (paths: string[]) => void) => {
       let disposed = false
       let unlisten: UnlistenFn | null = null

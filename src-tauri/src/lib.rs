@@ -45,7 +45,7 @@ pub fn run() {
     });
     library::run_first_run(&conn, &data_dir);
 
-    let state = AppState::with_cache(conn, data_dir.join("page-cache"));
+    let state = AppState::with_data_dir(conn, data_dir.clone());
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("comic", protocol::handle)
         .plugin(tauri_plugin_dialog::init())
@@ -172,6 +172,8 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         if let MenuItemKind::Submenu(submenu) = item
             && submenu.text().is_ok_and(|text| text == "File")
         {
+            // Electron 的 File 菜单只有这两个临时压缩包入口；关窗保留在 Window 菜单。
+            submenu.remove_at(0)?;
             submenu.prepend_items(&[&open, &recent, &separator])?;
             break;
         }

@@ -199,7 +199,11 @@ impl ArchiveSessionManager {
         }
         drop(state);
 
-        let result = self.extract_page(&session, page);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.extract_page(&session, page)
+        }))
+        .unwrap_or(Err(ArchivePageFailure::Unavailable));
+        let succeeded = result.is_ok();
         let mut state = lock(&slot.state);
         match &result {
             Ok(path) => *state = PageState::Ready(path.clone()),
@@ -207,7 +211,25 @@ impl ArchiveSessionManager {
         }
         drop(state);
         slot.ready.notify_all();
+
+        // 与 Electron 一样：失败页不缓存，下一次请求重新尝试。已经拿到旧
+        // slot 的等待者仍会看到本次失败，不会无限等待。
+        if !succeeded {
+            let mut slots = lock(&session.slots);
+            if slots
+                .get(&page)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &slot))
+            {
+                slots.remove(&page);
+            }
+        }
         result
+    }
+
+    pub fn active_reads(&self, session_id: &str) -> usize {
+        self.session(session_id)
+            .map(|session| *lock(&session.active_reads))
+            .unwrap_or(0)
     }
 
     fn extract_page(&self, session: &Session, page: usize) -> Result<PathBuf, ArchivePageFailure> {
@@ -239,6 +261,12 @@ impl ArchiveSessionManager {
             &session.limits,
         ) {
             Ok((path, bytes)) => {
+                if session.closed.load(Ordering::Acquire) {
+                    // close() 与提取并发时，别把临时目录重新建回来。
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_dir_all(&session.info.temp_dir);
+                    return Err(ArchivePageFailure::Unavailable);
+                }
                 *lock(&session.total_bytes) += bytes;
                 session.clear_failure(page);
                 Ok(path)

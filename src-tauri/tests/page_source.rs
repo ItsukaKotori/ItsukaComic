@@ -203,6 +203,16 @@ mod archive_pages {
     }
 
     #[test]
+    fn rejects_unknown_archive_sessions() {
+        let dir = TempDir::new().unwrap();
+        let state = state(&dir);
+        let request = parse_comic_request("comic://d/archive%3Aunknown-session%230").unwrap();
+        let response = serve(&state, request);
+        assert_eq!(response.status(), 404);
+        assert!(response.body().is_empty());
+    }
+
+    #[test]
     fn archive_page_size_and_failure() {
         let dir = TempDir::new().unwrap();
         let archive = dir.path().join("a.cbz");

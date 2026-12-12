@@ -6,6 +6,7 @@ use percent_encoding::percent_decode_str;
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
+use crate::images::slice_webp;
 use crate::library::scan::{has_cover, has_page};
 use crate::page_source::{cached_document, cached_slice};
 use crate::state::AppState;
@@ -151,11 +152,8 @@ fn serve_archive(state: &AppState, page_ref: &str, tile: Option<u32>) -> Respons
         return response(StatusCode::NOT_FOUND, Vec::new());
     };
     if let Some(tile) = tile {
-        return match tauri::async_runtime::block_on(cached_slice(
-            &state.assets,
-            &path.to_string_lossy(),
-            tile,
-        )) {
+        // 归档页属于临时会话，切片只在内存里生成，不写入持久页缓存。
+        return match slice_webp(&path, tile) {
             Some(bytes) => webp_response(bytes),
             None => response(StatusCode::NOT_FOUND, Vec::new()),
         };
