@@ -11,6 +11,7 @@ pub mod metadata;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
+pub mod relink;
 pub mod scan;
 pub mod schema;
 pub mod settings;
@@ -39,6 +40,10 @@ pub use migrate::{
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;
+pub use relink::{
+    RelinkResult, SeriesRelinkResult, relink_comic, relink_series, remove_comic,
+    remove_missing_comics, set_comic_cover,
+};
 pub use scan::{
     add_watched_folder, apply_scan, has_cover, has_page, recompute_series_auto, remap_series_paths,
     remove_watched_folder,
