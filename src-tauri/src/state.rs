@@ -1,13 +1,15 @@
 //! Tauri 共享状态：持有 [`LibraryService`]，统一管理数据库连接、监听与串行扫描队列。
 
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 use rusqlite::Connection;
 
 use crate::archive::recent::RecentArchivesStore;
 use crate::archive::session::ArchiveSessionManager;
 use crate::asset_cache::AssetCache;
+use crate::commands::update::{default_service, service_for_data_dir};
 use crate::library_service::LibraryService;
+use crate::update::service::UpdateService;
 
 /// 命令共享的应用状态。
 pub struct AppState {
@@ -15,6 +17,7 @@ pub struct AppState {
     pub assets: AssetCache,
     pub archive: ArchiveSessionManager,
     pub recent_archives: RecentArchivesStore,
+    pub update: Arc<UpdateService>,
 }
 
 fn default_archive_dir() -> std::path::PathBuf {
@@ -28,6 +31,7 @@ impl AppState {
             assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::in_memory(),
+            update: default_service(),
         }
     }
 
@@ -37,6 +41,7 @@ impl AppState {
             assets: AssetCache::new(data_dir.join("page-cache")),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::new(data_dir.join("recent-archives.json")),
+            update: service_for_data_dir(&data_dir),
         }
     }
 
@@ -50,6 +55,7 @@ impl AppState {
             assets: AssetCache::new(cache_dir),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::new(recent_file),
+            update: default_service(),
         }
     }
 
@@ -59,6 +65,7 @@ impl AppState {
             assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::in_memory(),
+            update: default_service(),
         }
     }
 

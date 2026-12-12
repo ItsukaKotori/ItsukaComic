@@ -1,0 +1,141 @@
+//! 更新命令：状态、检查、下载、取消、自动检查开关、Release 与 Finder。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::state::AppState;
+use crate::update::service::{UpdateService, UpdateStatus};
+
+const RELEASE_ORIGIN: &str = "https://github.com/ItsukaKotori/ItsukaComic/";
+
+pub fn get_update_status_with(service: &UpdateService) -> UpdateStatus {
+    service.get_status()
+}
+
+pub async fn check_for_updates_with(service: &UpdateService) -> UpdateStatus {
+    service.check(false).await
+}
+
+pub async fn download_update_with(service: &UpdateService) -> UpdateStatus {
+    service.download().await
+}
+
+pub fn cancel_update_download_with(service: &UpdateService) -> UpdateStatus {
+    service.cancel_download()
+}
+
+pub fn set_auto_check_updates_with(service: &UpdateService, enabled: bool) -> UpdateStatus {
+    service.set_auto_check(enabled)
+}
+
+pub fn is_release_url_allowed(url: &str) -> bool {
+    url.starts_with(RELEASE_ORIGIN) && crate::update::version::is_https_url(url)
+}
+
+pub fn release_url_for(service: &UpdateService) -> String {
+    service
+        .latest_release_url()
+        .unwrap_or_else(|| "https://github.com/ItsukaKotori/ItsukaComic/releases".to_string())
+}
+
+pub fn reveal_target_for(service: &UpdateService) -> Option<PathBuf> {
+    service.downloaded_path()
+}
+
+#[tauri::command(async)]
+pub fn get_update_status(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    Ok(get_update_status_with(&state.update))
+}
+
+#[tauri::command(async)]
+pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    Ok(check_for_updates_with(&state.update).await)
+}
+
+#[tauri::command(async)]
+pub async fn download_update(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    Ok(download_update_with(&state.update).await)
+}
+
+#[tauri::command(async)]
+pub fn cancel_update_download(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    Ok(cancel_update_download_with(&state.update))
+}
+
+#[tauri::command(async)]
+pub fn set_auto_check_updates(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<UpdateStatus, String> {
+    Ok(set_auto_check_updates_with(&state.update, enabled))
+}
+
+#[tauri::command(async)]
+pub fn open_update_release(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let url = release_url_for(&state.update);
+    if !is_release_url_allowed(&url) {
+        return Err("更新页面地址无效".to_string());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn show_downloaded_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let Some(path) = reveal_target_for(&state.update) else {
+        return Ok(());
+    };
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|error| error.to_string())
+}
+
+pub fn current_version() -> String {
+    if cfg!(debug_assertions) {
+        std::env::var("ITSUKA_UPDATE_CURRENT_VERSION")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    } else {
+        env!("CARGO_PKG_VERSION").to_string()
+    }
+}
+
+pub fn default_service() -> Arc<UpdateService> {
+    let temp = std::env::temp_dir();
+    let id = uuid::Uuid::new_v4().to_string();
+    Arc::new(UpdateService::new(crate::update::service::UpdateOptions {
+        current_version: current_version(),
+        state_path: temp.join(format!("itsuka-update-{id}.json")),
+        downloads_dir: temp.join(format!("itsuka-downloads-{id}")),
+        repo: ("ItsukaKotori".to_string(), "ItsukaComic".to_string()),
+        packaged: false,
+        now: Arc::new(crate::clock::now_millis),
+        transport: Arc::new(
+            crate::update::transport::ReqwestTransport::new(&current_version())
+                .expect("reqwest client"),
+        ),
+    }))
+}
+
+pub fn service_for_data_dir(data_dir: &std::path::Path) -> Arc<UpdateService> {
+    let downloads = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+        .unwrap_or_else(std::env::temp_dir);
+    Arc::new(UpdateService::new(crate::update::service::UpdateOptions {
+        current_version: current_version(),
+        state_path: data_dir.join("update-state.json"),
+        downloads_dir: downloads,
+        repo: ("ItsukaKotori".to_string(), "ItsukaComic".to_string()),
+        packaged: !cfg!(debug_assertions),
+        now: Arc::new(crate::clock::now_millis),
+        transport: Arc::new(
+            crate::update::transport::ReqwestTransport::new(&current_version())
+                .expect("reqwest client"),
+        ),
+    }))
+}

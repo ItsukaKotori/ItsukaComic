@@ -49,7 +49,7 @@ impl UpdateTransport for FakeTransport {
         _url: &'a str,
         _part: &'a Path,
         _cancel: Arc<AtomicBool>,
-        _progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync>,
+        _progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'a>,
     ) -> BoxFuture<'a, Result<(), DownloadError>> {
         Box::pin(async move { Err(DownloadError::new("unexpected download")) })
     }

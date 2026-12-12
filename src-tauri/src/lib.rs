@@ -17,7 +17,9 @@ pub mod state;
 pub mod update;
 pub mod watcher;
 
+use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
@@ -50,6 +52,7 @@ pub fn run() {
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("comic", protocol::handle)
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let command = match event.id().as_ref() {
@@ -74,6 +77,18 @@ pub fn run() {
                 if let Err(error) = emit_handle.emit("library:changed", &snapshot) {
                     eprintln!("failed to emit library:changed: {error}");
                 }
+            });
+
+            let update_emit = app.handle().clone();
+            app_state.update.set_on_change(Arc::new(move |status| {
+                if let Err(error) = update_emit.emit("update:changed", status) {
+                    eprintln!("failed to emit update:changed: {error}");
+                }
+            }));
+            let auto_update = app.state::<AppState>().update.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                auto_update.check(true).await;
             });
 
             // 后台完成夹具根目录注入、启动目录监听与首次刷新，避免大库启动阻塞主窗口显示。
@@ -143,7 +158,14 @@ pub fn run() {
             commands::archive::get_page_failure,
             commands::archive::get_recent_archives,
             commands::archive::remove_recent_archive,
-            commands::archive::clear_recent_archives
+            commands::archive::clear_recent_archives,
+            commands::update::get_update_status,
+            commands::update::check_for_updates,
+            commands::update::download_update,
+            commands::update::cancel_update_download,
+            commands::update::set_auto_check_updates,
+            commands::update::open_update_release,
+            commands::update::show_downloaded_update
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

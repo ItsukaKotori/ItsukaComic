@@ -5,6 +5,7 @@ pub mod interactions;
 pub mod library;
 pub mod pages;
 pub mod settings;
+pub mod update;
 
 pub use library::{library_snapshot, refresh_library, remove_watched_folder_path};
 pub use settings::{read_setting, write_setting};

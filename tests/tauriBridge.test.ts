@@ -45,12 +45,12 @@ describe('installTauriBridge', () => {
     expect(mocks.invoke).toHaveBeenCalledWith('get_library')
   })
 
-  it('rejects unimplemented async methods but keeps subscriptions synchronous', async () => {
+  it('keeps every update method routable and subscriptions synchronous', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
     await installTauriBridge()
 
-    await expect(bridge().getUpdateStatus()).rejects.toThrow(
-      'not implemented in tauri yet: getUpdateStatus'
-    )
+    await expect(bridge().getUpdateStatus()).resolves.toBeUndefined()
+    expect(typeof bridge().onUpdateChanged(() => {})).toBe('function')
     expect(typeof bridge().onLibraryChanged(() => {})).toBe('function')
   })
 
@@ -405,6 +405,56 @@ describe('installTauriBridge drop unlisten', () => {
 
     resolveListener(unlistenSpy)
     await Promise.resolve()
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('installTauriBridge updates', () => {
+  it('routes update methods through their commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    await bridge().getUpdateStatus()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_update_status')
+
+    await bridge().checkForUpdates()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('check_for_updates')
+
+    await bridge().downloadUpdate()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('download_update')
+
+    await bridge().cancelUpdateDownload()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('cancel_update_download')
+
+    await bridge().setAutoCheckUpdates(false)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('set_auto_check_updates', {
+      enabled: false
+    })
+
+    await bridge().openUpdateRelease()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('open_update_release')
+
+    await bridge().showDownloadedUpdate()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('show_downloaded_update')
+  })
+
+  it('listens to update:changed and forwards the payload', async () => {
+    type StatusEvent = { payload: { phase: string } }
+    let eventHandler: ((event: StatusEvent) => void) | undefined
+    const unlistenSpy = vi.fn()
+    mocks.listen.mockImplementation(async (_event, handler) => {
+      eventHandler = handler as (event: StatusEvent) => void
+      return unlistenSpy
+    })
+
+    await installTauriBridge()
+    const received: { phase: string }[] = []
+    const off = bridge().onUpdateChanged(status => received.push(status))
+    await Promise.resolve()
+
+    eventHandler?.({ payload: { phase: 'available' } })
+    expect(received).toEqual([{ phase: 'available' }])
+    off()
     expect(unlistenSpy).toHaveBeenCalledTimes(1)
   })
 })

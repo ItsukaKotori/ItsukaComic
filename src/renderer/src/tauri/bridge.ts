@@ -11,6 +11,7 @@ import type {
   RecentArchive,
   SeriesMetadataUpdate
 } from '@shared/types'
+import type { UpdateStatus } from '@shared/update'
 
 type ComicHost = { comic?: ComicApi }
 
@@ -132,6 +133,15 @@ export async function installTauriBridge(): Promise<void> {
       subscribe('library:changed', listener),
     onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>
       subscribe('archive:command', listener),
+    getUpdateStatus: () => invoke<UpdateStatus>('get_update_status'),
+    checkForUpdates: () => invoke<UpdateStatus>('check_for_updates'),
+    downloadUpdate: () => invoke<UpdateStatus>('download_update'),
+    cancelUpdateDownload: () =>
+      invoke<UpdateStatus>('cancel_update_download').then(() => undefined),
+    setAutoCheckUpdates: (enabled: boolean) =>
+      invoke<UpdateStatus>('set_auto_check_updates', { enabled }),
+    openUpdateRelease: () => invoke<void>('open_update_release'),
+    showDownloadedUpdate: () => invoke<void>('show_downloaded_update'),
     onFileDragActive: (listener: (active: boolean) => void) => {
       let disposed = false
       let unlisten: UnlistenFn | null = null
@@ -194,7 +204,8 @@ export async function installTauriBridge(): Promise<void> {
         fn?.()
       }
     },
-    onUpdateChanged: () => () => {}
+    onUpdateChanged: (listener: (status: UpdateStatus) => void) =>
+      subscribe('update:changed', listener)
   }
 
   const bridge = new Proxy(overrides, {
