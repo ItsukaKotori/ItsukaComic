@@ -66,6 +66,21 @@ pub fn slice_webp(path: &Path, tile: u32) -> Option<Vec<u8>> {
             }
         }
     };
+    encode_webp(&owned)
+}
+
+pub fn encode_webp(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    let owned = match image {
+        image::DynamicImage::ImageRgb8(rgb) => image::DynamicImage::ImageRgb8(rgb.clone()),
+        image::DynamicImage::ImageRgba8(rgba) => image::DynamicImage::ImageRgba8(rgba.clone()),
+        other => {
+            if other.color().has_alpha() {
+                image::DynamicImage::ImageRgba8(other.to_rgba8())
+            } else {
+                image::DynamicImage::ImageRgb8(other.to_rgb8())
+            }
+        }
+    };
     let encoder = webp::Encoder::from_image(&owned).ok()?;
     encoder
         .encode_simple(false, WEBP_QUALITY)

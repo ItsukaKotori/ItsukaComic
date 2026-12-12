@@ -8,6 +8,7 @@ pub mod library;
 pub mod library_service;
 pub mod page_source;
 pub mod paths;
+pub mod pdfium;
 pub mod protocol;
 pub mod scanner;
 pub mod state;
