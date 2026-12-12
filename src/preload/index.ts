@@ -60,7 +60,7 @@ const api: ComicApi = {
   },
   onFileDrop: listener => {
     const onDragOver = (event: DragEvent): void => {
-      event.preventDefault()
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
     }
     const onDrop = (event: DragEvent): void => {
       event.preventDefault()
@@ -77,8 +77,13 @@ const api: ComicApi = {
     }
   },
   onFileDragActive: listener => {
-    const onDragEnter = (): void => listener(true)
+    const isFileDrag = (event: DragEvent): boolean =>
+      event.dataTransfer?.types.includes('Files') === true
+    const onDragEnter = (event: DragEvent): void => {
+      if (isFileDrag(event)) listener(true)
+    }
     const onDragOver = (event: DragEvent): void => {
+      if (!isFileDrag(event)) return
       event.preventDefault()
       listener(true)
     }
@@ -86,16 +91,19 @@ const api: ComicApi = {
       if (event.relatedTarget === null) listener(false)
     }
     const onDrop = (): void => listener(false)
+    const onDragEnd = (): void => listener(false)
     const target = typeof window === 'undefined' ? null : window
     target?.addEventListener('dragenter', onDragEnter)
     target?.addEventListener('dragover', onDragOver)
     target?.addEventListener('dragleave', onDragLeave)
     target?.addEventListener('drop', onDrop)
+    target?.addEventListener('dragend', onDragEnd)
     return () => {
       target?.removeEventListener('dragenter', onDragEnter)
       target?.removeEventListener('dragover', onDragOver)
       target?.removeEventListener('dragleave', onDragLeave)
       target?.removeEventListener('drop', onDrop)
+      target?.removeEventListener('dragend', onDragEnd)
     }
   },
   getPathForFile: file => webUtils.getPathForFile(file),

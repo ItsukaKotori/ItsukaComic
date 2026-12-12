@@ -51,7 +51,7 @@ cargo fmt --check                                  clean
 ## 已知差异 / 限制
 
 - 归档页缓存以会话为界：退出阅读器即删除临时页；同尺寸/同 mtime 重新打开会恢复最近页，否则从第 1 页开始。
-- `comic://d` 的归档响应直接回原图字节（按扩展名给 Content-Type），超高页的 `tile` 复用普通图片 WebP 切片缓存。
+- `comic://d` 的归档响应直接回原图字节（按扩展名给 Content-Type），超高页的 `tile` 在内存里切片生成 WebP。
 - 原生拖放把 `drop` 路径交给渲染进程，`enter/over/leave` 通过 `onFileDragActive` 驱动覆盖层；Electron 由 preload 的 HTML5 事件提供同一信号。
 - 归档页切片只在内存生成，不写入持久页缓存；失败页不缓存，下一次请求会重试。
 - Tauri CSP 仍为 `null`（Plan 1 起的已知项）；签名/公证、更新器与 Electron 删除属于 Plan 7。

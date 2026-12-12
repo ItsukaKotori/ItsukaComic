@@ -133,6 +133,34 @@ describe('preload and main IPC channels', () => {
     expect([...invoke].sort()).toEqual([...handled].sort())
   })
 
+  it('only reports file drags to the overlay listener', () => {
+    const listeners = new Map<string, (event: unknown) => void>()
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, handler: (event: unknown) => void) => {
+        listeners.set(name, handler)
+      },
+      removeEventListener: vi.fn()
+    })
+    const api = mocks.api()!
+    const states: boolean[] = []
+    const off = (api.onFileDragActive as (listener: (active: boolean) => void) => () => void)(
+      active => states.push(active)
+    )
+
+    const internal = { dataTransfer: { types: ['text/plain'] } }
+    const files = { dataTransfer: { types: ['Files'] }, preventDefault: vi.fn() }
+    listeners.get('dragenter')?.(internal)
+    listeners.get('dragover')?.(internal)
+    listeners.get('dragenter')?.(files)
+    listeners.get('dragover')?.(files)
+    listeners.get('dragend')?.({})
+
+    expect(states).toEqual([true, true, false])
+    expect(files.preventDefault).toHaveBeenCalledTimes(1)
+    off()
+    vi.unstubAllGlobals()
+  })
+
   it('the preload listens to every channel the main process sends', () => {
     const { listen } = preloadChannels()
     const { updateListener } = registerMainHandlers()
