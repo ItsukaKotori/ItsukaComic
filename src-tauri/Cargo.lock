@@ -1949,6 +1949,7 @@ version = "0.6.0"
 dependencies = [
  "dirs",
  "icu",
+ "quick-xml",
  "rusqlite",
  "rusty-leveldb",
  "serde",

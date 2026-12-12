@@ -1,0 +1,275 @@
+//! 图片卷扫描与目录列举，对应 `src/main/scannerService.ts` 的图片卷部分。
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use crate::library::collation::compare_paths;
+use crate::library::natural_sort::natural_compare;
+use crate::paths::resolve_path;
+use crate::scanner::metadata::{VolumeMetadata, apply_folder_year, read_comic_info_metadata};
+
+pub const SUPPORTED_EXTENSIONS: &[&str] = &[".webp", ".jpg", ".jpeg", ".png", ".gif"];
+pub const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &[".pdf", ".epub"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedComic {
+    pub folder_path: PathBuf,
+    pub series_path: PathBuf,
+    pub title: String,
+    pub image_paths: Vec<PathBuf>,
+    pub page_count: usize,
+    pub kind: String,
+    pub epub_mode: Option<String>,
+    pub cover_path: Option<String>,
+    pub issue: Option<String>,
+    pub metadata: VolumeMetadata,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct DirListing {
+    pub(crate) images: Vec<PathBuf>,
+    #[allow(dead_code)] // Task 2 / Task 3 接入文档卷扫描时读取
+    pub(crate) documents: Vec<PathBuf>,
+    pub(crate) subdirs: Vec<PathBuf>,
+}
+
+pub fn is_supported_image_file(path: &Path) -> bool {
+    has_supported_extension(path, SUPPORTED_EXTENSIONS)
+}
+
+pub fn is_supported_document_file(path: &Path) -> bool {
+    has_supported_extension(path, SUPPORTED_DOCUMENT_EXTENSIONS)
+}
+
+/// 目录是否直接含有至少一张支持图片。
+pub fn has_supported_images(dir: &Path) -> bool {
+    !list_dir(dir).images.is_empty()
+}
+
+/// 只扫描一个目录的直接图片；用于“重新定位”选择的新文件夹或独立卷目录。
+pub fn scan_comic_folder(dir: &Path) -> Option<ScannedComic> {
+    let listing = list_dir(dir);
+    if listing.images.is_empty() {
+        return None;
+    }
+    Some(comic_for_dir(dir, listing.images, &[dir]))
+}
+
+/// 扫描一个系列目录的直接子卷（本任务仅含图片文件夹；文档卷在 Task 2 接入）。
+/// 不递归进入卷内部，也不把系列目录自身的散图当成卷。
+pub fn scan_series_folder(dir: &Path) -> Vec<ScannedComic> {
+    let mut listing = list_dir(dir);
+    listing
+        .subdirs
+        .sort_by(|a, b| compare_paths(&a.to_string_lossy(), &b.to_string_lossy()));
+
+    let mut out = Vec::new();
+    for subdir in listing.subdirs {
+        let sub = list_dir(&subdir);
+        if !sub.images.is_empty() {
+            out.push(comic_for_dir(&subdir, sub.images, &[dir]));
+        }
+    }
+    out
+}
+
+/// 扫描一个卷路径：图片目录（文档文件在 Task 2 接入）。
+pub fn scan_volume_path(path: &Path) -> Option<ScannedComic> {
+    if is_supported_document_file(path) {
+        return None;
+    }
+    scan_comic_folder(path)
+}
+
+/// 缺失判定：文档文件存在，或目录仍直接含图片。
+/// 与 Electron 的 `statSync` 一致，跟随顶层符号链接。
+pub fn has_supported_volume_source(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.is_file() {
+        return is_supported_document_file(path);
+    }
+    if meta.is_dir() {
+        return has_supported_images(path);
+    }
+    false
+}
+
+/// 列举目录直接子项：跳过点前缀隐藏项与符号链接（`DirEntry::file_type` 不跟随符号链接，
+/// 对应 Electron 的 `lstatSync`，避免符号链接环）。
+pub(crate) fn list_dir(dir: &Path) -> DirListing {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return DirListing::default();
+    };
+    let mut listing = DirListing::default();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let full = entry.path();
+        if file_type.is_dir() {
+            listing.subdirs.push(full);
+        } else if file_type.is_file() {
+            let name_path = Path::new(&name);
+            if is_supported_image_file(name_path) {
+                listing.images.push(full);
+            } else if is_supported_document_file(name_path) {
+                listing.documents.push(full);
+            }
+        }
+    }
+    listing
+}
+
+pub(crate) fn comic_for_dir(
+    dir: &Path,
+    mut images: Vec<PathBuf>,
+    watched_roots: &[&Path],
+) -> ScannedComic {
+    images.sort_by(|a, b| {
+        let name_a = path_basename(a);
+        let name_b = path_basename(b);
+        natural_compare(&name_a, &name_b).then_with(|| {
+            a.to_string_lossy()
+                .encode_utf16()
+                .cmp(b.to_string_lossy().encode_utf16())
+        })
+    });
+
+    let title = path_basename(dir);
+    let metadata = apply_folder_year(read_comic_info_metadata(dir).unwrap_or_default(), &title);
+    let cover_path = images
+        .first()
+        .map(|path| path.to_string_lossy().into_owned());
+    let page_count = images.len();
+
+    ScannedComic {
+        folder_path: dir.to_path_buf(),
+        series_path: series_path_for_dir(dir, watched_roots),
+        title,
+        image_paths: images,
+        page_count,
+        kind: "images".to_string(),
+        epub_mode: None,
+        cover_path,
+        issue: None,
+        metadata,
+    }
+}
+
+fn has_supported_extension(path: &Path, extensions: &[&str]) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let lower = name.to_string_lossy().to_lowercase();
+    extensions.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn series_path_for_dir(dir: &Path, watched_roots: &[&Path]) -> PathBuf {
+    let target = resolve_path(&dir.to_string_lossy());
+    let is_watched_root = watched_roots
+        .iter()
+        .any(|root| resolve_path(&root.to_string_lossy()) == target);
+    if is_watched_root {
+        dir.to_path_buf()
+    } else {
+        parent_dir(dir)
+    }
+}
+
+fn parent_dir(dir: &Path) -> PathBuf {
+    match dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => dir.to_path_buf(),
+    }
+}
+
+fn path_basename(path: &Path) -> String {
+    if let Some(name) = path.file_name() {
+        return name.to_string_lossy().into_owned();
+    }
+    match path.components().next_back() {
+        Some(Component::CurDir) => ".".to_string(),
+        Some(Component::ParentDir) => "..".to_string(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    #[test]
+    fn skips_symlinks_and_nested_subfolders() {
+        let root = TempDir::new().unwrap();
+        let series = root.path().join("Series");
+        let vol1 = series.join("Vol 1");
+        let nested = vol1.join("Nested");
+        let hidden_dir = series.join(".hidden");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&hidden_dir).unwrap();
+        fs::create_dir_all(series.join("Empty")).unwrap();
+
+        fs::write(series.join("loose.webp"), "x").unwrap();
+        fs::write(vol1.join("2.webp"), "x").unwrap();
+        fs::write(vol1.join("10.webp"), "x").unwrap();
+        fs::write(nested.join("1.webp"), "x").unwrap();
+        fs::write(hidden_dir.join("1.webp"), "x").unwrap();
+
+        // 指向根目录的符号链接环和图片符号链接都必须跳过
+        symlink(root.path(), vol1.join("loop")).unwrap();
+        symlink(vol1.join("2.webp"), vol1.join("1.webp")).unwrap();
+        symlink(&vol1, series.join("VolLink")).unwrap();
+
+        let comics = scan_series_folder(&series);
+        assert_eq!(comics.len(), 1);
+        assert_eq!(comics[0].folder_path, vol1);
+        assert_eq!(comics[0].series_path, series);
+        assert_eq!(
+            comics[0].image_paths,
+            vec![vol1.join("2.webp"), vol1.join("10.webp")]
+        );
+    }
+
+    #[test]
+    fn has_supported_volume_source_handles_docs_and_images() {
+        let root = TempDir::new().unwrap();
+        let pdf = root.path().join("a.pdf");
+        let txt = root.path().join("a.txt");
+        let img_dir = root.path().join("Comic");
+        fs::create_dir_all(&img_dir).unwrap();
+        fs::write(&pdf, "pdf").unwrap();
+        fs::write(&txt, "txt").unwrap();
+        fs::write(img_dir.join("1.webp"), "x").unwrap();
+
+        assert!(has_supported_volume_source(&pdf));
+        assert!(has_supported_volume_source(&img_dir));
+        assert!(!has_supported_volume_source(&txt));
+        fs::remove_file(&pdf).unwrap();
+        assert!(!has_supported_volume_source(&pdf));
+    }
+
+    #[test]
+    fn parent_dir_and_basename_match_node_path_edge_cases() {
+        assert_eq!(parent_dir(Path::new("/a/b/c")), PathBuf::from("/a/b"));
+        assert_eq!(parent_dir(Path::new("/a")), PathBuf::from("/"));
+        assert_eq!(parent_dir(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(parent_dir(Path::new("foo")), PathBuf::from("."));
+
+        assert_eq!(path_basename(Path::new("/a/b/")), "b");
+        assert_eq!(path_basename(Path::new("/")), "");
+        assert_eq!(path_basename(Path::new(".")), ".");
+        assert_eq!(path_basename(Path::new("..")), "..");
+    }
+}

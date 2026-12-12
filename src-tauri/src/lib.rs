@@ -4,6 +4,7 @@ mod clock;
 pub mod commands;
 pub mod library;
 pub mod paths;
+pub mod scanner;
 pub mod state;
 
 use state::AppState;
