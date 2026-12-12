@@ -1,34 +1,30 @@
-//! Tauri 共享状态:一条书库连接。
-//!
-//! 所有命令都是同步的,锁只在单条命令内持有,不会跨 `await`。
+//! Tauri 共享状态：持有 [`LibraryService`]，统一管理数据库连接、监听与串行扫描队列。
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
 use rusqlite::Connection;
 
-/// 命令共享的书库连接。
+use crate::library_service::LibraryService;
+
+/// 命令共享的应用状态。
 pub struct AppState {
-    pub db: Mutex<Connection>,
+    pub library: LibraryService,
 }
 
 impl AppState {
     pub fn new(db: Connection) -> Self {
-        Self { db: Mutex::new(db) }
+        Self {
+            library: LibraryService::new(db),
+        }
     }
 
-    /// 取连接锁。锁中毒说明之前某条命令 panic 过;记日志,若连接停在未提交的事务里则先
-    /// 回滚,再交出连接,让后续读取尽量继续,而不是让整个书架永久失效或被残留事务污染。
+    pub fn with_library(library: LibraryService) -> Self {
+        Self { library }
+    }
+
+    /// 委托给 `LibraryService::lock`，保持锁中毒自动回滚语义。
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(|poisoned| {
-            eprintln!("library database mutex was poisoned; recovering connection");
-            let conn = poisoned.into_inner();
-            if !conn.is_autocommit()
-                && let Err(error) = conn.execute_batch("ROLLBACK")
-            {
-                eprintln!("failed to roll back open transaction after mutex poison: {error}");
-            }
-            conn
-        })
+        self.library.lock()
     }
 }
 

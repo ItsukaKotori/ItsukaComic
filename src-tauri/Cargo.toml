@@ -31,3 +31,4 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 percent-encoding = "2"
 notify = "9"
 notify-debouncer-full = "0.8"
+tauri-plugin-dialog = "2"

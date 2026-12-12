@@ -1,13 +1,19 @@
-//! ItsukaComic 的 Tauri 入口:解析数据目录、打开书库、注册命令。
+//! ItsukaComic 的 Tauri 入口:解析数据目录、打开书库、启动监听与注册命令。
 
 mod clock;
 pub mod commands;
 pub mod library;
+pub mod library_service;
 pub mod paths;
 pub mod scanner;
 pub mod state;
 pub mod watcher;
 
+use std::thread;
+
+use tauri::{Emitter, Manager};
+
+use library_service::seed_fixture_root;
 use state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,9 +39,56 @@ pub fn run() {
 
     let state = AppState::new(conn);
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .setup(|app| {
+            let emit_handle = app.handle().clone();
+            let app_state = app.state::<AppState>();
+            app_state.library.set_on_change(move |snapshot| {
+                if let Err(error) = emit_handle.emit("library:changed", &snapshot) {
+                    eprintln!("failed to emit library:changed: {error}");
+                }
+            });
+
+            // 后台完成夹具根目录注入、启动目录监听与首次刷新，避免大库启动阻塞主窗口显示。
+            let startup_handle = app.handle().clone();
+            if let Err(error) = thread::Builder::new()
+                .name("itsuka-startup-scan".to_string())
+                .spawn(move || {
+                    let state = startup_handle.state::<AppState>();
+                    let fixture = std::env::var("ITSUKA_FIXTURE_ROOT").ok();
+                    let seeded = match seed_fixture_root(&state.library, fixture.as_deref()) {
+                        Ok(seeded) => seeded,
+                        Err(error) => {
+                            eprintln!("failed to seed ITSUKA_FIXTURE_ROOT: {error}");
+                            false
+                        }
+                    };
+                    if !seeded {
+                        if let Err(error) = state.library.start_watching() {
+                            eprintln!("failed to start library watcher: {error}");
+                        }
+                        let has_roots = state
+                            .library
+                            .snapshot()
+                            .map(|snap| !snap.watched_folders.is_empty())
+                            .unwrap_or(false);
+                        if has_roots && let Err(error) = state.library.refresh_all() {
+                            eprintln!("failed to refresh library on startup: {error}");
+                        }
+                    }
+                })
+            {
+                eprintln!("failed to spawn startup scan thread: {error}");
+            }
+
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::library::get_library,
+            commands::library::add_watched_folder,
+            commands::library::remove_watched_folder,
+            commands::library::refresh_all,
             commands::settings::get_setting,
             commands::settings::set_setting
         ])

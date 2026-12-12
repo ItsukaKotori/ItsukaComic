@@ -37,7 +37,7 @@ pub struct ComicSummary {
 }
 
 /// 系列元数据,不含卷列表。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesMeta {
     pub series_path: String,
@@ -50,7 +50,7 @@ pub struct SeriesMeta {
 }
 
 /// 系列摘要 = 元数据 + 排序后的卷。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesSummary {
     #[serde(flatten)]
@@ -59,7 +59,7 @@ pub struct SeriesSummary {
 }
 
 /// `LibrarySnapshot`:监控目录、全部卷、以及只保留有卷系列的系列摘要。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshot {
     pub watched_folders: Vec<String>,

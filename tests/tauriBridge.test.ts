@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ComicApi, LibrarySnapshot } from '@shared/types'
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn()
+}))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }))
 
 import { installTauriBridge } from '../src/renderer/src/tauri/bridge'
 
@@ -15,6 +19,8 @@ function bridge(): ComicApi {
 
 beforeEach(() => {
   mocks.invoke.mockReset()
+  mocks.listen.mockReset()
+  mocks.listen.mockResolvedValue(() => {})
   vi.stubGlobal('window', {})
 })
 
@@ -50,6 +56,91 @@ describe('installTauriBridge', () => {
     expect(typeof api.then).not.toBe('function')
     expect(api[Symbol('unknown')]).toBeUndefined()
     await expect(Promise.resolve(api)).resolves.toBe(api)
+  })
+
+  it('routes addWatchedFolder, removeWatchedFolder and refreshAll through Tauri commands', async () => {
+    mocks.invoke
+      .mockResolvedValueOnce('/comics')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+
+    await installTauriBridge()
+
+    await expect(bridge().addWatchedFolder()).resolves.toBe('/comics')
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, 'add_watched_folder')
+
+    await expect(bridge().addWatchedFolder()).resolves.toBeNull()
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, 'add_watched_folder')
+
+    await expect(bridge().removeWatchedFolder('/comics')).resolves.toBeUndefined()
+    expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'remove_watched_folder', {
+      path: '/comics'
+    })
+
+    await expect(bridge().refreshAll()).resolves.toBeUndefined()
+    expect(mocks.invoke).toHaveBeenNthCalledWith(4, 'refresh_all')
+  })
+
+  it('routes onLibraryChanged through listen(library:changed) and cleans up on unlisten', async () => {
+    let eventHandler: ((event: { payload: LibrarySnapshot }) => void) | undefined
+    const unlistenSpy = vi.fn()
+    mocks.listen.mockImplementation(async (_event, handler) => {
+      eventHandler = handler as (event: { payload: LibrarySnapshot }) => void
+      return unlistenSpy
+    })
+
+    await installTauriBridge()
+
+    const received: LibrarySnapshot[] = []
+    const off = bridge().onLibraryChanged(snapshot => received.push(snapshot))
+    expect(typeof off).toBe('function')
+    expect(mocks.listen).toHaveBeenCalledWith('library:changed', expect.any(Function))
+
+    // Wait for listen() promise to settle
+    await Promise.resolve()
+
+    const first: LibrarySnapshot = {
+      watchedFolders: ['/comics'],
+      comics: [],
+      series: []
+    }
+    eventHandler?.({ payload: first })
+    expect(received).toEqual([first])
+
+    off()
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+
+    // Subsequent events or duplicate unlisten calls are ignored
+    eventHandler?.({ payload: { watchedFolders: [], comics: [], series: [] } })
+    expect(received).toEqual([first])
+    off()
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('unregisters the Tauri listener if unlisten is called before listen resolves', async () => {
+    let resolveListen!: (unlisten: () => void) => void
+    let eventHandler: ((event: { payload: LibrarySnapshot }) => void) | undefined
+    const unlistenSpy = vi.fn()
+    mocks.listen.mockImplementation((_event, handler) => {
+      eventHandler = handler as (event: { payload: LibrarySnapshot }) => void
+      return new Promise<() => void>(resolve => {
+        resolveListen = resolve
+      })
+    })
+
+    await installTauriBridge()
+
+    const received: LibrarySnapshot[] = []
+    const off = bridge().onLibraryChanged(snapshot => received.push(snapshot))
+    off()
+
+    resolveListen(unlistenSpy)
+    await Promise.resolve()
+
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+    eventHandler?.({ payload: { watchedFolders: [], comics: [], series: [] } })
+    expect(received).toEqual([])
   })
 
   it('throws synchronously from getPathForFile', async () => {

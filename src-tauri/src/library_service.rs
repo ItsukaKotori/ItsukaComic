@@ -1,0 +1,663 @@
+//! 书库服务：统一持有数据库连接、目录级文件监听器与串行扫描队列。
+//!
+//! 并发不变量：
+//! - 扫描与监控目录变更都在单一后台工作线程上严格串行执行，避免交错落库；
+//! - 磁盘扫描期间绝不持有数据库互斥锁：先扫盘、再在短事务内 `apply_scan`，
+//!   提交成功并释放锁后再触发变更回调（`library:changed`）；
+//! - 监听器回调只向扫描队列非阻塞入队，避免与 `WatcherService::watch/stop` 产生锁顺序死锁。
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::{self, JoinHandle};
+
+use rusqlite::Connection;
+
+use crate::library::{
+    LibrarySnapshot, add_watched_folder as db_add_watched_folder, apply_scan, get_setting,
+    get_snapshot, remove_watched_folder as db_remove_watched_folder, set_setting,
+};
+use crate::paths::resolve_path;
+use crate::scanner::{ScannedComic, rescan_dirs, scan_watched_root};
+use crate::watcher::WatcherService;
+
+type ChangeListener = Arc<dyn Fn(LibrarySnapshot) + Send + Sync>;
+type ReplySender = mpsc::SyncSender<Result<(), String>>;
+
+enum ScanJob {
+    AddWatchedFolder {
+        path: PathBuf,
+        reply: ReplySender,
+    },
+    RemoveWatchedFolder {
+        path: PathBuf,
+        reply: ReplySender,
+    },
+    RefreshAll {
+        reply: ReplySender,
+    },
+    ScanPaths {
+        dirs: Vec<PathBuf>,
+        reply: Option<ReplySender>,
+    },
+    SyncWatcher {
+        reply: ReplySender,
+    },
+    #[cfg(test)]
+    Custom(Box<dyn FnOnce() + Send + 'static>),
+    Shutdown,
+}
+
+struct LibraryCore {
+    db: Mutex<Connection>,
+    on_change: Mutex<Option<ChangeListener>>,
+}
+
+impl LibraryCore {
+    fn new(conn: Connection) -> Self {
+        Self {
+            db: Mutex::new(conn),
+            on_change: Mutex::new(None),
+        }
+    }
+
+    /// 取数据库连接锁；若前一次调用 panic 导致锁中毒，则先回滚未提交事务再恢复连接。
+    fn lock_db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|poisoned| {
+            eprintln!("library database mutex was poisoned; recovering connection");
+            let conn = poisoned.into_inner();
+            if !conn.is_autocommit()
+                && let Err(error) = conn.execute_batch("ROLLBACK")
+            {
+                eprintln!("failed to roll back open transaction after mutex poison: {error}");
+            }
+            conn
+        })
+    }
+
+    fn watched_folders(&self) -> Result<Vec<PathBuf>, String> {
+        let conn = self.lock_db();
+        read_watched_folders(&conn)
+    }
+
+    fn snapshot(&self) -> Result<LibrarySnapshot, String> {
+        let conn = self.lock_db();
+        get_snapshot(&conn).map_err(|error| error.to_string())
+    }
+
+    fn emit_change(&self, snapshot: LibrarySnapshot) {
+        let listener = self
+            .on_change
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(listener) = listener {
+            listener(snapshot);
+        }
+    }
+}
+
+/// 书库应用服务：管理 SQLite 连接、目录监听与串行扫描队列。
+pub struct LibraryService {
+    core: Arc<LibraryCore>,
+    watcher: Arc<WatcherService>,
+    queue_tx: mpsc::Sender<ScanJob>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    shutting_down: Arc<AtomicBool>,
+}
+
+impl LibraryService {
+    /// 创建书库服务并启动串行扫描工作线程。
+    ///
+    /// 构造函数不主动查表，以兼容尚未建表或只含测试表的内存连接；
+    /// 正式启动后调用 [`LibraryService::start_watching`] 开启对已有监控根目录的监听。
+    pub fn new(conn: Connection) -> Self {
+        let core = Arc::new(LibraryCore::new(conn));
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let (queue_tx, queue_rx) = mpsc::channel::<ScanJob>();
+
+        let watcher_tx = queue_tx.clone();
+        let watcher_shutting_down = Arc::clone(&shutting_down);
+        let watcher = Arc::new(WatcherService::new(move |dirs| {
+            if watcher_shutting_down.load(Ordering::Acquire) || dirs.is_empty() {
+                return;
+            }
+            let _ = watcher_tx.send(ScanJob::ScanPaths { dirs, reply: None });
+        }));
+
+        let worker_core = Arc::clone(&core);
+        let worker_watcher = Arc::clone(&watcher);
+        let worker_shutting_down = Arc::clone(&shutting_down);
+        let worker = thread::Builder::new()
+            .name("itsuka-library-scan".to_string())
+            .spawn(move || {
+                run_scan_worker(queue_rx, worker_core, worker_watcher, worker_shutting_down);
+            })
+            .expect("spawn library scan worker thread");
+
+        Self {
+            core,
+            watcher,
+            queue_tx,
+            worker: Mutex::new(Some(worker)),
+            shutting_down,
+        }
+    }
+
+    /// 注册书库变更回调（例如向前端发送 `library:changed` 事件）；每次提交成功后触发。
+    pub fn set_on_change(&self, listener: impl Fn(LibrarySnapshot) + Send + Sync + 'static) {
+        let mut slot = self
+            .core
+            .on_change
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(Arc::new(listener));
+    }
+
+    /// 取底层数据库连接锁，供 `AppState` 及后续命令复用毒锁恢复语义。
+    pub fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.core.lock_db()
+    }
+
+    /// 读取完整书架快照。
+    pub fn snapshot(&self) -> Result<LibrarySnapshot, String> {
+        self.core.snapshot()
+    }
+
+    /// 读取一项持久化设置。
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.core.lock_db();
+        get_setting(&conn, key).map_err(|error| error.to_string())
+    }
+
+    /// 写入或删除一项持久化设置。
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+        let conn = self.core.lock_db();
+        set_setting(&conn, key, value).map_err(|error| error.to_string())
+    }
+
+    /// 按当前数据库中的 `watched_folders` 同步并启动目录监听器。
+    pub fn start_watching(&self) -> Result<(), String> {
+        self.submit_job(|reply| ScanJob::SyncWatcher { reply })
+    }
+
+    /// 插入监控根目录、更新目录监听、扫描该目录落库，并在提交后推送变更快照。
+    pub fn add_watched_folder(&self, path: PathBuf) -> Result<(), String> {
+        self.submit_job(|reply| ScanJob::AddWatchedFolder { path, reply })
+    }
+
+    /// 移除监控根目录、清理仅归属该根的卷与空系列、重绑剩余监听根，并在提交后推送变更快照。
+    pub fn remove_watched_folder(&self, path: PathBuf) -> Result<(), String> {
+        self.submit_job(|reply| ScanJob::RemoveWatchedFolder { path, reply })
+    }
+
+    /// 依次串行扫描所有已监控根目录并提交，完成后推送一次变更快照。
+    pub fn refresh_all(&self) -> Result<(), String> {
+        self.submit_job(|reply| ScanJob::RefreshAll { reply })
+    }
+
+    /// 对变更目录执行祖先感知增量重扫（并在目录为监控根或含子目录时递归扫描），
+    /// 提交后推送变更快照。
+    pub fn scan_paths(&self, dirs: Vec<PathBuf>) -> Result<(), String> {
+        if dirs.is_empty() {
+            return Ok(());
+        }
+        self.submit_job(|reply| ScanJob::ScanPaths {
+            dirs,
+            reply: Some(reply),
+        })
+    }
+
+    fn submit_job(&self, make_job: impl FnOnce(ReplySender) -> ScanJob) -> Result<(), String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("library service is shutting down".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.queue_tx
+            .send(make_job(reply_tx))
+            .map_err(|_| "library scan worker stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "library scan worker terminated unexpectedly".to_string())?
+    }
+}
+
+impl Drop for LibraryService {
+    fn drop(&mut self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.watcher.stop();
+        let _ = self.queue_tx.send(ScanJob::Shutdown);
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            && thread::current().id() != worker.thread().id()
+        {
+            let _ = worker.join();
+        }
+        self.watcher.stop();
+    }
+}
+
+/// 开发/冒烟辅助：当 `ITSUKA_FIXTURE_ROOT` 非空白且尚未加入监控时，添加并扫描一次。
+/// 返回是否实际新增了该根目录。
+pub fn seed_fixture_root(
+    service: &LibraryService,
+    fixture_env: Option<&str>,
+) -> Result<bool, String> {
+    let Some(trimmed) = fixture_env.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(false);
+    };
+    let path = resolve_path(trimmed);
+    let snapshot = service.snapshot()?;
+    let already_watched = snapshot
+        .watched_folders
+        .iter()
+        .any(|existing| existing == trimmed || resolve_path(existing) == path);
+    if already_watched {
+        return Ok(false);
+    }
+    service.add_watched_folder(path)?;
+    Ok(true)
+}
+
+fn run_scan_worker(
+    rx: mpsc::Receiver<ScanJob>,
+    core: Arc<LibraryCore>,
+    watcher: Arc<WatcherService>,
+    shutting_down: Arc<AtomicBool>,
+) {
+    while let Ok(job) = rx.recv() {
+        if shutting_down.load(Ordering::Acquire) {
+            respond_shutdown(job);
+            break;
+        }
+        match job {
+            ScanJob::AddWatchedFolder { path, reply } => {
+                let result = handle_add_watched_folder(&core, &watcher, &shutting_down, path);
+                let _ = reply.send(result);
+            }
+            ScanJob::RemoveWatchedFolder { path, reply } => {
+                let result = handle_remove_watched_folder(&core, &watcher, &shutting_down, path);
+                let _ = reply.send(result);
+            }
+            ScanJob::RefreshAll { reply } => {
+                let result = handle_refresh_all(&core);
+                let _ = reply.send(result);
+            }
+            ScanJob::ScanPaths { dirs, reply } => {
+                let result = handle_scan_paths(&core, &dirs);
+                match reply {
+                    Some(tx) => {
+                        let _ = tx.send(result);
+                    }
+                    None => {
+                        if let Err(error) = result {
+                            eprintln!("watcher scan_paths failed: {error}");
+                        }
+                    }
+                }
+            }
+            ScanJob::SyncWatcher { reply } => {
+                let result = handle_sync_watcher(&core, &watcher, &shutting_down);
+                let _ = reply.send(result);
+            }
+            #[cfg(test)]
+            ScanJob::Custom(task) => task(),
+            ScanJob::Shutdown => break,
+        }
+    }
+}
+
+fn respond_shutdown(job: ScanJob) {
+    let err = Err("library service is shutting down".to_string());
+    match job {
+        ScanJob::AddWatchedFolder { reply, .. }
+        | ScanJob::RemoveWatchedFolder { reply, .. }
+        | ScanJob::RefreshAll { reply }
+        | ScanJob::SyncWatcher { reply } => {
+            let _ = reply.send(err);
+        }
+        ScanJob::ScanPaths {
+            reply: Some(reply), ..
+        } => {
+            let _ = reply.send(err);
+        }
+        ScanJob::ScanPaths { reply: None, .. } | ScanJob::Shutdown => {}
+        #[cfg(test)]
+        ScanJob::Custom(_) => {}
+    }
+}
+
+fn handle_sync_watcher(
+    core: &LibraryCore,
+    watcher: &WatcherService,
+    shutting_down: &AtomicBool,
+) -> Result<(), String> {
+    let roots = core.watched_folders()?;
+    if !shutting_down.load(Ordering::Acquire) {
+        watcher.watch(&roots);
+    }
+    Ok(())
+}
+
+fn read_watched_folders(conn: &Connection) -> Result<Vec<PathBuf>, String> {
+    let mut stmt = conn
+        .prepare("SELECT path FROM watched_folders ORDER BY rowid")
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    rows.map(|row| row.map(PathBuf::from))
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())
+}
+
+fn handle_add_watched_folder(
+    core: &LibraryCore,
+    watcher: &WatcherService,
+    shutting_down: &AtomicBool,
+    path: PathBuf,
+) -> Result<(), String> {
+    let roots = {
+        let conn = core.lock_db();
+        db_add_watched_folder(&conn, &path).map_err(|error| error.to_string())?;
+        read_watched_folders(&conn)?
+    };
+
+    if !shutting_down.load(Ordering::Acquire) {
+        watcher.watch(&roots);
+    }
+
+    // 扫描磁盘时不持有数据库锁。
+    let scanned = scan_watched_root(&path);
+
+    let snapshot = {
+        let mut conn = core.lock_db();
+        apply_scan(&mut conn, &scanned, std::slice::from_ref(&path))
+            .map_err(|error| error.to_string())?;
+        get_snapshot(&conn).map_err(|error| error.to_string())?
+    };
+
+    core.emit_change(snapshot);
+    Ok(())
+}
+
+fn handle_remove_watched_folder(
+    core: &LibraryCore,
+    watcher: &WatcherService,
+    shutting_down: &AtomicBool,
+    path: PathBuf,
+) -> Result<(), String> {
+    let snapshot = {
+        let mut conn = core.lock_db();
+        db_remove_watched_folder(&mut conn, &path).map_err(|error| error.to_string())?;
+        get_snapshot(&conn).map_err(|error| error.to_string())?
+    };
+
+    let remaining: Vec<PathBuf> = snapshot.watched_folders.iter().map(PathBuf::from).collect();
+    if !shutting_down.load(Ordering::Acquire) {
+        watcher.watch(&remaining);
+    }
+
+    core.emit_change(snapshot);
+    Ok(())
+}
+
+fn handle_refresh_all(core: &LibraryCore) -> Result<(), String> {
+    let roots = core.watched_folders()?;
+    for root in roots {
+        // 每个监控根先脱离 DB 锁完成扫描，再在短事务内合并。
+        let scanned = scan_watched_root(&root);
+        let mut conn = core.lock_db();
+        apply_scan(&mut conn, &scanned, std::slice::from_ref(&root))
+            .map_err(|error| error.to_string())?;
+    }
+
+    let snapshot = core.snapshot()?;
+    core.emit_change(snapshot);
+    Ok(())
+}
+
+fn handle_scan_paths(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), String> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let watched_roots = core.watched_folders()?;
+    let affected_dirs = collect_affected_dirs(dirs, &watched_roots);
+    if affected_dirs.is_empty() {
+        return Ok(());
+    }
+
+    // 先脱离 DB 锁完成增量 + 目录事件递归扫描。
+    let scanned = scan_changed_dirs(dirs, &watched_roots);
+
+    let snapshot = {
+        let mut conn = core.lock_db();
+        apply_scan(&mut conn, &scanned, &affected_dirs).map_err(|error| error.to_string())?;
+        get_snapshot(&conn).map_err(|error| error.to_string())?
+    };
+
+    core.emit_change(snapshot);
+    Ok(())
+}
+
+/// 收集变更目录及其在监控根范围内的所有祖先目录，供 `apply_scan` 标记缺失卷。
+fn collect_affected_dirs(dirs: &[PathBuf], watched_roots: &[PathBuf]) -> Vec<PathBuf> {
+    let roots: Vec<PathBuf> = watched_roots
+        .iter()
+        .map(|root| resolve_path(&root.to_string_lossy()))
+        .collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+
+    let mut affected: HashSet<PathBuf> = HashSet::new();
+    for dir in dirs {
+        let mut cur = resolve_path(&dir.to_string_lossy());
+        while roots.iter().any(|root| is_inside_or_equal(&cur, root)) {
+            affected.insert(cur.clone());
+            match cur.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                    cur = parent.to_path_buf();
+                }
+                _ => break,
+            }
+        }
+    }
+
+    let mut out: Vec<PathBuf> = affected.into_iter().collect();
+    out.sort();
+    out
+}
+
+/// 组合 `rescan_dirs`（祖先感知直属图片/文档）与目录事件递归规则：
+/// 对落在监控根内且自身是监控根或包含非隐藏子目录的变更路径，追加 `scan_watched_root(dir)`，
+/// 按规范化 `folder_path` 去重并保留 `rescan_dirs` 先算出的正确 `series_path`。
+fn scan_changed_dirs(dirs: &[PathBuf], watched_roots: &[PathBuf]) -> Vec<ScannedComic> {
+    let roots_resolved: Vec<PathBuf> = watched_roots
+        .iter()
+        .map(|root| resolve_path(&root.to_string_lossy()))
+        .collect();
+    if roots_resolved.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = rescan_dirs(dirs, watched_roots);
+    let mut seen: HashSet<PathBuf> = out
+        .iter()
+        .map(|comic| resolve_path(&comic.folder_path.to_string_lossy()))
+        .collect();
+
+    let mut recursive_candidates: Vec<PathBuf> = dirs
+        .iter()
+        .map(|dir| resolve_path(&dir.to_string_lossy()))
+        .filter(|dir| {
+            roots_resolved
+                .iter()
+                .any(|root| is_inside_or_equal(dir, root))
+        })
+        .filter(|dir| roots_resolved.iter().any(|root| root == dir) || contains_subdirectories(dir))
+        .collect();
+
+    // 浅目录优先，避免同一批事件同时含父/子目录时重复递归同一棵子树。
+    recursive_candidates.sort_by_key(|dir| dir.components().count());
+    let mut scanned_subtrees: Vec<PathBuf> = Vec::new();
+    for dir in recursive_candidates {
+        if scanned_subtrees
+            .iter()
+            .any(|ancestor| is_inside_or_equal(&dir, ancestor))
+        {
+            continue;
+        }
+        scanned_subtrees.push(dir.clone());
+        for comic in scan_watched_root(&dir) {
+            let key = resolve_path(&comic.folder_path.to_string_lossy());
+            if seen.insert(key) {
+                out.push(comic);
+            }
+        }
+    }
+
+    out
+}
+
+/// 检查目录是否至少含有一个非点前缀、非符号链接的直接子目录。
+fn contains_subdirectories(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_symlink() && file_type.is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_inside_or_equal(path: &Path, root: &Path) -> bool {
+    path == root || path.strip_prefix(root).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::create_schema;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    fn memory_library() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        create_schema(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn library_service_is_send_and_sync() {
+        assert_send_sync::<LibraryService>();
+    }
+
+    #[test]
+    fn scan_queue_runs_tasks_strictly_serially_in_fifo_order() {
+        let service = LibraryService::new(memory_library());
+        let trace = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let t1 = Arc::clone(&trace);
+        service
+            .queue_tx
+            .send(ScanJob::Custom(Box::new(move || {
+                t1.lock().unwrap().push("start-1");
+                thread::sleep(Duration::from_millis(50));
+                t1.lock().unwrap().push("end-1");
+            })))
+            .unwrap();
+
+        let t2 = Arc::clone(&trace);
+        service
+            .queue_tx
+            .send(ScanJob::Custom(Box::new(move || {
+                t2.lock().unwrap().push("start-2");
+                t2.lock().unwrap().push("end-2");
+                let _ = done_tx.send(());
+            })))
+            .unwrap();
+
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("queued tasks should finish");
+        assert_eq!(
+            *trace.lock().unwrap(),
+            vec!["start-1", "end-1", "start-2", "end-2"]
+        );
+    }
+
+    #[test]
+    fn scan_changed_dirs_dedups_and_keeps_watched_root_series_path_for_nested_images() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("library");
+        let author = root.join("Author");
+        let series = author.join("Series");
+        fs::create_dir_all(&series).unwrap();
+        fs::write(author.join("cover.jpg"), b"x").unwrap();
+        fs::write(series.join("001.webp"), b"x").unwrap();
+
+        let scanned = scan_changed_dirs(std::slice::from_ref(&author), std::slice::from_ref(&root));
+        assert_eq!(scanned.len(), 2);
+
+        let author_comic = scanned
+            .iter()
+            .find(|comic| comic.folder_path == author)
+            .expect("author direct images");
+        let series_comic = scanned
+            .iter()
+            .find(|comic| comic.folder_path == series)
+            .expect("nested series images");
+
+        // Author 不是监控根，rescan_dirs 应保留其正确归属 series_path == root，
+        // 不能被后续 scan_watched_root(&author) 的重复结果覆盖成 author 自身。
+        assert_eq!(author_comic.series_path, root);
+        assert_eq!(series_comic.series_path, author);
+    }
+
+    #[test]
+    fn collect_affected_dirs_stops_at_watched_roots_and_ignores_outside_paths() {
+        let root = PathBuf::from("/lib/comics");
+        let vol = root.join("Series").join("Vol 1");
+        let outside = PathBuf::from("/other/Series");
+
+        let affected = collect_affected_dirs(&[vol.clone(), outside], std::slice::from_ref(&root));
+        assert_eq!(affected, vec![root.clone(), root.join("Series"), vol]);
+    }
+
+    #[test]
+    fn scan_paths_ignores_paths_outside_watched_roots_without_emitting() {
+        let tmp = TempDir::new().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("001.webp"), b"x").unwrap();
+
+        let service = LibraryService::new(memory_library());
+        let emitted = Arc::new(AtomicBool::new(false));
+        let emitted_cb = Arc::clone(&emitted);
+        service.set_on_change(move |_| {
+            emitted_cb.store(true, Ordering::SeqCst);
+        });
+
+        service.scan_paths(vec![outside]).unwrap();
+        assert!(!emitted.load(Ordering::SeqCst));
+        assert!(service.snapshot().unwrap().comics.is_empty());
+    }
+}

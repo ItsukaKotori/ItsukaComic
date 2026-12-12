@@ -2,21 +2,16 @@
 
 use tauri::State;
 
-use crate::library::settings::{
-    get_setting as read_stored_setting, set_setting as write_stored_setting,
-};
 use crate::state::AppState;
 
 /// 纯函数:读一个设置。
 pub fn read_setting(state: &AppState, key: &str) -> Result<Option<String>, String> {
-    let conn = state.lock();
-    read_stored_setting(&conn, key).map_err(|error| error.to_string())
+    state.library.get_setting(key)
 }
 
 /// 纯函数:写一个设置;`None` 表示删除。
 pub fn write_setting(state: &AppState, key: &str, value: Option<&str>) -> Result<(), String> {
-    let conn = state.lock();
-    write_stored_setting(&conn, key, value).map_err(|error| error.to_string())
+    state.library.set_setting(key, value)
 }
 
 #[tauri::command]

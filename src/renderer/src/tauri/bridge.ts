@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ComicApi, LibrarySnapshot } from '@shared/types'
 
 type ComicHost = { comic?: ComicApi }
@@ -11,14 +12,41 @@ export async function installTauriBridge(): Promise<void> {
   const noopUnsubscribe = (): void => {}
   const overrides: Partial<ComicApi> = {
     getLibrary: () => invoke<LibrarySnapshot>('get_library'),
+    addWatchedFolder: () => invoke<string | null>('add_watched_folder'),
+    removeWatchedFolder: (path: string) => invoke<void>('remove_watched_folder', { path }),
+    refreshAll: () => invoke<void>('refresh_all'),
     // Synchronous in ComicApi (returns string, not a Promise), so throw directly.
     getPathForFile: () => {
       throw new Error('not implemented in tauri yet: getPathForFile')
     },
     // Event subscriptions must stay synchronous: the renderer registers them
-    // during mount and calls the returned function on cleanup. Returning a
-    // rejected promise here would unmount the whole React tree.
-    onLibraryChanged: () => noopUnsubscribe,
+    // during mount and calls the returned function on cleanup.
+    onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) => {
+      let disposed = false
+      let unlisten: UnlistenFn | null = null
+
+      void listen<LibrarySnapshot>('library:changed', event => {
+        if (!disposed) {
+          listener(event.payload)
+        }
+      })
+        .then(fn => {
+          if (disposed) {
+            fn()
+          } else {
+            unlisten = fn
+          }
+        })
+        .catch(() => {})
+
+      return () => {
+        if (disposed) return
+        disposed = true
+        const fn = unlisten
+        unlisten = null
+        fn?.()
+      }
+    },
     onArchiveCommand: () => noopUnsubscribe,
     onUpdateChanged: () => noopUnsubscribe
   }

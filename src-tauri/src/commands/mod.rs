@@ -3,5 +3,5 @@
 pub mod library;
 pub mod settings;
 
-pub use library::library_snapshot;
+pub use library::{library_snapshot, refresh_library, remove_watched_folder_path};
 pub use settings::{read_setting, write_setting};
