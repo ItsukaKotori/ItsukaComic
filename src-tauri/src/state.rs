@@ -4,22 +4,32 @@ use std::sync::MutexGuard;
 
 use rusqlite::Connection;
 
+use crate::asset_cache::AssetCache;
 use crate::library_service::LibraryService;
 
 /// 命令共享的应用状态。
 pub struct AppState {
     pub library: LibraryService,
+    pub assets: AssetCache,
 }
 
 impl AppState {
     pub fn new(db: Connection) -> Self {
+        Self::with_cache(db, std::env::temp_dir().join("itsuka-asset-cache"))
+    }
+
+    pub fn with_cache(db: Connection, cache_dir: std::path::PathBuf) -> Self {
         Self {
             library: LibraryService::new(db),
+            assets: AssetCache::new(cache_dir),
         }
     }
 
     pub fn with_library(library: LibraryService) -> Self {
-        Self { library }
+        Self {
+            library,
+            assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
+        }
     }
 
     /// 委托给 `LibraryService::lock`，保持锁中毒自动回滚语义。

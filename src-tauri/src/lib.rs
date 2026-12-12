@@ -1,10 +1,12 @@
 //! ItsukaComic 的 Tauri 入口:解析数据目录、打开书库、启动监听与注册命令。
 
+pub mod asset_cache;
 mod clock;
 pub mod commands;
 pub mod images;
 pub mod library;
 pub mod library_service;
+pub mod page_source;
 pub mod paths;
 pub mod scanner;
 pub mod state;
@@ -38,7 +40,7 @@ pub fn run() {
     });
     library::run_first_run(&conn, &data_dir);
 
-    let state = AppState::new(conn);
+    let state = AppState::with_cache(conn, data_dir.join("page-cache"));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
