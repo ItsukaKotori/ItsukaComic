@@ -218,8 +218,12 @@ pub fn apply_scan(
 ) -> Result<(), LibraryError>;
 pub fn add_watched_folder(conn: &Connection, path: &Path) -> rusqlite::Result<()>;
 pub fn remove_watched_folder(conn: &mut Connection, path: &Path) -> Result<usize, LibraryError>;
+pub fn has_page(conn: &Connection, page_ref: &str) -> bool;
+pub fn has_cover(conn: &Connection, cover_ref: &str) -> bool;
 ```
 - Port `scanWatchedRoot`, `rescanDirs` (including ancestor collection within watched roots), `applyScan`, `reconcileSeriesIdentities`, `remapSeriesPaths`, `deleteEmptySeriesUnder`, `rebuildKnownImages`, `addWatchedFolder`, `removeWatchedFolder` from `libraryStore.ts` and `scannerService.ts`.
+- `has_page`/`has_cover` replace the in-memory known-image/cover sets with DB queries so Plan 4's `comic://` access checks have a single source of truth.
+- `ScannedComic` and `VolumeMetadata` derive `Serialize` with `#[serde(rename_all = "camelCase")]` so the golden JSON can be compared directly with Electron's `scanWatchedRoot` output.
 - `applyScan` must run in one `BEGIN IMMEDIATE` transaction, preserve manual metadata/tags/bookmarks/hidden pages/progress/covers/volume order, mark missing volumes, and keep `sort_order` stable unless volumes are added/removed.
 
 - [ ] **Step 1: Write the failing store tests**
