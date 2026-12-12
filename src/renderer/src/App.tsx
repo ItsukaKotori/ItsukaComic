@@ -170,26 +170,28 @@ export function App() {
     const onDrop = (event: DragEvent): void => {
       event.preventDefault()
       setDropActive(false)
-      if (route.view === 'reader') {
-        setOpenNotice(blockedNotice())
-        return
-      }
-      const files = event.dataTransfer?.files
-      if (!files || files.length === 0) return
-      if (files.length > 1) {
-        setOpenNotice('一次只能打开一个压缩包。')
-        return
-      }
-      const path = api.getPathForFile(files[0])
-      void openArchivePath(path)
     }
     window.addEventListener('dragover', onDragOver)
     window.addEventListener('dragleave', onDragLeave)
     window.addEventListener('drop', onDrop)
+    const offFileDrop = api.onFileDrop(paths => {
+      setDropActive(false)
+      if (route.view === 'reader') {
+        setOpenNotice(blockedNotice())
+        return
+      }
+      if (paths.length === 0) return
+      if (paths.length > 1) {
+        setOpenNotice('一次只能打开一个压缩包。')
+        return
+      }
+      void openArchivePath(paths[0])
+    })
     return () => {
       window.removeEventListener('dragover', onDragOver)
       window.removeEventListener('dragleave', onDragLeave)
       window.removeEventListener('drop', onDrop)
+      offFileDrop()
     }
   }, [route])
 

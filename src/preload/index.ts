@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ComicApi, LibrarySnapshot } from '@shared/types'
 import type { UpdateStatus } from '@shared/update'
@@ -56,6 +57,24 @@ const api: ComicApi = {
       listener(command)
     ipcRenderer.on('archive:command', handler)
     return () => ipcRenderer.removeListener('archive:command', handler)
+  },
+  onFileDrop: listener => {
+    const onDragOver = (event: DragEvent): void => {
+      event.preventDefault()
+    }
+    const onDrop = (event: DragEvent): void => {
+      event.preventDefault()
+      const files = Array.from(event.dataTransfer?.files ?? [])
+      if (files.length === 0) return
+      listener(files.map(file => webUtils.getPathForFile(file)))
+    }
+    const target = typeof window === 'undefined' ? null : window
+    target?.addEventListener('dragover', onDragOver)
+    target?.addEventListener('drop', onDrop)
+    return () => {
+      target?.removeEventListener('dragover', onDragOver)
+      target?.removeEventListener('drop', onDrop)
+    }
   },
   getPathForFile: file => webUtils.getPathForFile(file),
   getUpdateStatus: () => ipcRenderer.invoke('update:status'),
