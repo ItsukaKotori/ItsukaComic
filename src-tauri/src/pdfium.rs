@@ -68,11 +68,12 @@ fn fitted_size(width: f32, height: f32, target_width: u32) -> Option<PdfPageSize
     if width <= 0.0 || height <= 0.0 || target_width == 0 {
         return None;
     }
-    let scale = target_width as f32 / width;
+    let scale = (target_width as f32 / width).min(16383.0 / height);
+    let fitted_width = (width * scale).round().max(1.0) as u32;
     let fitted_height = (height * scale).round().max(1.0) as u32;
     Some(PdfPageSize {
-        width: target_width,
-        height: fitted_height,
+        width: fitted_width.min(16383),
+        height: fitted_height.min(16383),
     })
 }
 

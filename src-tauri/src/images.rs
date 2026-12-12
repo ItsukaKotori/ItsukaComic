@@ -87,3 +87,14 @@ pub fn encode_webp(image: &image::DynamicImage) -> Option<Vec<u8>> {
         .ok()
         .map(|memory| memory.to_vec())
 }
+
+pub fn slice_webp_bytes(bytes: &[u8], tile: u32) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let (width, height) = image.dimensions();
+    let top = tile.checked_mul(MAX_TILE_HEIGHT)?;
+    if top >= height {
+        return None;
+    }
+    let cropped = image.crop_imm(0, top, width, MAX_TILE_HEIGHT.min(height - top));
+    encode_webp(&cropped)
+}

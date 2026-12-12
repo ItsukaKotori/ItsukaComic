@@ -116,14 +116,26 @@ fn stat_stamp(path: &Path) -> (u64, u64) {
         .unwrap_or((0, 0))
 }
 
-pub async fn cached_slice(cache: &AssetCache, page_ref: &str, tile: u32) -> Option<Vec<u8>> {
-    if is_doc_ref(page_ref) {
-        return None;
+fn doc_ref_path(page_ref: &str) -> Option<String> {
+    match parse_doc_ref(page_ref)? {
+        DocRef::Pdf { path, .. } | DocRef::Epub { path, .. } | DocRef::EpubCover { path } => {
+            Some(path)
+        }
     }
-    let (mtime, size) = stat_stamp(Path::new(page_ref));
+}
+
+pub async fn cached_slice(cache: &AssetCache, page_ref: &str, tile: u32) -> Option<Vec<u8>> {
+    let (kind, mtime, size) = if is_doc_ref(page_ref) {
+        let path = doc_ref_path(page_ref)?;
+        let (mtime, size) = stat_stamp(Path::new(&path));
+        ("document", mtime, size)
+    } else {
+        let (mtime, size) = stat_stamp(Path::new(page_ref));
+        ("image", mtime, size)
+    };
     let key = vec![
         "tauri-v1".to_string(),
-        "image".to_string(),
+        kind.to_string(),
         page_ref.to_string(),
         mtime.to_string(),
         size.to_string(),
@@ -145,12 +157,17 @@ pub async fn cached_slice(cache: &AssetCache, page_ref: &str, tile: u32) -> Opti
 }
 
 pub async fn cached_document(cache: &AssetCache, page_ref: &str, width: u32) -> Option<Vec<u8>> {
+    let path = doc_ref_path(page_ref)?;
+    let (mtime, size) = stat_stamp(Path::new(&path));
     let key = vec![
         "tauri-v1".to_string(),
         "document".to_string(),
         page_ref.to_string(),
         width.to_string(),
+        mtime.to_string(),
+        size.to_string(),
     ];
+    let _permit = cache.decode_permit().await;
     let source = page_ref.to_string();
     let path = cache
         .cached_webp(&key, || async move {

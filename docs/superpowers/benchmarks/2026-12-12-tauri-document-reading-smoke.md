@@ -42,6 +42,6 @@ cargo fmt --check                                   clean
 
 ## 已知差异 / 限制
 
-- pdfium 原生解析不可取消；超时后按 poisoned 处理，极端卡死需重启应用。
+- pdfium 原生解析不可取消；当前没有启用超时/poison，极端卡死需重启应用（Plan 6/7 补齐或明确豁免）。
 - `readEpub` 通过 Tauri IPC 返回字节数组，再由桥接转成 `ArrayBuffer`；大 EPUB 有一次拷贝开销。
 - 文字/固定版式 EPUB 仍由 epub.js 渲染，Rust 不参与排版。

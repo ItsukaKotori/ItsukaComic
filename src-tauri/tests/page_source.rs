@@ -117,3 +117,17 @@ async fn serves_pdf_and_epub_document_bytes() {
         .expect("epub webp");
     assert!(image::load_from_memory(&bytes).is_ok());
 }
+
+#[tokio::test]
+async fn slices_document_pages_for_tall_readers() {
+    let dir = TempDir::new().unwrap();
+    let cache = AssetCache::new(dir.path().join("cache"));
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/scan/系列A");
+    let pdf = format!("pdf:{}#0", encoded(&fixture.join("第2卷.pdf")));
+    let bytes = cached_slice(&cache, &pdf, 0).await.expect("pdf tile");
+    let image = image::load_from_memory(&bytes).expect("webp");
+    assert!(image.height() <= 8192);
+}
