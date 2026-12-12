@@ -4,6 +4,7 @@ use std::sync::MutexGuard;
 
 use rusqlite::Connection;
 
+use crate::archive::session::ArchiveSessionManager;
 use crate::asset_cache::AssetCache;
 use crate::library_service::LibraryService;
 
@@ -11,6 +12,11 @@ use crate::library_service::LibraryService;
 pub struct AppState {
     pub library: LibraryService,
     pub assets: AssetCache,
+    pub archive: ArchiveSessionManager,
+}
+
+fn default_archive_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("itsuka-archive")
 }
 
 impl AppState {
@@ -22,6 +28,7 @@ impl AppState {
         Self {
             library: LibraryService::new(db),
             assets: AssetCache::new(cache_dir),
+            archive: ArchiveSessionManager::new(default_archive_dir()),
         }
     }
 
@@ -29,6 +36,7 @@ impl AppState {
         Self {
             library,
             assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
+            archive: ArchiveSessionManager::new(default_archive_dir()),
         }
     }
 
