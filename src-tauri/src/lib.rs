@@ -2,6 +2,7 @@
 
 mod clock;
 pub mod commands;
+pub mod images;
 pub mod library;
 pub mod library_service;
 pub mod paths;

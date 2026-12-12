@@ -32,3 +32,7 @@ percent-encoding = "2"
 notify = "9"
 notify-debouncer-full = "0.8"
 tauri-plugin-dialog = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+webp = "0.3"
+sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "fs", "rt"] }
