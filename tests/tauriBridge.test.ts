@@ -42,8 +42,8 @@ describe('installTauriBridge', () => {
   it('rejects unimplemented async methods but keeps subscriptions synchronous', async () => {
     await installTauriBridge()
 
-    await expect(bridge().getPageSize('/x')).rejects.toThrow(
-      'not implemented in tauri yet: getPageSize'
+    await expect(bridge().getPageFailure('/x')).rejects.toThrow(
+      'not implemented in tauri yet: getPageFailure'
     )
     expect(typeof bridge().onLibraryChanged(() => {})).toBe('function')
   })
@@ -215,6 +215,21 @@ describe('installTauriBridge relink and removal', () => {
     await bridge().getSeriesMetadata('/lib/series')
     expect(mocks.invoke).toHaveBeenLastCalledWith('get_series_metadata_command', {
       seriesPath: '/lib/series'
+    })
+  })
+})
+
+
+describe('installTauriBridge page size', () => {
+  it('routes getPageSize through get_page_size', async () => {
+    mocks.invoke.mockResolvedValue({ width: 120, height: 240 })
+    await installTauriBridge()
+    await expect(bridge().getPageSize('/lib/page.webp')).resolves.toEqual({
+      width: 120,
+      height: 240
+    })
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_page_size', {
+      pageRef: '/lib/page.webp'
     })
   })
 })

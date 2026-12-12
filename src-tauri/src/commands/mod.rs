@@ -2,6 +2,7 @@
 
 pub mod interactions;
 pub mod library;
+pub mod pages;
 pub mod settings;
 
 pub use library::{library_snapshot, refresh_library, remove_watched_folder_path};

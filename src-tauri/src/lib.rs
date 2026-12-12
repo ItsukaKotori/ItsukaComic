@@ -117,7 +117,8 @@ pub fn run() {
             commands::interactions::remove_missing_comics_command,
             commands::interactions::save_progress_command,
             commands::interactions::relink_comic_command,
-            commands::interactions::relink_series_command
+            commands::interactions::relink_series_command,
+            commands::pages::get_page_size
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
