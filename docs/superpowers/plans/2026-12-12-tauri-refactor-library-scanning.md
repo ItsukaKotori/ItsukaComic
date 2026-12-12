@@ -349,6 +349,7 @@ pub fn remove_watched_folder(state: State<'_, AppState>, path: String) -> Result
 #[tauri::command]
 pub fn refresh_all(state: State<'_, AppState>) -> Result<(), String>;
 ```
+- `LibraryService` owns the `Mutex<Connection>`, the watcher, and the serial scan queue. Replace `AppState { db }` with `AppState { library: LibraryService }`; the Plan 1 `get_library` / `get_setting` / `set_setting` commands delegate through the service so their behavior and tests stay unchanged.
 - `add_watched_folder` opens the native directory dialog (title `选择漫画根文件夹`, `openDirectory` + `createDirectory`), inserts the folder, watches it, scans it, emits `library:changed`.
 - `refresh_all` scans every watched root serially; watcher callbacks call `scan_paths` with the changed directories, then emit `library:changed`.
 - Preserve the Electron dev helper: in `run()`, when `ITSUKA_FIXTURE_ROOT` is set and is not already a watched folder, add it and scan it once at startup. This keeps the fixture-based smoke and dev workflow working without a dialog.
