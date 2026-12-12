@@ -42,8 +42,8 @@ describe('installTauriBridge', () => {
   it('rejects unimplemented async methods but keeps subscriptions synchronous', async () => {
     await installTauriBridge()
 
-    await expect(bridge().openComic('/x')).rejects.toThrow(
-      'not implemented in tauri yet: openComic'
+    await expect(bridge().getPageSize('/x')).rejects.toThrow(
+      'not implemented in tauri yet: getPageSize'
     )
     expect(typeof bridge().onLibraryChanged(() => {})).toBe('function')
   })
@@ -149,5 +149,42 @@ describe('installTauriBridge', () => {
     expect(() => bridge().getPathForFile({} as File)).toThrow(
       'not implemented in tauri yet: getPathForFile'
     )
+  })
+})
+
+
+describe('installTauriBridge interactions', () => {
+  it('routes library interaction methods through their commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    await bridge().openComic('/lib/vol')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('open_comic_command', {
+      folderPath: '/lib/vol'
+    })
+
+    await bridge().hidePages('/lib/vol', ['/p/1.webp'], 2)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('hide_pages_command', {
+      folderPath: '/lib/vol',
+      pageRefs: ['/p/1.webp'],
+      currentVisibleIndex: 2
+    })
+
+    await bridge().toggleBookmark('/lib/vol', 1, 'epubcfi(/6/2)', 'Chapter')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('toggle_bookmark_command', {
+      folderPath: '/lib/vol',
+      pageIndex: 1,
+      locator: 'epubcfi(/6/2)',
+      label: 'Chapter'
+    })
+
+    await bridge().saveProgress('/lib/vol', 0, 0.5, false, null)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('save_progress_command', {
+      folderPath: '/lib/vol',
+      pageIndex: 0,
+      progress: 0.5,
+      isFinished: false,
+      locator: null
+    })
   })
 })

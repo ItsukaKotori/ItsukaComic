@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { ComicApi, LibrarySnapshot } from '@shared/types'
+import type {
+  ComicApi,
+  ComicMetadata,
+  LibrarySnapshot,
+  OpenComicResult,
+  SeriesMetadataUpdate
+} from '@shared/types'
 
 type ComicHost = { comic?: ComicApi }
 
@@ -15,6 +21,56 @@ export async function installTauriBridge(): Promise<void> {
     addWatchedFolder: () => invoke<string | null>('add_watched_folder'),
     removeWatchedFolder: (path: string) => invoke<void>('remove_watched_folder', { path }),
     refreshAll: () => invoke<void>('refresh_all'),
+    openComic: (folderPath: string) =>
+      invoke<OpenComicResult | null>('open_comic_command', { folderPath }),
+    updateComic: (folderPath: string, metadata: ComicMetadata) =>
+      invoke<void>('update_comic_command', { folderPath, metadata }),
+    getSeriesMetadata: (seriesPath: string) =>
+      invoke('get_series_metadata_command', { seriesPath }),
+    updateSeries: (seriesPath: string, metadata: SeriesMetadataUpdate) =>
+      invoke<void>('update_series_command', { seriesPath, metadata }),
+    reorderVolumes: (seriesPath: string, volumePaths: string[]) =>
+      invoke<boolean>('reorder_volumes_command', { seriesPath, volumePaths }),
+    relinkSeries: (seriesPath: string) =>
+      invoke('relink_series_command', { oldPath: seriesPath }),
+    getBookmarks: (folderPath: string) =>
+      invoke('get_bookmarks_command', { folderPath }),
+    toggleBookmark: (
+      folderPath: string,
+      pageIndex: number,
+      locator?: string | null,
+      label?: string | null
+    ) =>
+      invoke('toggle_bookmark_command', { folderPath, pageIndex, locator, label }),
+    getHiddenPages: (folderPath: string) =>
+      invoke('get_hidden_pages_command', { folderPath }),
+    hidePages: (folderPath: string, pageRefs: string[], currentVisibleIndex: number) =>
+      invoke('hide_pages_command', { folderPath, pageRefs, currentVisibleIndex }),
+    restorePages: (folderPath: string, pageRefs: string[], currentVisibleIndex: number) =>
+      invoke('restore_pages_command', { folderPath, pageRefs, currentVisibleIndex }),
+    restoreAllHiddenPages: (folderPath: string, currentVisibleIndex: number) =>
+      invoke('restore_all_hidden_pages_command', { folderPath, currentVisibleIndex }),
+    setComicCover: (folderPath: string, pagePath: string) =>
+      invoke<boolean>('set_comic_cover_command', { folderPath, pagePath }),
+    relinkComic: (folderPath: string) =>
+      invoke('relink_comic_command', { folderPath }),
+    removeComic: (folderPath: string) =>
+      invoke<boolean>('remove_comic_command', { folderPath }).then(() => undefined),
+    removeMissingComics: () => invoke<number>('remove_missing_comics_command'),
+    saveProgress: (
+      folderPath: string,
+      pageIndex: number,
+      progress: number,
+      isFinished: boolean,
+      locator?: string | null
+    ) =>
+      invoke<void>('save_progress_command', {
+        folderPath,
+        pageIndex,
+        progress,
+        isFinished,
+        locator
+      }),
     // Synchronous in ComicApi (returns string, not a Promise), so throw directly.
     getPathForFile: () => {
       throw new Error('not implemented in tauri yet: getPathForFile')
