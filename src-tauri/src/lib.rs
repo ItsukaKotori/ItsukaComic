@@ -95,7 +95,24 @@ pub fn run() {
             commands::library::remove_watched_folder,
             commands::library::refresh_all,
             commands::settings::get_setting,
-            commands::settings::set_setting
+            commands::settings::set_setting,
+            commands::interactions::open_comic_command,
+            commands::interactions::update_comic_command,
+            commands::interactions::get_series_metadata_command,
+            commands::interactions::update_series_command,
+            commands::interactions::reorder_volumes_command,
+            commands::interactions::get_bookmarks_command,
+            commands::interactions::toggle_bookmark_command,
+            commands::interactions::get_hidden_pages_command,
+            commands::interactions::hide_pages_command,
+            commands::interactions::restore_pages_command,
+            commands::interactions::restore_all_hidden_pages_command,
+            commands::interactions::set_comic_cover_command,
+            commands::interactions::remove_comic_command,
+            commands::interactions::remove_missing_comics_command,
+            commands::interactions::save_progress_command,
+            commands::interactions::relink_comic_command,
+            commands::interactions::relink_series_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

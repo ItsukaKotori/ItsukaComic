@@ -11,6 +11,7 @@ pub mod metadata;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
+pub mod open_comic;
 pub mod relink;
 pub mod scan;
 pub mod schema;
@@ -40,6 +41,7 @@ pub use migrate::{
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;
+pub use open_comic::{AdjacentVolume, OpenComicResult, open_comic};
 pub use relink::{
     RelinkResult, SeriesRelinkResult, relink_comic, relink_series, remove_comic,
     remove_missing_comics, set_comic_cover,

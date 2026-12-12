@@ -88,7 +88,7 @@ impl LibraryCore {
         get_snapshot(&conn).map_err(|error| error.to_string())
     }
 
-    fn emit_change(&self, snapshot: LibrarySnapshot) {
+    pub(crate) fn emit_change(&self, snapshot: LibrarySnapshot) {
         let listener = self
             .on_change
             .lock()
@@ -158,6 +158,10 @@ impl LibraryService {
     }
 
     /// 取底层数据库连接锁，供 `AppState` 及后续命令复用毒锁恢复语义。
+    pub(crate) fn emit_change(&self, snapshot: LibrarySnapshot) {
+        self.core.emit_change(snapshot);
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
         self.core.lock_db()
     }
