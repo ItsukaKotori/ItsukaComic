@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 ```
-`migrate_v7_to_v8` runs inside the caller's transaction and is idempotent. SQLite opens lazily, so run `PRAGMA schema_version` immediately after opening to force a real corruption check. On a SQLite "not a database" error, rename `path`, `path-wal`, `path-shm` to `<name>.corrupt-<millis>` (swallow individual rename errors), reopen, and re-apply the pragmas. `init_schema` follows `libraryStore.ts:435-508`: version check, `BEGIN IMMEDIATE`, chain, `PRAGMA user_version = 8`, `COMMIT`, rollback on error.
+`migrate_v7_to_v8` runs inside the caller's transaction and is idempotent. SQLite opens lazily, so probe corruption after opening: apply `PRAGMA busy_timeout = 5000` **before** the probe, then run `SELECT count(*) FROM sqlite_master` (not just `PRAGMA schema_version`, which only reads the header). On `ErrorCode::NotADatabase` **or** `ErrorCode::DatabaseCorrupt`, rename `path`, `path-wal`, `path-shm` to `<name>.corrupt-<millis>` (swallow individual rename errors), reopen, and re-apply the pragmas. Add a test with a valid SQLite header but a corrupt schema page. `init_schema` follows `libraryStore.ts:435-508`: version check, `BEGIN IMMEDIATE`, chain, `PRAGMA user_version = 8`, `COMMIT`, rollback on error.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -476,6 +476,7 @@ In `collation.rs`: `orders_english_case_insensitively` (`a` < `B`), `orders_chin
   - one bookmark on `第1卷` page 0
 - `tests/goldenLibrarySnapshot.test.ts`: build a temp DB from the SQL, open `LibraryStore`, compare `getSnapshot()` to `tests/golden/library-snapshot.json`; with `UPDATE_GOLDEN=1` write it.
 - `src-tauri/tests/snapshot_golden.rs`: same SQL, `open_library`, `get_snapshot`, compare `serde_json::to_value` to the golden JSON.
+- `src-tauri/tests/snapshot_golden.rs` also adds `empty_database_returns_empty_snapshot`: a fresh temp DB must serialize to exactly `{"watchedFolders":[],"comics":[],"series":[]}`.
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
@@ -524,7 +525,7 @@ git commit -m "feat: port the library snapshot with golden parity"
 ```rust
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, SettingsError>;
 pub fn set_setting(conn: &Connection, key: &str, value: Option<&str>) -> Result<(), SettingsError>;
-pub fn validate_key(key: &str) -> Result<(), SettingsError>;  // 1..=128 bytes, no control chars
+pub fn validate_key(key: &str) -> Result<(), SettingsError>;  // 1..=4096 bytes, no control chars
 pub fn decode_local_storage_entry(key: &[u8], value: &[u8]) -> Option<(String, String)>;
 pub fn migrate_local_storage(conn: &Connection, data_dir: &Path) -> usize;  // best-effort count
 pub fn run_first_run(conn: &Connection, data_dir: &Path) -> FirstRunReport;
@@ -549,6 +550,7 @@ In `src-tauri/tests/settings.rs`:
 In `src-tauri/tests/first_run.rs`:
 - `first_run_succeeds_without_local_storage`: temp data dir with no `Local Storage`; assert `Skipped`, marker `skipped`, and a second call returns `AlreadyDone`.
 - `present_but_unreadable_store_is_retried`: create `Local Storage/leveldb` with garbage; assert `Skipped` and no marker, and that a second call still attempts (marker still absent).
+- `imports_long_cjk_volume_keys`: build a per-volume key longer than 128 bytes from a CJK path and assert it round-trips through settings and first-run import.
 - `first_run_is_idempotent`: call twice; assert the marker and no duplicate rows.
 - `decodes_latin1_value`, `decodes_utf16le_value`, `decodes_the_real_chromium_scroll_value` (`_file://\x00\x01itsuka.reading-mode` + `\x01scroll` → `("itsuka.reading-mode", "scroll")`), `ignores_unknown_keys`, `returns_none_for_malformed_entry` (unit tests in `local_storage.rs`).
 
@@ -563,7 +565,7 @@ Use `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE S
 
 - [ ] **Step 5: Implement the localStorage decoder and migration**
 
-Copy the flat `leveldb/` directory into a `tempfile::TempDir`, then use `rusty_leveldb` iteration over the **copy**. For each key starting with `_`, strip the origin and the `\x00\x01` version bytes, decode the value prefix, and keep only the known keys. The source directory is never opened or written. Return `0` on any `Err`, and signal whether the source was absent (skip) or present-but-unreadable (retry) to the first-run orchestrator.
+Copy the flat `leveldb/` directory into a `tempfile::TempDir`, then use `rusty_leveldb` iteration over the **copy**. For each key starting with `_`, strip the origin and the `\x00` tag (key bytes are UTF-16LE for tag `0x00`, Latin-1 for tag `0x01`), decode the value prefix (`0x00` UTF-16LE, `0x01` Latin-1), and keep only the known keys. The source directory is never opened or written. Return `0` on any `Err`, log unexpected `set_setting` failures to `stderr`, and signal whether the source was absent (skip) or present-but-unreadable (retry) to the first-run orchestrator.
 
 - [ ] **Step 6: Implement first-run orchestration**
 
@@ -623,7 +625,7 @@ Expected: FAIL — unresolved `state`/`commands`.
 
 - [ ] **Step 3: Implement state and commands**
 
-Keep the Tauri wrappers one line each: lock the mutex, call the library function, map errors to `String`. Do not hold the lock across an `await`; all commands are synchronous.
+Keep the Tauri wrappers one line each: lock the mutex, call the library function, map errors to `String`. Do not hold the lock across an `await`; all commands are synchronous. On a poisoned mutex, log to `stderr` and `ROLLBACK` if `!conn.is_autocommit()` before returning the inner guard, so a panic mid-transaction cannot poison later commands.
 
 - [ ] **Step 4: Wire `run()`**
 
@@ -650,7 +652,7 @@ git commit -m "feat: expose library and settings commands"
 - Create: `src/renderer/src/tauri/bridge.ts`
 - Modify: `src/renderer/src/main.tsx`
 - Modify: `src/renderer/src/env.d.ts`
-- Modify: `src/renderer/index.html` (CSP `connect-src` adds `ipc: http://ipc.localhost comic: ws://localhost:1420`)
+- Modify: `src/renderer/index.html` (CSP `connect-src` adds `ipc: http://ipc.localhost comic:`; `ws://localhost:1420` must be injected only in Vite dev, never in the static production tag)
 - Modify: `src-tauri/tauri.conf.json` (`frontendDist: "../dist"`, `devUrl: "http://localhost:1420"`, `beforeDevCommand: "npm run dev:web"`, `beforeBuildCommand: "npm run build:web"`)
 - Modify: `package.json` (`@tauri-apps/api`, `vite`, scripts `dev:web`, `build:web`, `tauri:dev`, `tauri:build`)
 - Test: `tests/tauriBridge.test.ts`
@@ -679,11 +681,11 @@ Expected: FAIL — cannot find `./tauri/bridge`.
 
 - [ ] **Step 4: Implement the bridge and bootstrap**
 
-Use a `Proxy` over an explicit overrides object so unimplemented methods share one rejection path. Add `__TAURI_INTERNALS__` to `env.d.ts` as `unknown`. In `main.tsx`, install the bridge first and only then `await import('./App')`, so `api.ts` never captures `undefined` for `window.comic`.
+Use a `Proxy` over an explicit overrides object so unimplemented methods share one rejection path. Return `undefined` for unknown non-string properties and for `then` (never make the bridge a thenable). Add `getPathForFile` as a synchronous override that throws a clear error (its `ComicApi` return type is `string`, not a Promise). Add `__TAURI_INTERNALS__` to `env.d.ts` as `unknown`. In `main.tsx`, install the bridge first and only then `await import('./App')`, so `api.ts` never captures `undefined` for `window.comic`.
 
 - [ ] **Step 5: Add Vite config and scripts**
 
-`vite.config.ts`: root `src/renderer`, `base: './'`, `server.port = 1420`, `strictPort`, `build.outDir = '../../dist'`, `emptyOutDir`, React + Tailwind plugins, aliases `@shared`/`@renderer`.
+`vite.config.ts`: root `src/renderer`, `base: './'`, `server.port = 1420`, `strictPort`, `build.outDir = '../../dist'`, `emptyOutDir`, React + Tailwind plugins, aliases `@shared`/`@renderer`. Add a `transformIndexHtml` plugin active only for `command === 'serve'` that appends `ws://localhost:1420` to `connect-src`; the static `index.html` keeps the production CSP free of dev endpoints (Electron bundles it too).
 Scripts: `dev:web: "vite"`, `build:web: "vite build"`, `tauri:dev: "tauri dev"`, `tauri:build: "tauri build"`.
 
 - [ ] **Step 6: Typecheck and build the web bundle**
