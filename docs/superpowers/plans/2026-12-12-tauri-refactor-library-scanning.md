@@ -329,8 +329,8 @@ git commit -m "feat: watch library roots with directory-level debouncer"
 - Modify: `src-tauri/src/state.rs` (hold `LibraryService`)
 - Modify: `src-tauri/src/commands/library.rs` (add commands)
 - Modify: `src-tauri/src/lib.rs` (wire service + commands)
-- Modify: `src-tauri/Cargo.toml` (`tauri-plugin-dialog`, `tauri-plugin-opener`)
-- Modify: `src-tauri/capabilities/default.json` (`dialog:allow-open`, `opener:default`)
+- Modify: `src-tauri/Cargo.toml` (`tauri-plugin-dialog`)
+- Modify: `src-tauri/capabilities/default.json` (`dialog:allow-open`)
 - Modify: `src/renderer/src/tauri/bridge.ts`
 - Test: `src-tauri/tests/library_service.rs`, `tests/tauriBridge.test.ts`
 
