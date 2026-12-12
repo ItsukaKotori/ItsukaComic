@@ -10,6 +10,7 @@ use tokio::sync::OnceCell;
 pub struct AssetCache {
     dir: PathBuf,
     in_flight: Mutex<HashMap<String, Arc<OnceCell<PathBuf>>>>,
+    decode_gate: tokio::sync::Semaphore,
 }
 
 impl AssetCache {
@@ -18,7 +19,15 @@ impl AssetCache {
         Self {
             dir,
             in_flight: Mutex::new(HashMap::new()),
+            decode_gate: tokio::sync::Semaphore::new(4),
         }
+    }
+
+    pub async fn decode_permit(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.decode_gate
+            .acquire()
+            .await
+            .expect("asset cache semaphore closed")
     }
 
     pub fn dir(&self) -> &Path {
@@ -43,7 +52,10 @@ impl AssetCache {
         let key = Self::key(key_parts);
         let target = self.dir.join(format!("{key}.webp"));
         if target.is_file() {
-            return Ok(target);
+            if crate::images::image_size(&target).is_some() {
+                return Ok(target);
+            }
+            let _ = std::fs::remove_file(&target);
         }
 
         let cell = {
@@ -80,7 +92,11 @@ impl AssetCache {
             .await
             .cloned();
 
-        if let Ok(mut in_flight) = self.in_flight.lock() {
+        if let Ok(mut in_flight) = self.in_flight.lock()
+            && in_flight
+                .get(&key_for_remove)
+                .is_some_and(|current| Arc::ptr_eq(current, &cell))
+        {
             in_flight.remove(&key_for_remove);
         }
         result

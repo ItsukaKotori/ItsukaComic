@@ -82,3 +82,27 @@ fn cache_headers_and_content_types() {
     assert_eq!(content_type(Path::new("a.jpg")), "image/jpeg");
     assert_eq!(content_type(Path::new("a.pdf")), "application/pdf");
 }
+
+#[test]
+fn rejects_malformed_queries_and_encoding() {
+    for url in [
+        "comic://f/%2Fa.webp?tile=-1",
+        "comic://f/%2Fa.webp?tile=abc",
+        "comic://f/%2Fa.webp?tile=1.5",
+        "comic://f/%2Fa.webp?w=0",
+        "comic://f/%2Fa.webp?w=5000",
+        "comic://f/%zz",
+        "comic://f/%2Fa.webp#frag",
+        "comic://f/relative.webp",
+        "comic://localhost/d/not-a-ref",
+    ] {
+        assert!(parse_comic_request(url).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn accepts_legacy_and_localhost_hosts() {
+    let legacy = parse_comic_request("comic://f/%2Fa.webp").unwrap();
+    let canonical = parse_comic_request("comic://localhost/f/%2Fa.webp").unwrap();
+    assert_eq!(legacy, canonical);
+}

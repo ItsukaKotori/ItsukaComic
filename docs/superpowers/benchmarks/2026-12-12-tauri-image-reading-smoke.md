@@ -39,5 +39,5 @@ cargo fmt --check                                   clean
 
 ## 已知差异
 
-- 画面图片 URL 现在是 `comic://localhost/{f|d}/...`（仅 host 变化），组件代码未改。
+- 画面图片 URL 保持 `comic://{f|d}/...`（与 Electron 共用 pageRef），Tauri 协议处理器同时接受 `comic://localhost/{f|d}/...`。
 - Plan 4 只服务文件夹图片；PDF/EPUB/封面 ref 在 Plan 5 前返回 404 或 None。

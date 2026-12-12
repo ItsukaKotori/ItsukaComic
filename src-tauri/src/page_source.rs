@@ -73,9 +73,15 @@ pub async fn cached_slice(cache: &AssetCache, page_ref: &str, tile: u32) -> Opti
         size.to_string(),
         tile.to_string(),
     ];
+    let _permit = cache.decode_permit().await;
+    let source = page_ref.to_string();
     let path = cache
         .cached_webp(&key, || async move {
-            asset_slice(page_ref, tile).ok_or_else(|| "failed to slice image".to_string())
+            tokio::task::spawn_blocking(move || {
+                asset_slice(&source, tile).ok_or_else(|| "failed to slice image".to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())?
         })
         .await
         .ok()?;

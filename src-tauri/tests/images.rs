@@ -8,7 +8,9 @@ use itsuka_comic_lib::images::{MAX_TILE_HEIGHT, image_size, slice_webp, tile_cou
 fn save_png(path: &Path, width: u32, height: u32) {
     let image: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_pixel(width, height, Rgba([20, 40, 60, 255]));
-    image.save(path).expect("save png");
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .expect("save png");
 }
 
 fn save_jpeg(path: &Path, width: u32, height: u32) {
@@ -78,4 +80,30 @@ fn handles_missing_or_corrupt_file() {
     std::fs::write(&corrupt, b"not an image").unwrap();
     assert!(image_size(&corrupt).is_none());
     assert!(slice_webp(&corrupt, 0).is_none());
+}
+
+#[test]
+fn slices_grayscale_and_mislabeled_images() {
+    let dir = TempDir::new().unwrap();
+    let gray = dir.path().join("gray.png");
+    let image: ImageBuffer<image::Luma<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(80, 9000, image::Luma([128]));
+    image.save(&gray).unwrap();
+    assert!(slice_webp(&gray, 0).is_some());
+    assert!(slice_webp(&gray, 1).is_some());
+
+    let mislabeled = dir.path().join("actually-png.jpg");
+    save_png(&mislabeled, 40, 50);
+    assert_eq!(image_size(&mislabeled).unwrap().width, 40);
+    assert!(slice_webp(&mislabeled, 0).is_some());
+}
+
+#[test]
+fn rejects_zero_dimension_images() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("zero.png");
+    let image: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_pixel(0, 0, Rgba([0, 0, 0, 0]));
+    let _ = image.save(&path);
+    assert!(image_size(&path).is_none());
+    assert!(slice_webp(&path, 0).is_none());
 }
