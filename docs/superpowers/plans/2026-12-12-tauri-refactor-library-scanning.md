@@ -41,6 +41,7 @@
 - Create: `src-tauri/src/scanner/images.rs`
 - Create: `src-tauri/src/scanner/metadata.rs`
 - Modify: `src-tauri/src/lib.rs` (`pub mod scanner;`)
+- Modify: `src-tauri/Cargo.toml` (`quick-xml` for ComicInfo.xml)
 - Test: `src-tauri/tests/scanner_images.rs`
 
 **Interfaces:**
