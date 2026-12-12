@@ -1,0 +1,159 @@
+//! `comic://` 协议:解析、鉴权、切片与文件响应。
+
+use std::path::{Path, PathBuf};
+
+use percent_encoding::percent_decode_str;
+use tauri::http::{Request, Response, StatusCode};
+use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+
+use crate::library::scan::{has_cover, has_page};
+use crate::page_source::cached_slice;
+use crate::state::AppState;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComicRequest {
+    File {
+        path: PathBuf,
+        tile: Option<u32>,
+        width: Option<u32>,
+    },
+    Asset {
+        page_ref: String,
+        tile: Option<u32>,
+        width: Option<u32>,
+    },
+}
+
+fn query_u32(query: Option<&str>, key: &str) -> Option<u32> {
+    query?.split('&').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        if name == key {
+            value.parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+pub fn parse_comic_request(url: &str) -> Result<ComicRequest, u16> {
+    let rest = url.strip_prefix("comic://").ok_or(400u16)?;
+    let (authority, tail) = rest.split_once('/').ok_or(400u16)?;
+    let (kind, body) = if authority == "f" || authority == "d" {
+        (authority, tail)
+    } else if authority.is_empty() || authority == "localhost" {
+        let (kind, body) = tail.split_once('/').ok_or(400u16)?;
+        (kind, body)
+    } else {
+        return Err(400);
+    };
+    if kind != "f" && kind != "d" {
+        return Err(404);
+    }
+    let (encoded, query) = body
+        .split_once('?')
+        .map_or((body, None), |(path, query)| (path, Some(query)));
+    let decoded = percent_decode_str(encoded)
+        .decode_utf8()
+        .map_err(|_| 400u16)?
+        .into_owned();
+    let tile = query_u32(query, "tile");
+    let width = query_u32(query, "w");
+    if decoded.is_empty() {
+        return Err(400);
+    }
+    if kind == "f" {
+        Ok(ComicRequest::File {
+            path: PathBuf::from(decoded),
+            tile,
+            width,
+        })
+    } else {
+        Ok(ComicRequest::Asset {
+            page_ref: decoded,
+            tile,
+            width,
+        })
+    }
+}
+
+pub fn content_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "webp" => "image/webp",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "epub" => "application/epub+zip",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn is_registered(state: &AppState, path: &Path) -> bool {
+    let reference = path.to_string_lossy();
+    let conn = state.library.lock();
+    has_page(&conn, &reference) || has_cover(&conn, &reference)
+}
+
+fn response(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
+    Response::builder().status(status).body(body).unwrap()
+}
+
+fn serve(state: &AppState, request: ComicRequest) -> Response<Vec<u8>> {
+    let (page_ref, tile) = match request {
+        ComicRequest::File { path, tile, .. } => (path.to_string_lossy().into_owned(), tile),
+        ComicRequest::Asset { page_ref, tile, .. } => (page_ref, tile),
+    };
+    let path = Path::new(&page_ref);
+    if !is_registered(state, path) {
+        return response(StatusCode::FORBIDDEN, Vec::new());
+    }
+    if let Some(tile) = tile {
+        let bytes = tauri::async_runtime::block_on(cached_slice(&state.assets, &page_ref, tile));
+        return match bytes {
+            Some(bytes) => Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "image/webp")
+                .header("cache-control", "public, max-age=3600")
+                .body(bytes)
+                .unwrap(),
+            None => response(StatusCode::NOT_FOUND, Vec::new()),
+        };
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", content_type(path))
+            .body(bytes)
+            .unwrap(),
+        Err(_) => response(StatusCode::NOT_FOUND, Vec::new()),
+    }
+}
+
+pub fn handle<R: Runtime>(
+    context: UriSchemeContext<'_, R>,
+    request: Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let app = context.app_handle().clone();
+    let url = request.uri().to_string();
+    std::thread::spawn(move || {
+        let response = match parse_comic_request(&url) {
+            Ok(parsed) => {
+                let state = app.state::<AppState>();
+                serve(&state, parsed)
+            }
+            Err(status) => response(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                Vec::new(),
+            ),
+        };
+        responder.respond(response);
+    });
+}

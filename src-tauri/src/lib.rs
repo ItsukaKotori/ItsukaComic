@@ -8,6 +8,7 @@ pub mod library;
 pub mod library_service;
 pub mod page_source;
 pub mod paths;
+pub mod protocol;
 pub mod scanner;
 pub mod state;
 pub mod watcher;
@@ -42,6 +43,7 @@ pub fn run() {
 
     let state = AppState::with_cache(conn, data_dir.join("page-cache"));
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("comic", protocol::handle)
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .on_window_event(|window, event| {

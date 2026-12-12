@@ -61,7 +61,7 @@ describe('pageRef', () => {
     const ref = archivePageRef('session-1', 0)
     expect(isDocRef(ref)).toBe(true)
     expect(comicUrl(ref, { tile: 1 })).toBe(
-      `comic://d/${encodeURIComponent(ref)}?tile=1`
+      `comic://localhost/d/${encodeURIComponent(ref)}?tile=1`
     )
   })
 
@@ -75,25 +75,25 @@ describe('pageRef', () => {
 
 describe('comicUrl', () => {
   it('keeps the legacy image/tile form', () => {
-    expect(comicUrl('/a.webp')).toBe('comic://f/%2Fa.webp')
-    expect(comicUrl('/a.webp', 2)).toBe('comic://f/%2Fa.webp?tile=2')
-    expect(comicUrl('/a.webp', { tile: 0 })).toBe('comic://f/%2Fa.webp?tile=0')
-    expect(comicUrl('/a.webp', { width: 480 })).toBe('comic://f/%2Fa.webp')
+    expect(comicUrl('/a.webp')).toBe('comic://localhost/f/%2Fa.webp')
+    expect(comicUrl('/a.webp', 2)).toBe('comic://localhost/f/%2Fa.webp?tile=2')
+    expect(comicUrl('/a.webp', { tile: 0 })).toBe('comic://localhost/f/%2Fa.webp?tile=0')
+    expect(comicUrl('/a.webp', { width: 480 })).toBe('comic://localhost/f/%2Fa.webp')
   })
 
   it('uses the document host for pdf/epub refs', () => {
     const pdf = pdfPageRef('/a b.pdf', 1)
-    expect(comicUrl(pdf)).toBe(`comic://d/${encodeURIComponent(pdf)}`)
+    expect(comicUrl(pdf)).toBe(`comic://localhost/d/${encodeURIComponent(pdf)}`)
     expect(comicUrl(pdf, { tile: 2 })).toBe(
-      `comic://d/${encodeURIComponent(pdf)}?tile=2`
+      `comic://localhost/d/${encodeURIComponent(pdf)}?tile=2`
     )
 
     const cover = epubCoverRef('/a.epub')
     expect(comicUrl(cover, { width: 480 })).toBe(
-      `comic://d/${encodeURIComponent(cover)}?w=480`
+      `comic://localhost/d/${encodeURIComponent(cover)}?w=480`
     )
     expect(comicUrl(cover, { tile: 0, width: 480 })).toBe(
-      `comic://d/${encodeURIComponent(cover)}?tile=0&w=480`
+      `comic://localhost/d/${encodeURIComponent(cover)}?tile=0&w=480`
     )
   })
 })

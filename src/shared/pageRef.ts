@@ -110,8 +110,8 @@ export function comicUrl(
     typeof opts === 'number' ? { tile: opts } : (opts ?? {})
   const doc = isDocRef(ref)
   const base = doc
-    ? `comic://d/${encodeURIComponent(ref)}`
-    : `comic://f/${encodeURIComponent(ref)}`
+    ? `comic://localhost/d/${encodeURIComponent(ref)}`
+    : `comic://localhost/f/${encodeURIComponent(ref)}`
 
   const params: string[] = []
   if (options.tile !== undefined) params.push(`tile=${options.tile}`)
