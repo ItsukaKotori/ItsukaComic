@@ -8,6 +8,7 @@ pub mod local_storage;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
+pub mod scan;
 pub mod schema;
 pub mod settings;
 pub mod snapshot;
@@ -24,6 +25,10 @@ pub use migrate::{
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;
+pub use scan::{
+    add_watched_folder, apply_scan, has_cover, has_page, recompute_series_auto, remap_series_paths,
+    remove_watched_folder,
+};
 pub use schema::{SCHEMA_VERSION, create_schema};
 pub use settings::{SettingsError, get_setting, set_setting, validate_key};
 pub use snapshot::{ComicSummary, LibrarySnapshot, SeriesMeta, SeriesSummary, get_snapshot};

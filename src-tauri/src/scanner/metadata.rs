@@ -11,6 +11,7 @@ use icu::properties::props::{GeneralCategory, GeneralCategoryGroup};
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
+use serde::Serialize;
 
 pub const MIN_YEAR: i64 = 1900;
 pub const MAX_YEAR: i64 = 2100;
@@ -18,7 +19,8 @@ pub const MAX_TAGS: usize = 30;
 pub const MAX_TAG_LENGTH: usize = 32;
 pub const MAX_AUTHOR_LENGTH: usize = 120;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VolumeMetadata {
     pub year: Option<i64>,
     pub author: String,
@@ -75,12 +77,9 @@ pub fn parse_folder_year(name: &str) -> Option<i64> {
     None
 }
 
-/// 规范化年份、作者与标签列表：保留首次出现的大小写、按小写去重、裁剪边缘空白与 Unicode 标点并限长。
-pub fn normalize_volume_metadata<S: AsRef<str>>(
-    year: Option<i64>,
-    author: Option<&str>,
-    raw_tags: &[S],
-) -> VolumeMetadata {
+/// 规范化标签列表（不设数量上限）：保留首次出现的大小写、按小写去重、裁剪边缘空白与 Unicode 标点并限长。
+/// 系列自动/手动标签汇总可超过 `MAX_TAGS`，单卷标签由调用方截断。
+pub(crate) fn normalize_tag_names<S: AsRef<str>>(raw_tags: &[S]) -> Vec<String> {
     let mut tags = Vec::new();
     let mut seen = HashSet::new();
     for raw_tag in raw_tags {
@@ -93,10 +92,18 @@ pub fn normalize_volume_metadata<S: AsRef<str>>(
             continue;
         }
         tags.push(tag);
-        if tags.len() >= MAX_TAGS {
-            break;
-        }
     }
+    tags
+}
+
+/// 规范化年份、作者与标签列表：保留首次出现的大小写、按小写去重、裁剪边缘空白与 Unicode 标点并限长。
+pub fn normalize_volume_metadata<S: AsRef<str>>(
+    year: Option<i64>,
+    author: Option<&str>,
+    raw_tags: &[S],
+) -> VolumeMetadata {
+    let mut tags = normalize_tag_names(raw_tags);
+    tags.truncate(MAX_TAGS);
 
     VolumeMetadata {
         year: year.and_then(normalize_year),
@@ -324,7 +331,7 @@ fn parse_comic_info_xml(xml: &str) -> Option<VolumeMetadata> {
     Some(normalize_volume_metadata(year, author, &combined_tags))
 }
 
-fn is_js_whitespace(c: char) -> bool {
+pub(crate) fn is_js_whitespace(c: char) -> bool {
     c.is_whitespace() || c == '\u{FEFF}'
 }
 

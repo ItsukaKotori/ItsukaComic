@@ -1,7 +1,10 @@
 //! 图片卷扫描与目录列举，对应 `src/main/scannerService.ts` 的图片卷部分。
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+use serde::Serialize;
 
 use crate::library::collation::compare_paths;
 use crate::library::natural_sort::natural_compare;
@@ -12,7 +15,8 @@ use crate::scanner::metadata::{VolumeMetadata, apply_folder_year, read_comic_inf
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[".webp", ".jpg", ".jpeg", ".png", ".gif"];
 pub const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &[".pdf", ".epub"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScannedComic {
     pub folder_path: PathBuf,
     pub series_path: PathBuf,
@@ -44,6 +48,89 @@ pub fn is_supported_document_file(path: &Path) -> bool {
 /// 目录是否直接含有至少一张支持图片。
 pub fn has_supported_images(dir: &Path) -> bool {
     !list_dir(dir).images.is_empty()
+}
+
+/// 递归扫描整个监控根目录，发现所有图片卷与 PDF/EPUB 文档卷。
+/// 跳过隐藏文件/目录与符号链接，目录不存在或不可读时返回空列表。
+pub fn scan_watched_root(root: &Path) -> Vec<ScannedComic> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut listing = list_dir(&dir);
+        listing
+            .documents
+            .sort_by(|a, b| compare_paths(&a.to_string_lossy(), &b.to_string_lossy()));
+        listing
+            .subdirs
+            .sort_by(|a, b| compare_paths(&a.to_string_lossy(), &b.to_string_lossy()));
+
+        if !listing.images.is_empty() {
+            out.push(comic_for_dir(&dir, listing.images, &[root]));
+        }
+        for document in listing.documents {
+            out.push(doc_comic_for_file(&document));
+        }
+        stack.extend(listing.subdirs);
+    }
+    out
+}
+
+/// 增量重扫变更路径及其位于监控根范围内的祖先目录，按路径去重并排序访问。
+/// 对应 `scannerService.ts` 的 `rescanDirs`。
+pub fn rescan_dirs(dirs: &[PathBuf], watched_roots: &[PathBuf]) -> Vec<ScannedComic> {
+    let roots: Vec<PathBuf> = watched_roots
+        .iter()
+        .map(|root| resolve_path(&root.to_string_lossy()))
+        .collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+
+    let mut to_visit: HashSet<PathBuf> = HashSet::new();
+    for dir in dirs {
+        let mut cur = resolve_path(&dir.to_string_lossy());
+        // 向上收集祖先，但只在监控根范围内
+        while roots.iter().any(|root| is_inside_or_equal(&cur, root)) {
+            to_visit.insert(cur.clone());
+            let parent = parent_dir(&cur);
+            if parent == cur {
+                break;
+            }
+            cur = parent;
+        }
+    }
+
+    let mut sorted_dirs: Vec<PathBuf> = to_visit.into_iter().collect();
+    sorted_dirs.sort_by(|a, b| {
+        a.to_string_lossy()
+            .encode_utf16()
+            .cmp(b.to_string_lossy().encode_utf16())
+    });
+
+    let watched_root_refs: Vec<&Path> = watched_roots.iter().map(PathBuf::as_path).collect();
+    let mut out = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for dir in sorted_dirs {
+        if !dir.exists() {
+            continue;
+        }
+        let mut listing = list_dir(&dir);
+        listing
+            .documents
+            .sort_by(|a, b| compare_paths(&a.to_string_lossy(), &b.to_string_lossy()));
+        if !listing.images.is_empty() {
+            let comic = comic_for_dir(&dir, listing.images, &watched_root_refs);
+            if seen.insert(comic.folder_path.clone()) {
+                out.push(comic);
+            }
+        }
+        for document in listing.documents {
+            if seen.insert(document.clone()) {
+                out.push(doc_comic_for_file(&document));
+            }
+        }
+    }
+    out
 }
 
 /// 只扫描一个目录的直接图片；用于“重新定位”选择的新文件夹或独立卷目录。
@@ -205,6 +292,10 @@ fn has_supported_extension(path: &Path, extensions: &[&str]) -> bool {
     extensions.iter().any(|ext| lower.ends_with(ext))
 }
 
+fn is_inside_or_equal(path: &Path, root: &Path) -> bool {
+    path == root || path.strip_prefix(root).is_ok()
+}
+
 fn series_path_for_dir(dir: &Path, watched_roots: &[&Path]) -> PathBuf {
     let target = resolve_path(&dir.to_string_lossy());
     let is_watched_root = watched_roots
@@ -303,5 +394,72 @@ mod tests {
         assert_eq!(path_basename(Path::new("/")), "");
         assert_eq!(path_basename(Path::new(".")), ".");
         assert_eq!(path_basename(Path::new("..")), "..");
+    }
+
+    #[test]
+    fn scan_watched_root_handles_nested_root_and_missing_dirs() {
+        let root = TempDir::new().unwrap();
+        let author = root.path().join("Author");
+        let series = author.join("Series");
+        fs::create_dir_all(&series).unwrap();
+        fs::write(author.join("cover.jpg"), "x").unwrap();
+        fs::write(series.join("01.webp"), "x").unwrap();
+
+        let comics = scan_watched_root(root.path());
+        assert_eq!(comics.len(), 2);
+        let author_comic = comics.iter().find(|c| c.folder_path == author).unwrap();
+        let series_comic = comics.iter().find(|c| c.folder_path == series).unwrap();
+        assert_eq!(author_comic.series_path, root.path());
+        assert_eq!(series_comic.series_path, author);
+
+        // 监控根本身直接含图片时是单卷系列
+        let direct = TempDir::new().unwrap();
+        fs::write(direct.path().join("1.webp"), "x").unwrap();
+        let direct_comics = scan_watched_root(direct.path());
+        assert_eq!(direct_comics.len(), 1);
+        assert_eq!(direct_comics[0].folder_path, direct.path());
+        assert_eq!(direct_comics[0].series_path, direct.path());
+
+        // 不存在目录返回空数组
+        assert!(scan_watched_root(Path::new("/nonexistent-itsuka-xyz")).is_empty());
+    }
+
+    #[test]
+    fn rescan_dirs_collects_ancestors_within_roots_and_dedups() {
+        let parent = TempDir::new().unwrap();
+        let root = parent.path().join("Comics");
+        let comic = root.join("Comic");
+        let sub = comic.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(parent.path().join("stray.webp"), "x").unwrap();
+        fs::write(comic.join("1.webp"), "x").unwrap();
+        fs::write(sub.join("2.webp"), "x").unwrap();
+
+        // 空监控根返回空
+        assert!(rescan_dirs(&[sub.join("2.webp")], &[]).is_empty());
+
+        // 向上收集祖先但绝不越过监控根（不扫 parent/stray.webp）
+        let results = rescan_dirs(
+            &[sub.join("2.webp"), sub.join("other.webp")],
+            std::slice::from_ref(&root),
+        );
+        assert_eq!(results.len(), 2);
+        let c = results
+            .iter()
+            .find(|item| item.folder_path == comic)
+            .unwrap();
+        let s = results.iter().find(|item| item.folder_path == sub).unwrap();
+        assert_eq!(c.series_path, root);
+        assert_eq!(s.series_path, comic);
+
+        // 监控根直接含图片时 seriesPath 为根本身
+        let single = TempDir::new().unwrap();
+        fs::write(single.path().join("1.webp"), "x").unwrap();
+        let single_res = rescan_dirs(
+            &[single.path().to_path_buf()],
+            &[single.path().to_path_buf()],
+        );
+        assert_eq!(single_res.len(), 1);
+        assert_eq!(single_res[0].series_path, single.path());
     }
 }

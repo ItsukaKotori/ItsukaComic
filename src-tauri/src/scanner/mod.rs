@@ -10,8 +10,8 @@ pub use document::{
 };
 pub use images::{
     SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_EXTENSIONS, ScannedComic, has_supported_images,
-    has_supported_volume_source, is_supported_document_file, is_supported_image_file,
-    scan_comic_folder, scan_series_folder, scan_volume_path,
+    has_supported_volume_source, is_supported_document_file, is_supported_image_file, rescan_dirs,
+    scan_comic_folder, scan_series_folder, scan_volume_path, scan_watched_root,
 };
 pub use metadata::{
     MAX_AUTHOR_LENGTH, MAX_TAG_LENGTH, MAX_TAGS, MAX_YEAR, MIN_YEAR, VolumeMetadata,

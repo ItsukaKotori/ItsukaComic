@@ -1,0 +1,184 @@
+[
+  {
+    "folderPath": "<fixture>/单卷系列",
+    "seriesPath": "<fixture>",
+    "title": "单卷系列",
+    "imagePaths": [
+      "<fixture>/单卷系列/001.webp",
+      "<fixture>/单卷系列/002.webp"
+    ],
+    "pageCount": 2,
+    "kind": "images",
+    "epubMode": null,
+    "coverPath": "<fixture>/单卷系列/001.webp",
+    "issue": null,
+    "metadata": {
+      "year": null,
+      "author": "",
+      "tags": []
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第1卷",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第1卷",
+    "imagePaths": [
+      "<fixture>/系列A/第1卷/001.webp",
+      "<fixture>/系列A/第1卷/002.webp"
+    ],
+    "pageCount": 2,
+    "kind": "images",
+    "epubMode": null,
+    "coverPath": "<fixture>/系列A/第1卷/001.webp",
+    "issue": null,
+    "metadata": {
+      "year": 2021,
+      "author": "漫画作者A",
+      "tags": [
+        "奇幻",
+        "冒险",
+        "热血",
+        "校园"
+      ]
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第2卷.pdf",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第2卷",
+    "imagePaths": [
+      "pdf:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC2%E5%8D%B7.pdf#0",
+      "pdf:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC2%E5%8D%B7.pdf#1"
+    ],
+    "pageCount": 2,
+    "kind": "pdf",
+    "epubMode": null,
+    "coverPath": "pdf:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC2%E5%8D%B7.pdf#0",
+    "issue": null,
+    "metadata": {
+      "year": 2022,
+      "author": "PDF信息作者",
+      "tags": [
+        "奇幻",
+        "机甲",
+        "科幻",
+        "悬疑"
+      ]
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第3卷.epub",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第3卷",
+    "imagePaths": [
+      "epub:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC3%E5%8D%B7.epub#0",
+      "epub:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC3%E5%8D%B7.epub#1"
+    ],
+    "pageCount": 2,
+    "kind": "epub",
+    "epubMode": "images",
+    "coverPath": "epubcover:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC3%E5%8D%B7.epub",
+    "issue": null,
+    "metadata": {
+      "year": 2020,
+      "author": "EPUB纯图作者",
+      "tags": [
+        "漫画",
+        "日常"
+      ]
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第4卷.epub",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第4卷",
+    "imagePaths": [],
+    "pageCount": 2,
+    "kind": "epub",
+    "epubMode": "fixed",
+    "coverPath": "epubcover:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC4%E5%8D%B7.epub",
+    "issue": null,
+    "metadata": {
+      "year": 2023,
+      "author": "固定版式作者",
+      "tags": [
+        "画集"
+      ]
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第5卷.epub",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第5卷",
+    "imagePaths": [],
+    "pageCount": 3,
+    "kind": "epub",
+    "epubMode": "reflowable",
+    "coverPath": "epubcover:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC5%E5%8D%B7.epub",
+    "issue": null,
+    "metadata": {
+      "year": 2019,
+      "author": "文字章节作者",
+      "tags": [
+        "轻小说",
+        "幻想"
+      ]
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第6卷.pdf",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第6卷",
+    "imagePaths": [],
+    "pageCount": 0,
+    "kind": "pdf",
+    "epubMode": null,
+    "coverPath": null,
+    "issue": "pdf-password",
+    "metadata": {
+      "year": null,
+      "author": "",
+      "tags": []
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第7卷.epub",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第7卷",
+    "imagePaths": [],
+    "pageCount": 0,
+    "kind": "epub",
+    "epubMode": null,
+    "coverPath": null,
+    "issue": "epub-drm",
+    "metadata": {
+      "year": null,
+      "author": "",
+      "tags": []
+    }
+  },
+  {
+    "folderPath": "<fixture>/系列A/第8卷.pdf",
+    "seriesPath": "<fixture>/系列A",
+    "title": "第8卷",
+    "imagePaths": [
+      "pdf:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC8%E5%8D%B7.pdf#0",
+      "pdf:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC8%E5%8D%B7.pdf#1"
+    ],
+    "pageCount": 2,
+    "kind": "pdf",
+    "epubMode": null,
+    "coverPath": "pdf:<fixture>%2F%E7%B3%BB%E5%88%97A%2F%E7%AC%AC8%E5%8D%B7.pdf#0",
+    "issue": null,
+    "metadata": {
+      "year": 2021,
+      "author": "XMP回退作者",
+      "tags": [
+        "科幻",
+        "冒险",
+        "星际",
+        "探索"
+      ]
+    }
+  }
+]

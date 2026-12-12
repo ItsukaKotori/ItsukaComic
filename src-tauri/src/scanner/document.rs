@@ -1280,7 +1280,7 @@ fn posix_normalize(path: &str) -> String {
 }
 
 /// 严格对齐 JS `decodeURIComponent`：非法 `%` 转义或无效 UTF-8 返回 `None`。
-fn decode_uri_component(input: &str) -> Option<String> {
+pub(crate) fn decode_uri_component(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0;
