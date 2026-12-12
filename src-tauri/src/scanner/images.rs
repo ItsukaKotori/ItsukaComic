@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::library::collation::compare_paths;
 use crate::library::natural_sort::natural_compare;
 use crate::paths::resolve_path;
+use crate::scanner::document::inspect_document;
 use crate::scanner::metadata::{VolumeMetadata, apply_folder_year, read_comic_info_metadata};
 
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[".webp", ".jpg", ".jpeg", ".png", ".gif"];
@@ -28,7 +29,6 @@ pub struct ScannedComic {
 #[derive(Debug, Default)]
 pub(crate) struct DirListing {
     pub(crate) images: Vec<PathBuf>,
-    #[allow(dead_code)] // Task 2 / Task 3 接入文档卷扫描时读取
     pub(crate) documents: Vec<PathBuf>,
     pub(crate) subdirs: Vec<PathBuf>,
 }
@@ -55,12 +55,15 @@ pub fn scan_comic_folder(dir: &Path) -> Option<ScannedComic> {
     Some(comic_for_dir(dir, listing.images, &[dir]))
 }
 
-/// 扫描一个系列目录的直接子卷（本任务仅含图片文件夹；文档卷在 Task 2 接入）。
+/// 扫描一个系列目录的直接子卷：图片文件夹与 PDF/EPUB 文件。
 /// 不递归进入卷内部，也不把系列目录自身的散图当成卷。
 pub fn scan_series_folder(dir: &Path) -> Vec<ScannedComic> {
     let mut listing = list_dir(dir);
     listing
         .subdirs
+        .sort_by(|a, b| compare_paths(&a.to_string_lossy(), &b.to_string_lossy()));
+    listing
+        .documents
         .sort_by(|a, b| compare_paths(&a.to_string_lossy(), &b.to_string_lossy()));
 
     let mut out = Vec::new();
@@ -70,13 +73,19 @@ pub fn scan_series_folder(dir: &Path) -> Vec<ScannedComic> {
             out.push(comic_for_dir(&subdir, sub.images, &[dir]));
         }
     }
+    for document in listing.documents {
+        out.push(doc_comic_for_file(&document));
+    }
     out
 }
 
-/// 扫描一个卷路径：图片目录（文档文件在 Task 2 接入）。
+/// 扫描一个卷路径：文档文件或图片目录。
 pub fn scan_volume_path(path: &Path) -> Option<ScannedComic> {
     if is_supported_document_file(path) {
-        return None;
+        if !path.exists() {
+            return None;
+        }
+        return Some(doc_comic_for_file(path));
     }
     scan_comic_folder(path)
 }
@@ -163,6 +172,29 @@ pub(crate) fn comic_for_dir(
         issue: None,
         metadata,
     }
+}
+
+pub(crate) fn doc_comic_for_file(file_path: &Path) -> ScannedComic {
+    let scan = inspect_document(file_path);
+    ScannedComic {
+        folder_path: file_path.to_path_buf(),
+        series_path: parent_dir(file_path),
+        title: document_title(file_path),
+        image_paths: scan.page_refs.into_iter().map(PathBuf::from).collect(),
+        page_count: scan.page_count,
+        kind: scan.kind,
+        epub_mode: scan.epub_mode,
+        cover_path: scan.cover_path,
+        issue: scan.issue,
+        metadata: scan.metadata,
+    }
+}
+
+fn document_title(file_path: &Path) -> String {
+    file_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path_basename(file_path))
 }
 
 fn has_supported_extension(path: &Path, extensions: &[&str]) -> bool {

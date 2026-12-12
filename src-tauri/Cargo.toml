@@ -26,3 +26,6 @@ icu = { version = "2", features = ["compiled_data", "sync"] }
 sys-locale = "0.3"
 uuid = { version = "1", features = ["v4"] }
 quick-xml = "0.42"
+lopdf = { version = "0.48", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+percent-encoding = "2"
