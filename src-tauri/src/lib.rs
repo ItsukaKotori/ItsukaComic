@@ -1,5 +1,6 @@
 //! ItsukaComic 的 Tauri 入口:解析数据目录、打开书库、启动监听与注册命令。
 
+pub mod archive;
 pub mod asset_cache;
 mod clock;
 pub mod commands;
