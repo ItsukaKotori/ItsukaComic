@@ -23,12 +23,12 @@ fn candidate_library_paths() -> Vec<PathBuf> {
     }
     paths.push(PathBuf::from("src-tauri/resources/libpdfium.dylib"));
     paths.push(PathBuf::from("resources/libpdfium.dylib"));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            paths.push(dir.join("libpdfium.dylib"));
-            paths.push(dir.join("../Resources/libpdfium.dylib"));
-            paths.push(dir.join("../Resources/resources/libpdfium.dylib"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        paths.push(dir.join("libpdfium.dylib"));
+        paths.push(dir.join("../Resources/libpdfium.dylib"));
+        paths.push(dir.join("../Resources/resources/libpdfium.dylib"));
     }
     paths
 }
