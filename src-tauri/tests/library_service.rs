@@ -115,6 +115,37 @@ fn add_and_remove_watched_folder() {
 }
 
 #[test]
+fn add_watched_folder_rejects_non_directory() {
+    let root = TempDir::new().expect("temp root");
+    let service = LibraryService::new(open_temp_library(root.path()));
+    let emit_count = Arc::new(AtomicUsize::new(0));
+    let emit_cb = Arc::clone(&emit_count);
+    service.set_on_change(move |_| {
+        emit_cb.fetch_add(1, Ordering::SeqCst);
+    });
+
+    // 不存在的路径应返回错误且不落库、不推送
+    let missing = root.path().join("does-not-exist");
+    let err = service
+        .add_watched_folder(missing)
+        .expect_err("missing path must be rejected");
+    assert!(!err.is_empty());
+
+    // 普通文件应返回错误且不落库、不推送
+    let file = root.path().join("plain-file.txt");
+    fs::write(&file, b"hello").unwrap();
+    let err = service
+        .add_watched_folder(file)
+        .expect_err("regular file path must be rejected");
+    assert!(!err.is_empty());
+
+    let snapshot = service.snapshot().expect("snapshot after rejected adds");
+    assert!(snapshot.watched_folders.is_empty());
+    assert!(snapshot.comics.is_empty());
+    assert_eq!(emit_count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn refresh_all_rebuilds_missing_volumes() {
     let root = TempDir::new().expect("temp root");
     let library_root = root.path().join("library");
@@ -240,19 +271,185 @@ fn scan_queue_is_serial() {
 }
 
 #[test]
+fn scan_queue_coalesces_bursts() {
+    let root = TempDir::new().expect("temp root");
+    let library_root = root.path().join("library");
+    let vol_a = make_comic_dir(&library_root.join("SeriesA"), "Vol 1", &["001.webp"]);
+    let vol_b = make_comic_dir(&library_root.join("SeriesB"), "Vol 1", &["001.webp"]);
+    let vol_c = make_comic_dir(&library_root.join("SeriesC"), "Vol 1", &["001.webp"]);
+
+    let service = Arc::new(LibraryService::new(open_temp_library(root.path())));
+    service
+        .add_watched_folder(library_root)
+        .expect("add library root");
+
+    // 1. 连续入队多个 ScanPaths：在前一个任务阻塞时全部排入队列，释放后应合并为一次执行、一次推送
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let gate_hit = Arc::new(AtomicUsize::new(0));
+    let emitted = Arc::new(Mutex::new(Vec::<LibrarySnapshot>::new()));
+
+    {
+        let entered_tx = entered_tx.clone();
+        let release_rx = Arc::clone(&release_rx);
+        let gate_hit = Arc::clone(&gate_hit);
+        let emitted = Arc::clone(&emitted);
+        service.set_on_change(move |snapshot| {
+            emitted.lock().unwrap().push(snapshot);
+            if gate_hit.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        });
+    }
+
+    fs::write(vol_a.join("002.webp"), b"img").unwrap();
+    let blocker = {
+        let s = Arc::clone(&service);
+        let p = vol_a.clone();
+        thread::spawn(move || s.scan_paths(vec![p]))
+    };
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first scan should enter on_change gate");
+
+    fs::write(vol_b.join("002.webp"), b"img").unwrap();
+    fs::write(vol_c.join("002.webp"), b"img").unwrap();
+
+    let burst_barrier = Arc::new(Barrier::new(3));
+    let burst_threads: Vec<_> = [
+        vec![vol_b.clone()],
+        vec![vol_c.clone()],
+        vec![vol_b.clone(), vol_c.clone()],
+    ]
+    .into_iter()
+    .map(|dirs| {
+        let s = Arc::clone(&service);
+        let b = Arc::clone(&burst_barrier);
+        thread::spawn(move || {
+            b.wait();
+            s.scan_paths(dirs)
+        })
+    })
+    .collect();
+
+    // 等三个并发调用全部完成 mpsc::Sender::send 入队后再放行第一个任务
+    thread::sleep(Duration::from_millis(80));
+    release_tx.send(()).unwrap();
+
+    blocker.join().unwrap().expect("blocker scan ok");
+    for handle in burst_threads {
+        handle.join().unwrap().expect("coalesced scan_paths ok");
+    }
+
+    {
+        let events = emitted.lock().unwrap();
+        assert_eq!(
+            events.len(),
+            2,
+            "expected 1 emission for blocker + 1 merged emission for 3 queued ScanPaths, got {}",
+            events.len()
+        );
+        let merged = &events[1];
+        assert_eq!(
+            merged
+                .comics
+                .iter()
+                .find(|c| c.folder_path == path_str(&vol_b))
+                .unwrap()
+                .page_count,
+            2
+        );
+        assert_eq!(
+            merged
+                .comics
+                .iter()
+                .find(|c| c.folder_path == path_str(&vol_c))
+                .unwrap()
+                .page_count,
+            2
+        );
+    }
+
+    // 2. 连续入队多个 RefreshAll：应折叠为一次全量扫描与一次推送
+    let (r_entered_tx, r_entered_rx) = mpsc::channel::<()>();
+    let (r_release_tx, r_release_rx) = mpsc::channel::<()>();
+    let r_release_rx = Arc::new(Mutex::new(r_release_rx));
+    let r_gate_hit = Arc::new(AtomicUsize::new(0));
+    let refresh_emits = Arc::new(AtomicUsize::new(0));
+
+    {
+        let r_release_rx = Arc::clone(&r_release_rx);
+        let r_gate_hit = Arc::clone(&r_gate_hit);
+        let refresh_emits = Arc::clone(&refresh_emits);
+        service.set_on_change(move |_| {
+            refresh_emits.fetch_add(1, Ordering::SeqCst);
+            if r_gate_hit.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = r_entered_tx.send(());
+                let _ = r_release_rx.lock().unwrap().recv();
+            }
+        });
+    }
+
+    let refresh_blocker = {
+        let s = Arc::clone(&service);
+        let p = vol_a.clone();
+        thread::spawn(move || s.scan_paths(vec![p]))
+    };
+    r_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("refresh blocker should enter gate");
+
+    let refresh_barrier = Arc::new(Barrier::new(3));
+    let refresh_threads: Vec<_> = (0..3)
+        .map(|_| {
+            let s = Arc::clone(&service);
+            let b = Arc::clone(&refresh_barrier);
+            thread::spawn(move || {
+                b.wait();
+                s.refresh_all()
+            })
+        })
+        .collect();
+
+    thread::sleep(Duration::from_millis(80));
+    r_release_tx.send(()).unwrap();
+
+    refresh_blocker.join().unwrap().expect("refresh blocker ok");
+    for handle in refresh_threads {
+        handle.join().unwrap().expect("collapsed refresh_all ok");
+    }
+
+    assert_eq!(
+        refresh_emits.load(Ordering::SeqCst),
+        2,
+        "expected 1 emission for blocker + 1 collapsed emission for 3 queued RefreshAll"
+    );
+}
+
+#[test]
 fn watcher_callback_scans_parent() {
     let root = TempDir::new().expect("temp root");
     let library_root = root.path().join("library");
     let series = library_root.join("OldSeries");
     let vol1 = make_comic_dir(&series, "Vol 1", &["001.webp"]);
     make_comic_dir(&series, "Vol 2", &["001.webp"]);
+    let unrelated_vol = make_comic_dir(
+        &library_root.join("UnrelatedSeries"),
+        "Vol 1",
+        &["001.webp"],
+    );
 
     let service = LibraryService::new(open_temp_library(root.path()));
     service
         .add_watched_folder(library_root.clone())
         .expect("add library root");
 
-    // 1. 模拟文件变更的父目录事件：新增页被重扫进所属系列
+    // 静默移除无关系列的图片，确认对 Vol 1 的局部 scan_paths 不会向上爬到监控根去 stat 整库
+    fs::remove_file(unrelated_vol.join("001.webp")).unwrap();
+
+    // 1. 模拟文件变更的父目录事件：新增页被重扫进所属系列，且不影响无关系列
     fs::write(vol1.join("002.webp"), b"img").unwrap();
     service
         .scan_paths(vec![vol1.clone()])
@@ -265,6 +462,15 @@ fn watcher_callback_scans_parent() {
         .find(|c| c.folder_path == path_str(&vol1))
         .expect("Vol 1");
     assert_eq!(v1.page_count, 2);
+    let unrelated = after_page
+        .comics
+        .iter()
+        .find(|c| c.folder_path == path_str(&unrelated_vol))
+        .expect("UnrelatedSeries Vol 1");
+    assert!(
+        !unrelated.is_missing,
+        "incremental scan_paths must scope affected_directories to changed dirs without climbing to watched root"
+    );
 
     // 写入手填元数据与阅读进度，验证同盘重命名目录级单路径事件也能递归发现子卷并保留手填数据
     {
@@ -289,16 +495,21 @@ fn watcher_callback_scans_parent() {
         .expect("scan renamed series dir recursively");
 
     let after_rename = service.snapshot().expect("snapshot after rename");
-    assert_eq!(after_rename.series.len(), 1);
-    assert_eq!(
-        after_rename.series[0].meta.series_path,
-        path_str(&renamed_series)
+    assert_eq!(after_rename.series.len(), 2);
+    assert!(
+        !after_rename
+            .series
+            .iter()
+            .any(|s| s.meta.series_path == path_str(&series)),
+        "old series path must be remapped"
     );
-    assert_eq!(
-        after_rename.series[0].meta.custom_title.as_deref(),
-        Some("保留系列名")
-    );
-    assert_eq!(after_rename.series[0].volumes.len(), 2);
+    let remapped = after_rename
+        .series
+        .iter()
+        .find(|s| s.meta.series_path == path_str(&renamed_series))
+        .expect("remapped series");
+    assert_eq!(remapped.meta.custom_title.as_deref(), Some("保留系列名"));
+    assert_eq!(remapped.volumes.len(), 2);
 
     let renamed_vol1 = renamed_series.join("Vol 1");
     let renamed_vol2 = renamed_series.join("Vol 2");
@@ -318,14 +529,14 @@ fn watcher_callback_scans_parent() {
         .expect("remapped Vol 2");
     assert!(!v2_renamed.is_missing);
 
-    // 3. 删除 Vol 2 后模拟目录事件，仅 Vol 2 标缺失，Vol 1 完好
+    // 3. 删除 Vol 2 后模拟目录事件，仅 Vol 2 标缺失，Vol 1 与无关系列不受影响
     fs::remove_dir_all(&renamed_vol2).unwrap();
     service
         .scan_paths(vec![renamed_vol2.clone()])
         .expect("scan deleted volume dir");
 
     let after_delete = service.snapshot().expect("snapshot after vol2 delete");
-    assert_eq!(after_delete.comics.len(), 2);
+    assert_eq!(after_delete.comics.len(), 3);
     assert!(
         after_delete
             .comics
@@ -339,6 +550,14 @@ fn watcher_callback_scans_parent() {
             .comics
             .iter()
             .find(|c| c.folder_path == path_str(&renamed_vol1))
+            .unwrap()
+            .is_missing
+    );
+    assert!(
+        !after_delete
+            .comics
+            .iter()
+            .find(|c| c.folder_path == path_str(&unrelated_vol))
             .unwrap()
             .is_missing
     );

@@ -270,7 +270,8 @@ fn run_scan_worker(
     watcher: Arc<WatcherService>,
     shutting_down: Arc<AtomicBool>,
 ) {
-    while let Ok(job) = rx.recv() {
+    let mut pending: Option<ScanJob> = None;
+    while let Some(job) = pending.take().or_else(|| rx.recv().ok()) {
         if shutting_down.load(Ordering::Acquire) {
             respond_shutdown(job);
             break;
@@ -285,21 +286,69 @@ fn run_scan_worker(
                 let _ = reply.send(result);
             }
             ScanJob::RefreshAll { reply } => {
-                let result = handle_refresh_all(&core);
-                let _ = reply.send(result);
-            }
-            ScanJob::ScanPaths { dirs, reply } => {
-                let result = handle_scan_paths(&core, &dirs);
-                match reply {
-                    Some(tx) => {
-                        let _ = tx.send(result);
-                    }
-                    None => {
-                        if let Err(error) = result {
-                            eprintln!("watcher scan_paths failed: {error}");
+                let mut replies = vec![reply];
+                let mut shutdown_seen = false;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        ScanJob::RefreshAll { reply } => replies.push(reply),
+                        ScanJob::Shutdown => {
+                            shutdown_seen = true;
+                            break;
+                        }
+                        other => {
+                            pending = Some(other);
+                            break;
                         }
                     }
                 }
+                if shutdown_seen || shutting_down.load(Ordering::Acquire) {
+                    send_all(replies, Err("library service is shutting down".to_string()));
+                    break;
+                }
+                let result = handle_refresh_all(&core);
+                send_all(replies, result);
+            }
+            ScanJob::ScanPaths { dirs, reply } => {
+                let mut merged_dirs = Vec::new();
+                let mut seen = HashSet::new();
+                merge_unique_dirs(&mut merged_dirs, &mut seen, dirs);
+                let mut replies = Vec::new();
+                let mut has_background_trigger = false;
+                match reply {
+                    Some(tx) => replies.push(tx),
+                    None => has_background_trigger = true,
+                }
+                let mut shutdown_seen = false;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        ScanJob::ScanPaths { dirs, reply } => {
+                            merge_unique_dirs(&mut merged_dirs, &mut seen, dirs);
+                            match reply {
+                                Some(tx) => replies.push(tx),
+                                None => has_background_trigger = true,
+                            }
+                        }
+                        ScanJob::Shutdown => {
+                            shutdown_seen = true;
+                            break;
+                        }
+                        other => {
+                            pending = Some(other);
+                            break;
+                        }
+                    }
+                }
+                if shutdown_seen || shutting_down.load(Ordering::Acquire) {
+                    send_all(replies, Err("library service is shutting down".to_string()));
+                    break;
+                }
+                let result = handle_scan_paths(&core, &merged_dirs);
+                if let Err(ref error) = result
+                    && has_background_trigger
+                {
+                    eprintln!("watcher scan_paths failed: {error}");
+                }
+                send_all(replies, result);
             }
             ScanJob::SyncWatcher { reply } => {
                 let result = handle_sync_watcher(&core, &watcher, &shutting_down);
@@ -308,6 +357,21 @@ fn run_scan_worker(
             #[cfg(test)]
             ScanJob::Custom(task) => task(),
             ScanJob::Shutdown => break,
+        }
+    }
+}
+
+fn send_all(replies: Vec<ReplySender>, result: Result<(), String>) {
+    for tx in replies {
+        let _ = tx.send(result.clone());
+    }
+}
+
+fn merge_unique_dirs(target: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, dirs: Vec<PathBuf>) {
+    for dir in dirs {
+        let key = resolve_path(&dir.to_string_lossy());
+        if seen.insert(key) {
+            target.push(dir);
         }
     }
 }
@@ -362,6 +426,10 @@ fn handle_add_watched_folder(
     shutting_down: &AtomicBool,
     path: PathBuf,
 ) -> Result<(), String> {
+    if !fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+        return Err(format!("监控路径不是有效文件夹：{}", path.display()));
+    }
+
     let roots = {
         let conn = core.lock_db();
         db_add_watched_folder(&conn, &path).map_err(|error| error.to_string())?;
@@ -445,7 +513,8 @@ fn handle_scan_paths(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), String>
     Ok(())
 }
 
-/// 收集变更目录及其在监控根范围内的所有祖先目录，供 `apply_scan` 标记缺失卷。
+/// 规范化并去重落在监控根范围内的变更目录，供 `apply_scan` 仅检查这些子树下的缺失卷；
+/// 绝不向上爬到监控根，避免单次增量事件在持有 DB 锁的事务内 `stat` 整库。
 fn collect_affected_dirs(dirs: &[PathBuf], watched_roots: &[PathBuf]) -> Vec<PathBuf> {
     let roots: Vec<PathBuf> = watched_roots
         .iter()
@@ -457,15 +526,9 @@ fn collect_affected_dirs(dirs: &[PathBuf], watched_roots: &[PathBuf]) -> Vec<Pat
 
     let mut affected: HashSet<PathBuf> = HashSet::new();
     for dir in dirs {
-        let mut cur = resolve_path(&dir.to_string_lossy());
-        while roots.iter().any(|root| is_inside_or_equal(&cur, root)) {
-            affected.insert(cur.clone());
-            match cur.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
-                    cur = parent.to_path_buf();
-                }
-                _ => break,
-            }
+        let resolved = resolve_path(&dir.to_string_lossy());
+        if roots.iter().any(|root| is_inside_or_equal(&resolved, root)) {
+            affected.insert(resolved);
         }
     }
 
@@ -552,6 +615,7 @@ fn is_inside_or_equal(path: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::library::create_schema;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -633,13 +697,106 @@ mod tests {
     }
 
     #[test]
-    fn collect_affected_dirs_stops_at_watched_roots_and_ignores_outside_paths() {
+    fn collect_affected_dirs_keeps_only_normalized_changed_dirs_within_roots() {
         let root = PathBuf::from("/lib/comics");
         let vol = root.join("Series").join("Vol 1");
+        let vol_dup = PathBuf::from("/lib/comics/Series/./Vol 1/");
         let outside = PathBuf::from("/other/Series");
 
-        let affected = collect_affected_dirs(&[vol.clone(), outside], std::slice::from_ref(&root));
-        assert_eq!(affected, vec![root.clone(), root.join("Series"), vol]);
+        let affected = collect_affected_dirs(
+            &[vol.clone(), vol_dup, outside],
+            std::slice::from_ref(&root),
+        );
+        // 仅保留去重规范化后的变更目录本身，绝不向上爬到 Series 或监控根。
+        assert_eq!(affected, vec![vol]);
+    }
+
+    #[test]
+    fn coalesced_batch_preserves_subsequent_non_matching_job_in_pending_slot() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("library");
+        let vol_a = root.join("SeriesA").join("Vol 1");
+        let vol_b = root.join("SeriesB").join("Vol 1");
+        fs::create_dir_all(&vol_a).unwrap();
+        fs::create_dir_all(&vol_b).unwrap();
+        fs::write(vol_a.join("001.webp"), b"x").unwrap();
+        fs::write(vol_b.join("001.webp"), b"x").unwrap();
+
+        let service = LibraryService::new(memory_library());
+        service.add_watched_folder(root.clone()).unwrap();
+
+        let emit_count = Arc::new(AtomicUsize::new(0));
+        let emit_cb = Arc::clone(&emit_count);
+        service.set_on_change(move |_| {
+            emit_cb.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        service
+            .queue_tx
+            .send(ScanJob::Custom(Box::new(move || {
+                let _ = started_tx.send(());
+                let _ = gate_rx.recv();
+            })))
+            .unwrap();
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("custom gate started");
+
+        fs::write(vol_a.join("002.webp"), b"x").unwrap();
+        fs::write(vol_b.join("002.webp"), b"x").unwrap();
+
+        // 在工作线程暂停时顺序排入：ScanPaths(A) + ScanPaths(B) + RefreshAll + RefreshAll + Custom(done)
+        let (r1_tx, r1_rx) = mpsc::sync_channel(1);
+        let (r2_tx, r2_rx) = mpsc::sync_channel(1);
+        let (rf1_tx, rf1_rx) = mpsc::sync_channel(1);
+        let (rf2_tx, rf2_rx) = mpsc::sync_channel(1);
+        let (done_tx, done_rx) = mpsc::channel();
+
+        service
+            .queue_tx
+            .send(ScanJob::ScanPaths {
+                dirs: vec![vol_a.clone()],
+                reply: Some(r1_tx),
+            })
+            .unwrap();
+        service
+            .queue_tx
+            .send(ScanJob::ScanPaths {
+                dirs: vec![vol_b.clone()],
+                reply: Some(r2_tx),
+            })
+            .unwrap();
+        service
+            .queue_tx
+            .send(ScanJob::RefreshAll { reply: rf1_tx })
+            .unwrap();
+        service
+            .queue_tx
+            .send(ScanJob::RefreshAll { reply: rf2_tx })
+            .unwrap();
+        service
+            .queue_tx
+            .send(ScanJob::Custom(Box::new(move || {
+                let _ = done_tx.send(());
+            })))
+            .unwrap();
+
+        gate_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("all jobs drained");
+
+        r1_rx.recv().unwrap().unwrap();
+        r2_rx.recv().unwrap().unwrap();
+        rf1_rx.recv().unwrap().unwrap();
+        rf2_rx.recv().unwrap().unwrap();
+
+        // 2 个连续 ScanPaths 合并为 1 次推送 + 2 个连续 RefreshAll 折叠为 1 次推送 = 2 次
+        assert_eq!(emit_count.load(Ordering::SeqCst), 2);
+        let snap = service.snapshot().unwrap();
+        assert!(snap.comics.iter().all(|c| c.page_count == 2));
     }
 
     #[test]
