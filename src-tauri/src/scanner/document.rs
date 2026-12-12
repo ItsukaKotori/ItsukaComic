@@ -31,6 +31,7 @@ pub const MAX_IMAGE_DIMENSION: u32 = 16383;
 /// 解压 XMP 或 EPUB 文本条目时的内存上限，避免恶意压缩炸弹耗尽内存。
 const MAX_XMP_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EPUB_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EPUB_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// 对应 JS `encodeURIComponent` 的不编码字符集：字母数字及 `- _ . ! ~ * ' ( )`。
 const JS_ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -501,15 +502,44 @@ struct EpubPackage {
     metadata: VolumeMetadata,
 }
 
+#[derive(Debug, Clone)]
+struct ParsedSpineMarkup {
+    image_path: Option<String>,
+    image_count: usize,
+    text_utf16_len: usize,
+}
+
 #[derive(Debug)]
 struct SpineContent {
     spine_index: usize,
     image_path: Option<String>,
     image_count: usize,
-    text: String,
+    text_utf16_len: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EpubReadBudget {
+    max_entry_bytes: u64,
+    remaining_total_bytes: u64,
+}
+
+impl EpubReadBudget {
+    fn new(max_entry_bytes: u64, max_total_bytes: u64) -> Self {
+        Self {
+            max_entry_bytes,
+            remaining_total_bytes: max_total_bytes,
+        }
+    }
 }
 
 fn inspect_epub(path: &Path) -> DocumentScan {
+    inspect_epub_with_budget(
+        path,
+        EpubReadBudget::new(MAX_EPUB_TEXT_BYTES, MAX_EPUB_TOTAL_BYTES),
+    )
+}
+
+fn inspect_epub_with_budget(path: &Path, mut budget: EpubReadBudget) -> DocumentScan {
     let Ok(file) = File::open(path) else {
         return empty_scan("epub", "epub-invalid");
     };
@@ -518,7 +548,7 @@ fn inspect_epub(path: &Path) -> DocumentScan {
     };
 
     let entry_index = index_zip_entries(&archive);
-    let Ok(pkg) = read_epub_package(&mut archive, &entry_index) else {
+    let Ok(pkg) = read_epub_package(&mut archive, &entry_index, &mut budget) else {
         return empty_scan("epub", "epub-invalid");
     };
 
@@ -529,6 +559,7 @@ fn inspect_epub(path: &Path) -> DocumentScan {
         return empty_scan("epub", "epub-empty");
     }
 
+    let mut parsed_cache: HashMap<String, ParsedSpineMarkup> = HashMap::new();
     let mut contents = Vec::with_capacity(pkg.spine.len());
     for spine_item in &pkg.spine {
         if spine_item.item.media_type.starts_with("image/") {
@@ -536,22 +567,39 @@ fn inspect_epub(path: &Path) -> DocumentScan {
                 spine_index: spine_item.index,
                 image_path: Some(spine_item.item.path.clone()),
                 image_count: 1,
-                text: String::new(),
+                text_utf16_len: 0,
             });
             continue;
         }
-        let Ok(entry_bytes) = read_zip_entry(&mut archive, &entry_index, &spine_item.item.path)
-        else {
-            return empty_scan("epub", "epub-invalid");
+        let cache_key = normalize_entry_path(&spine_item.item.path);
+        let parsed = if let Some(cached) = parsed_cache.get(&cache_key) {
+            cached.clone()
+        } else {
+            let Ok(entry_bytes) = read_zip_entry(
+                &mut archive,
+                &entry_index,
+                &spine_item.item.path,
+                &mut budget,
+            ) else {
+                return empty_scan("epub", "epub-invalid");
+            };
+            let markup = entry_bytes
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            let parsed = parse_spine_markup(&spine_item.item.path, &markup);
+            parsed_cache.insert(cache_key, parsed.clone());
+            parsed
         };
-        let markup = entry_bytes
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        contents.push(read_spine_markup(spine_item, &markup));
+        contents.push(SpineContent {
+            spine_index: spine_item.index,
+            image_path: parsed.image_path,
+            image_count: parsed.image_count,
+            text_utf16_len: parsed.text_utf16_len,
+        });
     }
 
     let has_images = contents.iter().any(|c| c.image_path.is_some());
-    let has_text = contents.iter().any(|c| !c.text.is_empty());
+    let has_text = contents.iter().any(|c| c.text_utf16_len > 0);
     if !has_images && !has_text {
         return empty_scan("epub", "epub-empty");
     }
@@ -588,14 +636,12 @@ fn inspect_epub(path: &Path) -> DocumentScan {
     let outside_has_substantial_text = contents[..first_image]
         .iter()
         .chain(&contents[last_image + 1..])
-        .any(|c| c.text.encode_utf16().count() > TEXT_OVERLAY_LIMIT);
+        .any(|c| c.text_utf16_len > TEXT_OVERLAY_LIMIT);
 
     let image_only = !outside_has_substantial_text
         && !retained.is_empty()
         && retained.iter().all(|c| {
-            c.image_path.is_some()
-                && c.image_count == 1
-                && c.text.encode_utf16().count() <= TEXT_OVERLAY_LIMIT
+            c.image_path.is_some() && c.image_count == 1 && c.text_utf16_len <= TEXT_OVERLAY_LIMIT
         });
 
     if image_only {
@@ -638,31 +684,40 @@ fn index_zip_entries(archive: &ZipArchive<File>) -> HashMap<String, usize> {
     map
 }
 
-/// 读取 zip 中指定规范化路径的条目；条目不存在返回 `Ok(None)`，解密/解压失败返回 `Err(())`。
+/// 读取 zip 中指定规范化路径的条目；条目不存在返回 `Ok(None)`，解密/解压失败或超出单条/总量上限返回 `Err(())`。
 fn read_zip_entry(
     archive: &mut ZipArchive<File>,
     entry_index: &HashMap<String, usize>,
     entry_path: &str,
+    budget: &mut EpubReadBudget,
 ) -> Result<Option<Vec<u8>>, ()> {
     let key = normalize_entry_path(entry_path);
     let Some(&idx) = entry_index.get(&key) else {
         return Ok(None);
     };
     let entry = archive.by_index(idx).map_err(|_| ())?;
+    let allowed = budget.max_entry_bytes.min(budget.remaining_total_bytes);
     let mut buf = Vec::new();
     entry
-        .take(MAX_EPUB_TEXT_BYTES)
+        .take(allowed.saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|_| ())?;
+    if (buf.len() as u64) > allowed {
+        return Err(());
+    }
+    budget.remaining_total_bytes = budget
+        .remaining_total_bytes
+        .saturating_sub(buf.len() as u64);
     Ok(Some(buf))
 }
 
 fn read_epub_package(
     archive: &mut ZipArchive<File>,
     entry_index: &HashMap<String, usize>,
+    budget: &mut EpubReadBudget,
 ) -> Result<EpubPackage, ()> {
     let container_bytes =
-        read_zip_entry(archive, entry_index, "META-INF/container.xml")?.ok_or(())?;
+        read_zip_entry(archive, entry_index, "META-INF/container.xml", budget)?.ok_or(())?;
     let container_xml = String::from_utf8_lossy(&container_bytes);
     let opf_path = parse_container_opf_path(&container_xml).ok_or(())?;
     let opf_key = normalize_entry_path(&opf_path);
@@ -670,7 +725,7 @@ fn read_epub_package(
         return Err(());
     }
 
-    let opf_bytes = read_zip_entry(archive, entry_index, &opf_key)?.ok_or(())?;
+    let opf_bytes = read_zip_entry(archive, entry_index, &opf_key, budget)?.ok_or(())?;
     let opf_xml = String::from_utf8_lossy(&opf_bytes);
     let opf_dir = match posix_dirname(&opf_path) {
         "." => "",
@@ -678,7 +733,7 @@ fn read_epub_package(
     };
 
     let parsed = parse_opf(&opf_xml, opf_dir).ok_or(())?;
-    let encryption_bytes = read_zip_entry(archive, entry_index, "META-INF/encryption.xml")?;
+    let encryption_bytes = read_zip_entry(archive, entry_index, "META-INF/encryption.xml", budget)?;
     let content_encrypted = encryption_bytes.is_some_and(|bytes| {
         let xml = String::from_utf8_lossy(&bytes);
         has_content_encryption(&xml, &parsed.manifest)
@@ -1025,6 +1080,7 @@ fn has_content_encryption(xml: &str, manifest: &[EpubManifestItem]) -> bool {
     let xml = xml.strip_prefix('\u{FEFF}').unwrap_or(xml);
     let mut reader = Reader::from_str(xml);
 
+    let mut depth: usize = 0;
     let mut in_encrypted_data = false;
     let mut algorithm = String::new();
     let mut uri = String::new();
@@ -1032,9 +1088,13 @@ fn has_content_encryption(xml: &str, manifest: &[EpubManifestItem]) -> bool {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
+                depth += 1;
                 let name = e.name();
                 let local = local_name(name.as_ref());
                 if local.eq_ignore_ascii_case("EncryptedData") {
+                    if in_encrypted_data {
+                        return true;
+                    }
                     in_encrypted_data = true;
                     algorithm.clear();
                     uri.clear();
@@ -1060,6 +1120,10 @@ fn has_content_encryption(xml: &str, manifest: &[EpubManifestItem]) -> bool {
                         return true;
                     }
                 }
+                let Some(next_depth) = depth.checked_sub(1) else {
+                    return true;
+                };
+                depth = next_depth;
             }
             Ok(Event::Eof) => break,
             Err(_) => return true,
@@ -1067,7 +1131,7 @@ fn has_content_encryption(xml: &str, manifest: &[EpubManifestItem]) -> bool {
         }
     }
 
-    false
+    in_encrypted_data || depth != 0
 }
 
 fn capture_encryption_attrs(
@@ -1114,19 +1178,18 @@ fn is_font_media_type(media_type: &str) -> bool {
         || lower == "application/font-sfnt"
 }
 
-fn read_spine_markup(spine_item: &EpubSpineItem, markup: &str) -> SpineContent {
+fn parse_spine_markup(item_path: &str, markup: &str) -> ParsedSpineMarkup {
     let hrefs = extract_image_hrefs(markup);
-    let base_dir = posix_dirname(&spine_item.item.path);
+    let base_dir = posix_dirname(item_path);
     let image_path = hrefs
         .first()
         .map(|href| resolve_epub_path(base_dir, href))
         .filter(|resolved| !resolved.is_empty());
 
-    SpineContent {
-        spine_index: spine_item.index,
+    ParsedSpineMarkup {
         image_path,
         image_count: hrefs.len(),
-        text: visible_text(markup),
+        text_utf16_len: visible_text(markup).encode_utf16().count(),
     }
 }
 
@@ -1424,9 +1487,8 @@ fn strip_html_blocks(input: &str, tag: &str) -> String {
             continue;
         }
         let Some(rel_close) = find_ascii_case_insensitive(&input[after_name..], &close_tag) else {
-            out.push_str(&input[pos..after_name]);
-            pos = after_name;
-            continue;
+            out.push_str(&input[pos..]);
+            break;
         };
         out.push_str(&input[pos..open_idx]);
         out.push(' ');
@@ -1491,17 +1553,28 @@ fn decode_html_entities(input: &str) -> String {
         let amp = pos + rel_amp;
         out.push_str(&input[pos..amp]);
         let rest = &input[amp + 1..];
-        let Some(semi) = rest.find(';') else {
-            out.push_str(&input[amp..]);
-            break;
-        };
-        let entity = &rest[..semi];
-        if let Some(decoded) = decode_single_entity(entity) {
-            out.push_str(&decoded);
-            pos = amp + 1 + semi + 1;
+        let rest_bytes = rest.as_bytes();
+        let mut scan = 0;
+        while scan < rest_bytes.len() {
+            let b = rest_bytes[scan];
+            if (scan == 0 && b == b'#') || b.is_ascii_alphanumeric() {
+                scan += 1;
+            } else {
+                break;
+            }
+        }
+        if scan > 0 && rest_bytes.get(scan) == Some(&b';') {
+            let entity = &rest[..scan];
+            if let Some(decoded) = decode_single_entity(entity) {
+                out.push_str(&decoded);
+            } else {
+                out.push_str(&input[amp..amp + 1 + scan + 1]);
+            }
+            pos = amp + 1 + scan + 1;
         } else {
-            out.push('&');
-            pos = amp + 1;
+            // `rest[..scan]` 内不含 `&`，可一次输出并跳过，避免回退造成 O(n²)。
+            out.push_str(&input[amp..amp + 1 + scan]);
+            pos = amp + 1 + scan;
         }
     }
     out
@@ -1912,5 +1985,204 @@ mod tests {
         let raw = path.to_string_lossy();
         assert_eq!(scan.epub_mode.as_deref(), Some("images"));
         assert_eq!(scan.cover_path, Some(epub_page_ref(&raw, 0)));
+    }
+
+    #[test]
+    fn epub_oversized_entry_is_rejected_not_truncated() {
+        let opf = br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata/>
+  <manifest>
+    <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="p1"/></spine>
+</package>"#;
+
+        // 1. 精确边界：正好等于单条上限时允许，多 1 字节必须判为 epub-invalid（不静默截断）
+        let body_1024 = format!(
+            "<html><body><p>{}</p></body></html>",
+            "a".repeat(1024 - "<html><body><p></p></body></html>".len())
+        );
+        assert_eq!(body_1024.len(), 1024);
+        let (_dir_ok, path_ok) = write_test_epub(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/p1.xhtml", body_1024.as_bytes()),
+        ]);
+        let ok_scan = inspect_epub_with_budget(&path_ok, EpubReadBudget::new(1024, 65536));
+        assert_eq!(ok_scan.issue, None);
+        assert_eq!(ok_scan.epub_mode.as_deref(), Some("reflowable"));
+
+        let over_scan = inspect_epub_with_budget(&path_ok, EpubReadBudget::new(1023, 65536));
+        assert_eq!(over_scan.issue.as_deref(), Some("epub-invalid"));
+        assert_eq!(over_scan.page_count, 0);
+
+        // 2. 真实默认上限：超过 MAX_EPUB_TEXT_BYTES（16 MiB）的高压缩条目被拒绝
+        let mut bomb = Vec::with_capacity(MAX_EPUB_TEXT_BYTES as usize + 1);
+        bomb.extend_from_slice(b"<html><body><p>");
+        bomb.resize(MAX_EPUB_TEXT_BYTES as usize + 1, b'x');
+        let (_dir_bomb, path_bomb) = write_test_epub(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/p1.xhtml", &bomb),
+        ]);
+        let bomb_scan = inspect_document(&path_bomb);
+        assert_eq!(bomb_scan.issue.as_deref(), Some("epub-invalid"));
+        assert_eq!(bomb_scan.page_count, 0);
+    }
+
+    #[test]
+    fn epub_repeated_spine_entry_is_decompressed_once() {
+        let mut spine_refs = String::new();
+        for _ in 0..10 {
+            spine_refs.push_str("<itemref idref=\"p1\"/>");
+        }
+        let opf = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata/>
+  <manifest>
+    <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>{spine_refs}</spine>
+</package>"#
+        );
+        // 2048 字节页面重复挂入 spine 10 次；若不按路径去重，10 次解压将消耗 > 20 KiB，远超 4 KiB 总预算。
+        let padding = " ".repeat(2048 - "<html><body><img src=\"1.png\"/></body></html>".len());
+        let page = format!("<html><body><img src=\"1.png\"/>{padding}</body></html>");
+        assert_eq!(page.len(), 2048);
+
+        let (_dir, path) = write_test_epub(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/p1.xhtml", page.as_bytes()),
+        ]);
+
+        // 总预算 4096：够读 container + opf + 一次 p1.xhtml（共约 2.8 KiB），但绝不够读两次 p1.xhtml（> 4.8 KiB）
+        let scan = inspect_epub_with_budget(&path, EpubReadBudget::new(4096, 4096));
+        let raw = path.to_string_lossy();
+        assert_eq!(scan.issue, None);
+        assert_eq!(scan.epub_mode.as_deref(), Some("images"));
+        assert_eq!(scan.page_count, 10);
+        assert_eq!(scan.page_refs.len(), 10);
+        assert_eq!(scan.page_refs[0], epub_page_ref(&raw, 0));
+        assert_eq!(scan.page_refs[9], epub_page_ref(&raw, 9));
+    }
+
+    #[test]
+    fn epub_aggregate_decompressed_budget_rejects_oversized_archive() {
+        let opf = br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata/>
+  <manifest>
+    <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c4" href="c4.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/><itemref idref="c4"/>
+  </spine>
+</package>"#;
+        let chapter = format!("<html><body><p>{}</p></body></html>", "a".repeat(600));
+        let (_dir, path) = write_test_epub(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/c1.xhtml", chapter.as_bytes()),
+            ("OEBPS/c2.xhtml", chapter.as_bytes()),
+            ("OEBPS/c3.xhtml", chapter.as_bytes()),
+            ("OEBPS/c4.xhtml", chapter.as_bytes()),
+        ]);
+
+        // 单条都小于 1024，但 4 条 + container/opf 合计超过 2200 → 触发总量上限
+        let rejected = inspect_epub_with_budget(&path, EpubReadBudget::new(1024, 2200));
+        assert_eq!(rejected.issue.as_deref(), Some("epub-invalid"));
+        assert_eq!(rejected.page_count, 0);
+
+        // 放宽总预算后同一文件可正常扫描
+        let accepted = inspect_epub_with_budget(&path, EpubReadBudget::new(1024, 16384));
+        assert_eq!(accepted.issue, None);
+        assert_eq!(accepted.page_count, 4);
+    }
+
+    #[test]
+    fn epub_truncated_encryption_xml_fails_closed_as_drm() {
+        let opf = br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata/>
+  <manifest>
+    <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="p1"/></spine>
+</package>"#;
+
+        for truncated in [
+            // 在 EncryptedData 内部截断（内容加密未闭合）
+            br#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc"/>"#
+                .as_slice(),
+            // 即使算法看似字体混淆，XML 未闭合也必须 fail-closed
+            br#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>"#
+                .as_slice(),
+            // 根元素未闭合（EOF 时 depth != 0）
+            br#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">"#.as_slice(),
+        ] {
+            let (_dir, path) = write_test_epub(&[
+                ("mimetype", b"application/epub+zip"),
+                ("META-INF/container.xml", CONTAINER),
+                ("META-INF/encryption.xml", truncated),
+                ("OEBPS/content.opf", opf),
+                (
+                    "OEBPS/p1.xhtml",
+                    b"<html><body><img src=\"1.png\"/></body></html>",
+                ),
+            ]);
+            let scan = inspect_document(&path);
+            assert_eq!(scan.issue.as_deref(), Some("epub-drm"));
+            assert_eq!(scan.page_count, 0);
+            assert!(scan.page_refs.is_empty());
+        }
+    }
+
+    #[test]
+    fn html_helpers_stay_linear_on_unclosed_blocks_and_ampersand_runs() {
+        use std::time::{Duration, Instant};
+
+        // 40,000 个未闭合 <head>：若为 O(n²) 在 debug 下会耗时数秒，线性实现仅需几毫秒
+        let mut unclosed_heads = "<head>".repeat(40_000);
+        unclosed_heads.push_str("<p>ok</p>");
+        let start_blocks = Instant::now();
+        let text = visible_text(&unclosed_heads);
+        let blocks_elapsed = start_blocks.elapsed();
+        assert_eq!(text, "ok");
+        assert!(
+            blocks_elapsed < Duration::from_secs(1),
+            "strip_html_blocks took {blocks_elapsed:?}, expected linear time"
+        );
+
+        // 100,000 个连续 `&` 末尾带 `;` 以及混合实体：若为 O(n²) 会严重退化
+        let mut amp_flood = "&".repeat(100_000);
+        amp_flood.push(';');
+        let start_amps = Instant::now();
+        let decoded_flood = decode_html_entities(&amp_flood);
+        let amps_elapsed = start_amps.elapsed();
+        assert_eq!(decoded_flood, amp_flood);
+        assert!(
+            amps_elapsed < Duration::from_secs(1),
+            "decode_html_entities took {amps_elapsed:?}, expected linear time"
+        );
+
+        let mixed = format!("{}&amp;&lt;ok&gt;&unknown; &&amp;", "&a ".repeat(50_000));
+        let start_mixed = Instant::now();
+        let decoded_mixed = decode_html_entities(&mixed);
+        let mixed_elapsed = start_mixed.elapsed();
+        assert!(decoded_mixed.ends_with("&<ok>&unknown; &&"));
+        assert!(
+            mixed_elapsed < Duration::from_secs(1),
+            "decode_html_entities(mixed) took {mixed_elapsed:?}, expected linear time"
+        );
     }
 }
