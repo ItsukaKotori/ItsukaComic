@@ -6,6 +6,7 @@ pub mod library;
 pub mod paths;
 pub mod scanner;
 pub mod state;
+pub mod watcher;
 
 use state::AppState;
 
