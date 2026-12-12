@@ -5,6 +5,7 @@ pub mod error;
 pub mod first_run;
 pub mod legacy;
 pub mod local_storage;
+pub mod metadata;
 pub mod migrate;
 pub mod natural_sort;
 pub mod open;
@@ -18,6 +19,10 @@ pub use error::LibraryError;
 pub use first_run::{FirstRunReport, LocalStorageMigration, run_first_run};
 pub use legacy::import_legacy_json;
 pub use local_storage::{decode_local_storage_entry, migrate_local_storage};
+pub use metadata::{
+    ComicMetadata, SeriesMetadataDetail, SeriesMetadataUpdate, get_series_metadata,
+    reorder_volumes, update_comic, update_series,
+};
 pub use migrate::{
     assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, migrate_v6_to_v7,

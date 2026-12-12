@@ -443,7 +443,7 @@ impl Drop for ImmediateTxGuard<'_> {
 }
 
 /// `BEGIN IMMEDIATE` 事务包装器；执行体或 `COMMIT`（含延迟外键检查）任一出错或 panic 展开都回滚。
-fn with_immediate_tx<T>(
+pub(crate) fn with_immediate_tx<T>(
     conn: &mut Connection,
     body: impl FnOnce(&Connection) -> Result<T, LibraryError>,
 ) -> Result<T, LibraryError> {
@@ -682,7 +682,7 @@ fn delete_empty_series_under(
     Ok(())
 }
 
-fn resolve_tag_ids(conn: &Connection, names: &[String]) -> rusqlite::Result<Vec<i64>> {
+pub(crate) fn resolve_tag_ids(conn: &Connection, names: &[String]) -> rusqlite::Result<Vec<i64>> {
     let mut insert =
         conn.prepare("INSERT INTO tags(name) VALUES (?1) ON CONFLICT(name) DO NOTHING")?;
     let mut find = conn.prepare("SELECT id FROM tags WHERE name = ?1")?;
@@ -695,7 +695,7 @@ fn resolve_tag_ids(conn: &Connection, names: &[String]) -> rusqlite::Result<Vec<
     Ok(ids)
 }
 
-fn replace_series_tags(
+pub(crate) fn replace_series_tags(
     conn: &Connection,
     series_path: &str,
     source: &str,
