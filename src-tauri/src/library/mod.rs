@@ -1,8 +1,10 @@
 //! 书库数据层:SQLite 打开、schema 版本与迁移。
 
+pub mod bookmarks;
 pub mod collation;
 pub mod error;
 pub mod first_run;
+pub mod hidden;
 pub mod legacy;
 pub mod local_storage;
 pub mod metadata;
@@ -14,9 +16,16 @@ pub mod schema;
 pub mod settings;
 pub mod snapshot;
 
+pub use bookmarks::{
+    Bookmark, ComicPageState, get_bookmarks, get_page_state, save_progress, toggle_bookmark,
+};
 pub use collation::compare_paths;
 pub use error::LibraryError;
 pub use first_run::{FirstRunReport, LocalStorageMigration, run_first_run};
+pub use hidden::{
+    HiddenPage, PageVisibilityResult, get_hidden_pages, hide_pages, restore_all_hidden_pages,
+    restore_pages,
+};
 pub use legacy::import_legacy_json;
 pub use local_storage::{decode_local_storage_entry, migrate_local_storage};
 pub use metadata::{

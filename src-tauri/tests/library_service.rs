@@ -747,7 +747,8 @@ fn volume_rename_is_single_row_and_missing_old() {
     assert!(old_row.is_missing);
     assert_eq!(old_row.custom_title.as_deref(), Some("第一卷手填名"));
     assert_eq!(old_row.author, "手填作者");
-    assert_eq!(old_row.last_page_index, 1);
+    // Plan 3: snapshot 折算隐藏页可见值。
+    assert_eq!(old_row.last_page_index, 0);
     assert!((old_row.progress - 0.5).abs() < f64::EPSILON);
     assert_eq!(
         old_row.last_read_at.as_deref(),

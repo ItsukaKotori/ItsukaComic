@@ -925,7 +925,7 @@ fn raw_index_for_visible(
     0
 }
 
-fn page_step_progress(index: usize, total: usize) -> f64 {
+pub(crate) fn page_step_progress(index: usize, total: usize) -> f64 {
     if total == 0 {
         return 0.0;
     }
@@ -935,7 +935,7 @@ fn page_step_progress(index: usize, total: usize) -> f64 {
     index.min(total - 1) as f64 / (total - 1) as f64
 }
 
-fn is_finished_at(end_index: usize, page_count: usize, progress: f64) -> bool {
+pub(crate) fn is_finished_at(end_index: usize, page_count: usize, progress: f64) -> bool {
     page_count > 0 && end_index >= page_count - 1 && progress >= 0.99
 }
 
@@ -1270,7 +1270,8 @@ mod tests {
             .find(|c| c.folder_path == new_vol2_str)
             .expect("omitted volume moved to expected path");
         assert!(moved_vol2.is_missing);
-        assert_eq!(moved_vol2.last_page_index, 1);
+        // Plan 3 snapshot 折算隐藏页可见值：隐藏页被过滤后 last_page_index 从 1 变为 0。
+        assert_eq!(moved_vol2.last_page_index, 0);
         assert!((moved_vol2.progress - 0.7).abs() < f64::EPSILON);
 
         let moved_hidden: Vec<String> = {
@@ -1306,7 +1307,8 @@ mod tests {
             .find(|c| c.folder_path == new_vol2_str)
             .unwrap();
         assert!(!adopted.is_missing);
-        assert_eq!(adopted.last_page_index, 1);
+        // 隐藏页仍在；快照折算可见值后 last_page_index 为 0。
+        assert_eq!(adopted.last_page_index, 0);
         assert!((adopted.progress - 0.7).abs() < f64::EPSILON);
     }
 

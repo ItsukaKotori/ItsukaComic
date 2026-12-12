@@ -10,6 +10,9 @@ use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 
 use super::collation::compare_paths;
+use super::hidden::{
+    load_hidden_pages, load_page_refs, visible_index_for_raw, visible_page_count, visible_page_refs,
+};
 use super::natural_sort::natural_compare;
 
 /// 书架快照使用的卷摘要,不携带全部页路径。
@@ -79,8 +82,16 @@ pub fn get_snapshot(conn: &Connection) -> rusqlite::Result<LibrarySnapshot> {
     let series_rows = load_series(conn)?;
     let mut tags_by_series = load_effective_tags_by_series(conn)?;
 
-    let summaries: Vec<ComicSummary> = comics.iter().map(ComicRow::summary).collect();
-    // Plan 2: hidden-page visible values
+    let hidden_counts = load_hidden_counts(conn)?;
+    let visible_by_volume: HashMap<String, VisibleSummary> = comics
+        .iter()
+        .filter(|row| hidden_counts.get(&row.folder_path).copied().unwrap_or(0) > 0)
+        .map(|row| (row.folder_path.clone(), visible_summary(conn, row)))
+        .collect();
+    let summaries: Vec<ComicSummary> = comics
+        .iter()
+        .map(|row| row.summary(visible_by_volume.get(&row.folder_path)))
+        .collect();
 
     let mut by_series: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, comic) in comics.iter().enumerate() {
@@ -103,7 +114,6 @@ pub fn get_snapshot(conn: &Connection) -> rusqlite::Result<LibrarySnapshot> {
                 .then_with(|| natural_compare(&left.title, &right.title))
                 .then_with(|| compare_paths(&left.folder_path, &right.folder_path))
         });
-        // Plan 2: hidden-page visible values
         let volumes = indices
             .into_iter()
             .map(|index| summaries[index].clone())
@@ -143,9 +153,50 @@ struct ComicRow {
     sort_order: i64,
 }
 
+struct VisibleSummary {
+    page_count: i64,
+    last_page_index: i64,
+    cover_path: Option<String>,
+}
+
+fn load_hidden_counts(conn: &Connection) -> rusqlite::Result<HashMap<String, i64>> {
+    let mut select =
+        conn.prepare("SELECT volume_path, COUNT(*) FROM hidden_pages GROUP BY volume_path")?;
+    let rows = select.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+fn visible_summary(conn: &Connection, row: &ComicRow) -> VisibleSummary {
+    let pages = load_page_refs(conn, &row.folder_path);
+    let (hidden, _) = load_hidden_pages(conn, &row.folder_path);
+    if pages.is_empty() {
+        return VisibleSummary {
+            page_count: row.page_count,
+            last_page_index: row.last_page_index,
+            cover_path: row.cover_path.clone(),
+        };
+    }
+    let visible = visible_page_refs(&pages, &hidden);
+    VisibleSummary {
+        page_count: visible_page_count(&pages, &hidden) as i64,
+        last_page_index: visible_index_for_raw(&pages, &hidden, row.last_page_index),
+        cover_path: if row
+            .cover_path
+            .as_ref()
+            .is_some_and(|cover| hidden.contains(cover))
+        {
+            visible.first().cloned()
+        } else {
+            row.cover_path.clone()
+        },
+    }
+}
+
 impl ComicRow {
-    /// `rowToSummary`,不折算隐藏页可见值。
-    fn summary(&self) -> ComicSummary {
+    /// `rowToSummary`,有隐藏页时折算可见值。
+    fn summary(&self, visible: Option<&VisibleSummary>) -> ComicSummary {
         ComicSummary {
             folder_path: self.folder_path.clone(),
             series_path: self.series_path.clone(),
@@ -155,9 +206,11 @@ impl ComicRow {
             kind: self.kind.clone(),
             epub_mode: self.epub_mode.clone(),
             issue: self.issue.clone(),
-            cover_path: self.cover_path.clone(),
-            page_count: self.page_count,
-            last_page_index: self.last_page_index,
+            cover_path: visible
+                .map(|value| value.cover_path.clone())
+                .unwrap_or_else(|| self.cover_path.clone()),
+            page_count: visible.map_or(self.page_count, |value| value.page_count),
+            last_page_index: visible.map_or(self.last_page_index, |value| value.last_page_index),
             progress: self.progress,
             last_read_at: self.last_read_at.clone(),
             is_finished: self.is_finished == 1,

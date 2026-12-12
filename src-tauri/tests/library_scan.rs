@@ -653,10 +653,15 @@ fn missing_volume_is_marked_not_deleted() {
     assert!(!v2.is_missing);
     assert_eq!(v1.custom_title.as_deref(), Some("珍藏卷"));
     assert_eq!(v1.author, "作者甲");
-    assert_eq!(v1.last_page_index, 1);
+    // Plan 3: snapshot 折算隐藏页可见值。
+    assert_eq!(v1.last_page_index, 0);
     assert!((v1.progress - 0.8).abs() < f64::EPSILON);
     assert!(v1.is_finished);
-    assert_eq!(v1.cover_path.as_deref(), Some(custom_cover.as_str()));
+    // 自定义封面页被隐藏时，快照回退到第一张可见页。
+    assert_eq!(
+        v1.cover_path.as_deref(),
+        Some(path_str(&vol1.join("1.webp")).as_str())
+    );
 
     // 书签、隐藏页与系列元数据完好
     let bookmark_count: i64 = conn
@@ -831,9 +836,10 @@ fn unopenable_document_rescan_preserves_existing_data_and_recovers() {
         .expect("PDF volume preserved");
     assert_eq!(pdf_vol.issue.as_deref(), Some("pdf-invalid"));
     assert!(!pdf_vol.is_missing);
-    assert_eq!(pdf_vol.page_count, 2);
+    // Plan 3: snapshot 折算隐藏页可见值（该卷有 1 个隐藏页）。
+    assert_eq!(pdf_vol.page_count, 1);
     assert_eq!(pdf_vol.cover_path.as_deref(), Some(pdf_page1.as_str()));
-    assert_eq!(pdf_vol.last_page_index, 1);
+    assert_eq!(pdf_vol.last_page_index, 0);
     assert!((pdf_vol.progress - 0.5).abs() < f64::EPSILON);
     assert!(!pdf_vol.is_finished);
     assert_eq!(
@@ -850,10 +856,11 @@ fn unopenable_document_rescan_preserves_existing_data_and_recovers() {
         .expect("EPUB volume preserved");
     assert_eq!(epub_vol.issue.as_deref(), Some("epub-invalid"));
     assert!(!epub_vol.is_missing);
-    assert_eq!(epub_vol.page_count, 2);
+    // Plan 3: snapshot 折算隐藏页可见值（该卷有 1 个隐藏页）。
+    assert_eq!(epub_vol.page_count, 1);
     assert_eq!(epub_vol.epub_mode.as_deref(), Some("images"));
     assert_eq!(epub_vol.cover_path.as_deref(), Some(epub_cover.as_str()));
-    assert_eq!(epub_vol.last_page_index, 1);
+    assert_eq!(epub_vol.last_page_index, 0);
     assert!((epub_vol.progress - 1.0).abs() < f64::EPSILON);
     assert!(epub_vol.is_finished);
     assert_eq!(
@@ -913,9 +920,10 @@ fn unopenable_document_rescan_preserves_existing_data_and_recovers() {
         .find(|c| c.folder_path == pdf_str)
         .unwrap();
     assert_eq!(pdf_after.issue, None);
-    assert_eq!(pdf_after.page_count, 2);
+    // 隐藏页在恢复后仍然隐藏；快照按可见值折算。
+    assert_eq!(pdf_after.page_count, 1);
     assert_eq!(pdf_after.cover_path.as_deref(), Some(pdf_page1.as_str()));
-    assert_eq!(pdf_after.last_page_index, 1);
+    assert_eq!(pdf_after.last_page_index, 0);
     assert!((pdf_after.progress - 0.5).abs() < f64::EPSILON);
     assert_eq!(
         pdf_after.last_read_at.as_deref(),
@@ -928,10 +936,11 @@ fn unopenable_document_rescan_preserves_existing_data_and_recovers() {
         .find(|c| c.folder_path == epub_str)
         .unwrap();
     assert_eq!(epub_after.issue, None);
-    assert_eq!(epub_after.page_count, 2);
+    // 隐藏页仍隐藏；快照按可见值折算。
+    assert_eq!(epub_after.page_count, 1);
     assert_eq!(epub_after.epub_mode.as_deref(), Some("images"));
     assert_eq!(epub_after.cover_path.as_deref(), Some(epub_cover.as_str()));
-    assert_eq!(epub_after.last_page_index, 1);
+    assert_eq!(epub_after.last_page_index, 0);
     assert!((epub_after.progress - 1.0).abs() < f64::EPSILON);
     assert!(epub_after.is_finished);
 
