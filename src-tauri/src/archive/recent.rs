@@ -123,7 +123,7 @@ impl RecentArchivesStore {
             .collect()
     }
 
-    pub fn record_open(&self, input: RecentArchiveOpenInput) {
+    pub fn record_open(&self, input: RecentArchiveOpenInput) -> RecentArchive {
         let page_count = input.page_count;
         let size = input.size;
         let mtime_ms = input.mtime_ms;
@@ -152,6 +152,10 @@ impl RecentArchivesStore {
             state.entries.truncate(self.max_entries);
         }
         self.flush();
+        self.list()
+            .into_iter()
+            .next()
+            .expect("record_open always inserts an entry")
     }
 
     pub fn update_progress(&self, path: &str, page: usize) {

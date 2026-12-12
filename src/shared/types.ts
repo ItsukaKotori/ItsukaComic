@@ -242,6 +242,7 @@ export interface ComicApi {
   removeRecentArchive(path: string): Promise<void>
   clearRecentArchives(): Promise<void>
   onArchiveCommand(listener: (command: 'open' | 'recent') => void): () => void
+  onFileDrop(listener: (paths: string[]) => void): () => void
   getPathForFile(file: File): string
   getUpdateStatus(): Promise<UpdateStatus>
   checkForUpdates(): Promise<UpdateStatus>

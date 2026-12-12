@@ -34,6 +34,12 @@ pub struct OpenComicResult {
     pub bookmarks: Vec<Bookmark>,
     pub next_volume: Option<AdjacentVolume>,
     pub previous_volume: Option<AdjacentVolume>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temporary: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_path: Option<String>,
 }
 
 struct ComicRow {
@@ -175,5 +181,8 @@ pub fn open_comic(conn: &Connection, folder_path: &str) -> Option<OpenComicResul
         bookmarks: state.bookmarks,
         next_volume: adjacent(volumes, index, 1),
         previous_volume: adjacent(volumes, index, -1),
+        temporary: None,
+        session_id: None,
+        archive_path: None,
     })
 }

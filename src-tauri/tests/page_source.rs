@@ -131,3 +131,95 @@ async fn slices_document_pages_for_tall_readers() {
     let image = image::load_from_memory(&bytes).expect("webp");
     assert!(image.height() <= 8192);
 }
+
+mod archive_pages {
+    use std::io::Write;
+    use std::path::Path;
+
+    use image::{ImageBuffer, Rgba};
+    use rusqlite::Connection;
+    use tempfile::TempDir;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    use itsuka_comic_lib::commands::pages::page_size_for;
+    use itsuka_comic_lib::protocol::{ComicRequest, parse_comic_request, serve};
+    use itsuka_comic_lib::state::AppState;
+
+    fn make_zip(path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, width, height) in [("1.png", 120u32, 240u32), ("2.png", 60, 90)] {
+            let image: ImageBuffer<Rgba<u8>, Vec<u8>> =
+                ImageBuffer::from_pixel(width, height, Rgba([10, 20, 30, 255]));
+            let mut bytes = Vec::new();
+            image
+                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+                .unwrap();
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn state(dir: &TempDir) -> AppState {
+        AppState::with_cache(
+            Connection::open_in_memory().unwrap(),
+            dir.path().join("cache"),
+        )
+    }
+
+    #[test]
+    fn serves_archive_page_through_comic_d() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.path().join("a.cbz");
+        make_zip(&archive);
+        let state = state(&dir);
+        let info = state.archive.open(&archive).unwrap();
+        let reference = format!("archive:{}#0", info.id);
+        let encoded = percent_encoding::utf8_percent_encode(
+            &reference,
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .to_string();
+        let request = parse_comic_request(&format!("comic://d/{encoded}")).unwrap();
+        assert_eq!(
+            request,
+            ComicRequest::Asset {
+                page_ref: reference.clone(),
+                tile: None,
+                width: None,
+            }
+        );
+
+        let response = serve(&state, request);
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "image/png"
+        );
+        let image = image::load_from_memory(response.body()).expect("png");
+        assert_eq!((image.width(), image.height()), (120, 240));
+        assert!(std::fs::read_dir(&info.temp_dir).unwrap().count() == 1);
+    }
+
+    #[test]
+    fn archive_page_size_and_failure() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.path().join("a.cbz");
+        make_zip(&archive);
+        let state = state(&dir);
+        let info = state.archive.open(&archive).unwrap();
+        let reference = format!("archive:{}#0", info.id);
+
+        let size = page_size_for(&state, &reference).expect("size");
+        assert_eq!((size.width, size.height), (120, 240));
+        assert!(page_size_for(&state, &format!("archive:{}#9", info.id)).is_none());
+        assert!(page_size_for(&state, "archive:missing#0").is_none());
+        assert!(state.archive.page_failure(&format!("archive:{}#9", info.id)).is_none());
+
+        state.archive.close(&info.id);
+        assert!(page_size_for(&state, &reference).is_none());
+    }
+}

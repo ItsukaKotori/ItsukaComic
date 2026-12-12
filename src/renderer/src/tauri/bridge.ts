@@ -1,10 +1,14 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
+  ArchivePageFailure,
   ComicApi,
   ComicMetadata,
   LibrarySnapshot,
+  OpenArchiveResponse,
   OpenComicResult,
+  RecentArchive,
   SeriesMetadataUpdate
 } from '@shared/types'
 
@@ -15,7 +19,35 @@ function notImplemented(method: string): () => Promise<never> {
 }
 
 export async function installTauriBridge(): Promise<void> {
-  const noopUnsubscribe = (): void => {}
+  // Event subscriptions must stay synchronous: the renderer registers them
+  // during mount and calls the returned function on cleanup.
+  function subscribe<T>(eventName: string, listener: (payload: T) => void): () => void {
+    let disposed = false
+    let unlisten: UnlistenFn | null = null
+
+    void listen<T>(eventName, event => {
+      if (!disposed) {
+        listener(event.payload)
+      }
+    })
+      .then(fn => {
+        if (disposed) {
+          fn()
+        } else {
+          unlisten = fn
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      if (disposed) return
+      disposed = true
+      const fn = unlisten
+      unlisten = null
+      fn?.()
+    }
+  }
+
   const overrides: Partial<ComicApi> = {
     getLibrary: () => invoke<LibrarySnapshot>('get_library'),
     addWatchedFolder: () => invoke<string | null>('add_watched_folder'),
@@ -81,17 +113,35 @@ export async function installTauriBridge(): Promise<void> {
     getPathForFile: () => {
       throw new Error('not implemented in tauri yet: getPathForFile')
     },
-    // Event subscriptions must stay synchronous: the renderer registers them
-    // during mount and calls the returned function on cleanup.
-    onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) => {
+    getPageFailure: (pageRef: string) =>
+      invoke<ArchivePageFailure | null>('get_page_failure', { pageRef }),
+    openArchiveDialog: () =>
+      invoke<OpenArchiveResponse>('open_archive_dialog'),
+    openArchivePath: (path: string) =>
+      invoke<OpenArchiveResponse>('open_archive_path', { path }),
+    saveArchiveProgress: (sessionId: string, pageIndex: number) =>
+      invoke<void>('save_archive_progress', { sessionId, pageIndex }),
+    closeArchive: (sessionId: string) =>
+      invoke<void>('close_archive', { sessionId }),
+    getRecentArchives: () =>
+      invoke<RecentArchive[]>('get_recent_archives'),
+    removeRecentArchive: (path: string) =>
+      invoke<void>('remove_recent_archive', { path }),
+    clearRecentArchives: () => invoke<void>('clear_recent_archives'),
+    onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) =>
+      subscribe('library:changed', listener),
+    onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>
+      subscribe('archive:command', listener),
+    onFileDrop: (listener: (paths: string[]) => void) => {
       let disposed = false
       let unlisten: UnlistenFn | null = null
 
-      void listen<LibrarySnapshot>('library:changed', event => {
-        if (!disposed) {
-          listener(event.payload)
-        }
-      })
+      void getCurrentWebviewWindow()
+        .onDragDropEvent(event => {
+          if (!disposed && event.payload.type === 'drop') {
+            listener(event.payload.paths)
+          }
+        })
         .then(fn => {
           if (disposed) {
             fn()
@@ -109,8 +159,7 @@ export async function installTauriBridge(): Promise<void> {
         fn?.()
       }
     },
-    onArchiveCommand: () => noopUnsubscribe,
-    onUpdateChanged: () => noopUnsubscribe
+    onUpdateChanged: () => () => {}
   }
 
   const bridge = new Proxy(overrides, {

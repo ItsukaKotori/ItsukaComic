@@ -260,6 +260,14 @@ impl ArchiveSessionManager {
         }
     }
 
+    pub fn page_path_for_ref(
+        &self,
+        page_ref: &str,
+    ) -> Result<PathBuf, ArchivePageFailure> {
+        let (session_id, page) = parse_archive_page_ref(page_ref).ok_or(ArchivePageFailure::Unavailable)?;
+        self.page_path(session_id, page)
+    }
+
     pub fn page_failure(&self, page_ref: &str) -> Option<ArchivePageFailure> {
         let (session_id, page) = parse_archive_page_ref(page_ref)?;
         let session = self.session(session_id)?;

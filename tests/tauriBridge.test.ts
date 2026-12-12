@@ -3,11 +3,15 @@ import type { ComicApi, LibrarySnapshot } from '@shared/types'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
-  listen: vi.fn()
+  listen: vi.fn(),
+  onDragDropEvent: vi.fn()
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ onDragDropEvent: mocks.onDragDropEvent })
+}))
 
 import { installTauriBridge } from '../src/renderer/src/tauri/bridge'
 
@@ -21,6 +25,8 @@ beforeEach(() => {
   mocks.invoke.mockReset()
   mocks.listen.mockReset()
   mocks.listen.mockResolvedValue(() => {})
+  mocks.onDragDropEvent.mockReset()
+  mocks.onDragDropEvent.mockResolvedValue(() => {})
   vi.stubGlobal('window', {})
 })
 
@@ -42,8 +48,8 @@ describe('installTauriBridge', () => {
   it('rejects unimplemented async methods but keeps subscriptions synchronous', async () => {
     await installTauriBridge()
 
-    await expect(bridge().getPageFailure('/x')).rejects.toThrow(
-      'not implemented in tauri yet: getPageFailure'
+    await expect(bridge().getUpdateStatus()).rejects.toThrow(
+      'not implemented in tauri yet: getUpdateStatus'
     )
     expect(typeof bridge().onLibraryChanged(() => {})).toBe('function')
   })
@@ -244,5 +250,110 @@ describe('installTauriBridge readEpub', () => {
     expect(mocks.invoke).toHaveBeenLastCalledWith('read_epub', {
       folderPath: '/lib/book.epub'
     })
+  })
+})
+
+describe('installTauriBridge archives', () => {
+  it('routes archive methods through their commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    await bridge().openArchiveDialog()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('open_archive_dialog')
+
+    await bridge().openArchivePath('/tmp/a.cbz')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('open_archive_path', {
+      path: '/tmp/a.cbz'
+    })
+
+    await bridge().saveArchiveProgress('session-1', 3)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('save_archive_progress', {
+      sessionId: 'session-1',
+      pageIndex: 3
+    })
+
+    await bridge().closeArchive('session-1')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('close_archive', {
+      sessionId: 'session-1'
+    })
+
+    await bridge().getPageFailure('archive:session-1#3')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_page_failure', {
+      pageRef: 'archive:session-1#3'
+    })
+
+    await bridge().getRecentArchives()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_recent_archives')
+
+    await bridge().removeRecentArchive('/tmp/a.cbz')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('remove_recent_archive', {
+      path: '/tmp/a.cbz'
+    })
+
+    await bridge().clearRecentArchives()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('clear_recent_archives')
+  })
+
+  it('routes onArchiveCommand through listen(archive:command) and cleans up', async () => {
+    type CommandEvent = { payload: 'open' | 'recent' }
+    let eventHandler: ((event: CommandEvent) => void) | undefined
+    const unlistenSpy = vi.fn()
+    mocks.listen.mockImplementation(async (_event, handler) => {
+      eventHandler = handler as (event: CommandEvent) => void
+      return unlistenSpy
+    })
+
+    await installTauriBridge()
+
+    const received: string[] = []
+    const off = bridge().onArchiveCommand(command => received.push(command))
+    expect(mocks.listen).toHaveBeenCalledWith('archive:command', expect.any(Function))
+
+    await Promise.resolve()
+    eventHandler?.({ payload: 'open' })
+    eventHandler?.({ payload: 'recent' })
+    expect(received).toEqual(['open', 'recent'])
+
+    off()
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+    eventHandler?.({ payload: 'open' })
+    expect(received).toEqual(['open', 'recent'])
+  })
+})
+
+describe('installTauriBridge file drops', () => {
+  it('forwards native drop paths and returns an unlisten', async () => {
+    type DropEvent = {
+      payload:
+        | { type: 'enter' | 'over' | 'drop'; paths: string[]; position: { x: number; y: number } }
+        | { type: 'leave' }
+    }
+    let eventHandler: ((event: DropEvent) => void) | undefined
+    const unlistenSpy = vi.fn()
+    mocks.onDragDropEvent.mockImplementation(async handler => {
+      eventHandler = handler as (event: DropEvent) => void
+      return unlistenSpy
+    })
+
+    await installTauriBridge()
+    const received: string[][] = []
+    const off = bridge().onFileDrop(paths => received.push(paths))
+    expect(mocks.onDragDropEvent).toHaveBeenCalledTimes(1)
+
+    await Promise.resolve()
+    eventHandler?.({
+      payload: { type: 'enter', paths: ['/tmp/a.cbz'], position: { x: 0, y: 0 } }
+    })
+    eventHandler?.({
+      payload: { type: 'drop', paths: ['/tmp/a.cbz'], position: { x: 0, y: 0 } }
+    })
+    expect(received).toEqual([['/tmp/a.cbz']])
+
+    off()
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+    eventHandler?.({
+      payload: { type: 'drop', paths: ['/tmp/b.cbz'], position: { x: 0, y: 0 } }
+    })
+    expect(received).toEqual([['/tmp/a.cbz']])
   })
 })

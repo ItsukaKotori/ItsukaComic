@@ -136,7 +136,46 @@ fn response(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
     Response::builder().status(status).body(body).unwrap()
 }
 
-fn serve(state: &AppState, request: ComicRequest) -> Response<Vec<u8>> {
+fn webp_response(bytes: Vec<u8>) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "image/webp")
+        .header("cache-control", "public, max-age=3600")
+        .body(bytes)
+        .unwrap()
+}
+
+/// 临时归档页：会话即授权；未切片的请求直接回原图，切片请求复用普通图片缓存。
+fn serve_archive(
+    state: &AppState,
+    page_ref: &str,
+    tile: Option<u32>,
+) -> Response<Vec<u8>> {
+    let Ok(path) = state.archive.page_path_for_ref(page_ref) else {
+        return response(StatusCode::NOT_FOUND, Vec::new());
+    };
+    if let Some(tile) = tile {
+        return match tauri::async_runtime::block_on(cached_slice(
+            &state.assets,
+            &path.to_string_lossy(),
+            tile,
+        )) {
+            Some(bytes) => webp_response(bytes),
+            None => response(StatusCode::NOT_FOUND, Vec::new()),
+        };
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", content_type(&path))
+            .header("cache-control", "public, max-age=3600")
+            .body(bytes)
+            .unwrap(),
+        Err(_) => response(StatusCode::NOT_FOUND, Vec::new()),
+    }
+}
+
+pub fn serve(state: &AppState, request: ComicRequest) -> Response<Vec<u8>> {
     let (page_ref, tile) = match request {
         ComicRequest::File { path, tile, .. } => (path.to_string_lossy().into_owned(), tile),
         ComicRequest::Asset {
@@ -144,6 +183,9 @@ fn serve(state: &AppState, request: ComicRequest) -> Response<Vec<u8>> {
             tile,
             width,
         } => {
+            if page_ref.starts_with("archive:") {
+                return serve_archive(state, &page_ref, tile);
+            }
             let registered = {
                 let conn = state.library.lock();
                 has_page(&conn, &page_ref) || has_cover(&conn, &page_ref)

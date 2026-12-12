@@ -16,6 +16,14 @@ pub struct PageSize {
 }
 
 pub fn page_size_for(state: &AppState, page_ref: &str) -> Option<PageSize> {
+    if page_ref.starts_with("archive:") {
+        let path = state.archive.page_path_for_ref(page_ref).ok()?;
+        let size = crate::images::image_size(&path)?;
+        return Some(PageSize {
+            width: size.width,
+            height: size.height,
+        });
+    }
     let registered = {
         let conn = state.library.lock();
         crate::library::scan::has_page(&conn, page_ref)

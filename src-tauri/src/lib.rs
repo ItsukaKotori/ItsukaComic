@@ -18,7 +18,8 @@ pub mod watcher;
 
 use std::thread;
 
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 
 use library_service::seed_fixture_root;
 use state::AppState;
@@ -48,6 +49,17 @@ pub fn run() {
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("comic", protocol::handle)
         .plugin(tauri_plugin_dialog::init())
+        .menu(build_menu)
+        .on_menu_event(|app, event| {
+            let command = match event.id().as_ref() {
+                "archive-open" => "open",
+                "archive-recent" => "recent",
+                _ => return,
+            };
+            if let Err(error) = app.emit("archive:command", command) {
+                eprintln!("failed to emit archive:command: {error}");
+            }
+        })
         .manage(state)
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(true) = event {
@@ -122,10 +134,48 @@ pub fn run() {
             commands::interactions::relink_comic_command,
             commands::interactions::relink_series_command,
             commands::pages::get_page_size,
-            commands::pages::read_epub
+            commands::pages::read_epub,
+            commands::archive::open_archive_dialog,
+            commands::archive::open_archive_path,
+            commands::archive::save_archive_progress,
+            commands::archive::close_archive,
+            commands::archive::get_page_failure,
+            commands::archive::get_recent_archives,
+            commands::archive::remove_recent_archive,
+            commands::archive::clear_recent_archives
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// 标准菜单 + 文件菜单里的临时压缩包入口。`Cmd+O` 是应用级菜单事件，
+/// 即使没有聚焦窗口也会广播给渲染进程。
+fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let menu = Menu::default(app)?;
+    let open = MenuItem::with_id(
+        app,
+        "archive-open",
+        "打开压缩包…",
+        true,
+        Some("CmdOrCtrl+O"),
+    )?;
+    let recent = MenuItem::with_id(
+        app,
+        "archive-recent",
+        "最近临时打开…",
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(submenu) = item
+            && submenu.text().is_ok_and(|text| text == "File")
+        {
+            submenu.prepend_items(&[&open, &recent, &separator])?;
+            break;
+        }
+    }
+    Ok(menu)
 }
 
 /// 本次运行是否打包发布。`tauri dev` 与 `tauri build --debug` 都是 debug 构建,
