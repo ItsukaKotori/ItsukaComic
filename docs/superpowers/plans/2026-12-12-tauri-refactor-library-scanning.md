@@ -136,6 +136,7 @@ pub struct DocumentScan {
 }
 pub fn inspect_document(path: &Path) -> DocumentScan;
 ```
+- Cache `inspect_document` by `(path, mtime_ms, size)` in a bounded LRU (Electron's `documentScanner` and `epubPackage` both cache this way). Repeat scans must not re-parse unchanged PDFs/EPUBs; a key mismatch is a natural invalidation.
 - PDF: page count; Info dictionary + XMP metadata (same fallback order as `pdfDocument.ts`); encrypted/DRM → `pdf-password`; unreadable → `pdf-invalid`.
 - EPUB: `META-INF/container.xml` → OPF; manifest/spine; cover; classification `images` (spine only images or markup with ≤20 visible chars and one image), `fixed` (`rendition:layout pre-paginated`), `reflowable` otherwise; encrypted → `epub-invalid`.
 - Page refs must match `src/shared/pageRef.ts` exactly (`pdf:` / `epub:` / `epubcover:` with `encodeURIComponent`-equivalent encoding).
@@ -225,6 +226,8 @@ pub fn has_cover(conn: &Connection, cover_ref: &str) -> bool;
 - `has_page`/`has_cover` replace the in-memory known-image/cover sets with DB queries so Plan 4's `comic://` access checks have a single source of truth.
 - `ScannedComic` and `VolumeMetadata` derive `Serialize` with `#[serde(rename_all = "camelCase")]` so the golden JSON can be compared directly with Electron's `scanWatchedRoot` output.
 - `applyScan` must run in one `BEGIN IMMEDIATE` transaction, preserve manual metadata/tags/bookmarks/hidden pages/progress/covers/volume order, mark missing volumes, and keep `sort_order` stable unless volumes are added/removed.
+- **Unopenable-document rescans are non-destructive.** If `scanned.issue.is_some()` and the existing row has `page_count > 0` (or hidden pages), keep the existing `comic_pages`, `cover_path`, hidden pages and progress; update only `issue`. A first-time unopenable document inserts with `page_count = 0` as today. Add a test for a volume whose PDF/EPUB briefly fails to parse after it was readable.
+- `with_immediate_tx` must roll back on unwind as well as on `Err` (a small `Drop` guard or `rusqlite` transaction type); add a unit test for the unwind path.
 
 - [ ] **Step 1: Write the failing store tests**
 
@@ -371,6 +374,8 @@ In `src-tauri/tests/library_service.rs`:
 - `scan_queue_is_serial`: enqueue two overlapping scans; assert no interleaving and one consistent final snapshot.
 - `scan_queue_coalesces_bursts`: queue several `ScanPaths` while a scan is running; assert one merged run and one `library:changed` emission per batch.
 - `watcher_callback_scans_parent`: simulate a changed dir; assert the parent series is rescanned.
+- `volume_rename_is_single_row_and_missing_old`: rename `Vol 1` → `Vol 1b` through the live watcher; assert one row, the old path is missing, progress/manual data untouched, and no duplicate volume.
+- `focus_triggers_background_refresh`: simulate a window focus event; assert a coalesced `refresh_all` is queued (no duplicate concurrent scans).
 
 - [ ] **Step 2: Write the failing bridge test additions**
 
@@ -383,7 +388,7 @@ Expected: FAIL — unresolved service/commands.
 
 - [ ] **Step 4: Implement the service and commands**
 
-Use a serial scan queue (channel or mutex-queued task). Do not hold the DB mutex across a scan; scan first, then apply in a short transaction. Emit `library:changed` only after the apply commits. After add/remove, re-watch the remaining roots. Watcher callbacks must use `rescan_dirs` plus the recursive directory-event rule above, never a blanket full-root scan on every file event. Coalesce bursts: while a scan is running, drain consecutive queued `ScanPaths` jobs into one deduplicated directory set and collapse pending `RefreshAll` requests, emitting one event per actual run. Validate the picked folder is an existing directory before persisting it. Add the dialog plugin and capabilities. Seed `ITSUKA_FIXTURE_ROOT` in `run()` as described above.
+Use a serial scan queue (channel or mutex-queued task). Do not hold the DB mutex across a scan; scan first, then apply in a short transaction. Emit `library:changed` only after the apply commits. After add/remove, re-watch the remaining roots. Watcher callbacks must use `rescan_dirs` plus the recursive directory-event rule above, never a blanket full-root scan on every file event. Coalesce bursts: while a scan is running, drain consecutive queued `ScanPaths` jobs into one deduplicated directory set and collapse pending `RefreshAll` requests, emitting one event per actual run. Validate the picked folder is an existing directory before persisting it. Add a focus fallback: on `WindowEvent::Focused(true)`, enqueue a coalesced background `refresh_all`; retry/log watched roots that failed to register (re-watch on focus). Add the dialog plugin and capabilities. Seed `ITSUKA_FIXTURE_ROOT` in `run()` as described above.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
