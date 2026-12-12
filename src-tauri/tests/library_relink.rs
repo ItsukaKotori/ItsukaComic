@@ -248,3 +248,84 @@ fn series_relink_result_uses_camel_case() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["movedVolumes"], 2);
 }
+
+#[test]
+fn relink_series_merges_into_existing_target() {
+    let (_dir, mut conn) = database();
+    for (series, folder, missing, progress, read_at) in [
+        (
+            "/lib/Old",
+            "/lib/Old/Vol 1",
+            1,
+            0.9,
+            "2026-02-01T00:00:00.000Z",
+        ),
+        (
+            "/lib/New",
+            "/lib/New/Vol 1",
+            0,
+            0.1,
+            "2026-01-01T00:00:00.000Z",
+        ),
+    ] {
+        conn.execute(
+            "INSERT OR IGNORE INTO series(series_path, title, author, author_auto, tags_manual, series_id, last_seen_at)
+             VALUES (?1, 'S', '', '', 0, ?1, '2026-01-01T00:00:00.000Z')",
+            params![series],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                                last_page_index, progress, is_finished, added_at, sort_order, is_missing, last_read_at)
+             VALUES (?1, ?2, 'Vol 1', '', 'images', 2, 0, ?3, 0, '2026-01-01T00:00:00.000Z', 0, ?4, ?5)",
+            params![folder, series, progress, missing, read_at],
+        )
+        .unwrap();
+        for index in 0..2 {
+            conn.execute(
+                "INSERT INTO comic_pages(folder_path, page_index, path) VALUES (?1, ?2, ?3)",
+                params![folder, index, format!("{folder}/p{index}.webp")],
+            )
+            .unwrap();
+        }
+    }
+    conn.execute(
+        "INSERT INTO bookmarks(volume_path, page_index, created_at) VALUES ('/lib/Old/Vol 1', 0, 'x')",
+        [],
+    )
+    .unwrap();
+
+    let mut volume = scanned(
+        "/lib/New/Vol 1",
+        &["/lib/New/Vol 1/p0.webp", "/lib/New/Vol 1/p1.webp"],
+    );
+    volume.series_path = PathBuf::from("/lib/New");
+    let result = relink_series(&mut conn, "/lib/Old", &[volume]);
+    assert!(matches!(result, SeriesRelinkResult::Ok(value) if value.moved_volumes == 1));
+
+    let old_exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM series WHERE series_path = '/lib/Old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_exists, 0);
+    let (progress, missing): (f64, i64) = conn
+        .query_row(
+            "SELECT progress, is_missing FROM comics WHERE folder_path = '/lib/New/Vol 1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(progress, 0.9);
+    assert_eq!(missing, 0);
+    let bookmarks: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM bookmarks WHERE volume_path = '/lib/New/Vol 1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bookmarks, 1);
+}

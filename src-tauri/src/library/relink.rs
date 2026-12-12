@@ -305,7 +305,7 @@ pub fn relink_series(
         .ok()
         .flatten();
     if target_exists.is_some() && new_series != old_path {
-        return series_err("duplicate");
+        return relink_series_onto_existing(conn, old_path, &new_series, scanned);
     }
     let mut matched = 0usize;
     for (old_comic, _) in &old_comics {
@@ -354,6 +354,217 @@ pub fn relink_series(
     );
     let _ = recompute_series_auto(conn, &new_series);
     series_ok(matched)
+}
+
+fn relink_series_onto_existing(
+    conn: &mut Connection,
+    old_path: &str,
+    new_series: &str,
+    scanned: &[ScannedComic],
+) -> SeriesRelinkResult {
+    struct Row {
+        folder_path: String,
+        custom_title: Option<String>,
+        author: String,
+        last_page_index: i64,
+        progress: f64,
+        locator: Option<String>,
+        is_finished: i64,
+        last_read_at: Option<String>,
+    }
+    fn load(conn: &Connection, series: &str) -> Vec<Row> {
+        let mut statement = conn
+            .prepare(
+                "SELECT folder_path, custom_title, author, last_page_index, progress,
+                        locator, is_finished, last_read_at
+                 FROM comics WHERE series_path = ?1",
+            )
+            .expect("prepare merge comics");
+        statement
+            .query_map(params![series], |row| {
+                Ok(Row {
+                    folder_path: row.get(0)?,
+                    custom_title: row.get(1)?,
+                    author: row.get(2)?,
+                    last_page_index: row.get(3)?,
+                    progress: row.get(4)?,
+                    locator: row.get(5)?,
+                    is_finished: row.get(6)?,
+                    last_read_at: row.get(7)?,
+                })
+            })
+            .expect("query merge comics")
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    let old = load(conn, old_path);
+    let target = load(conn, new_series);
+    if old.is_empty() {
+        return series_err("not-found");
+    }
+    let mut target_by_key = std::collections::HashMap::new();
+    for comic in &target {
+        if let Some(key) = relative_volume_path(new_series, &comic.folder_path) {
+            target_by_key.insert(key, comic);
+        }
+    }
+    let volumes: Vec<&ScannedComic> = scanned
+        .iter()
+        .filter(|volume| volume.series_path.to_string_lossy() == new_series)
+        .collect();
+    let mut scanned_by_key = std::collections::HashMap::new();
+    for volume in &volumes {
+        if let Some(key) = relative_volume_path(new_series, &volume.folder_path.to_string_lossy()) {
+            scanned_by_key.insert(key, *volume);
+        }
+    }
+    let mut matched = 0usize;
+    let mut unmatched = Vec::new();
+    for comic in &old {
+        let key = relative_volume_path(old_path, &comic.folder_path);
+        match key {
+            Some(key) if target_by_key.contains_key(&key) => matched += 1,
+            other => unmatched.push((comic, other)),
+        }
+    }
+    if matched == 0 {
+        return series_err("no-matching-volumes");
+    }
+
+    let result = with_immediate_tx(conn, |conn| {
+        for comic in &old {
+            let Some(key) = relative_volume_path(old_path, &comic.folder_path) else {
+                continue;
+            };
+            let Some(target_comic) = target_by_key.get(&key) else {
+                continue;
+            };
+            // Merge hidden pages by original index before deleting the old row.
+            let old_pages = load_page_refs(conn, &comic.folder_path);
+            let (old_hidden, hidden_at) = load_hidden_pages(conn, &comic.folder_path);
+            let target_pages = load_page_refs(conn, target_comic.folder_path.as_str());
+            let hidden_before = load_hidden_pages(conn, &target_comic.folder_path).0.len();
+            for (index, page_ref) in old_pages.iter().enumerate() {
+                if !old_hidden.contains(page_ref) {
+                    continue;
+                }
+                if let Some(new_ref) = target_pages.get(index) {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO hidden_pages(volume_path, page_ref, hidden_at)
+                         VALUES (?1, ?2, ?3)",
+                        params![
+                            target_comic.folder_path,
+                            new_ref,
+                            hidden_at.get(page_ref).cloned().unwrap_or_else(now_iso)
+                        ],
+                    )?;
+                }
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO bookmarks(volume_path, page_index, locator, label, created_at)
+                 SELECT ?1, page_index, locator, label, created_at FROM bookmarks WHERE volume_path = ?2",
+                params![target_comic.folder_path, comic.folder_path],
+            )?;
+            let copy_old = target_comic.last_read_at.is_none()
+                || (comic.last_read_at.is_some() && comic.last_read_at > target_comic.last_read_at);
+            let custom_title = target_comic
+                .custom_title
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .or(comic.custom_title.as_deref());
+            let author = if target_comic.author.trim().is_empty() {
+                comic.author.as_str()
+            } else {
+                target_comic.author.as_str()
+            };
+            conn.execute(
+                "UPDATE comics SET custom_title = ?1, author = ?2,
+                        last_page_index = ?3, progress = ?4, locator = ?5,
+                        is_finished = ?6, last_read_at = ?7
+                 WHERE folder_path = ?8",
+                params![
+                    custom_title,
+                    author,
+                    if copy_old {
+                        comic.last_page_index
+                    } else {
+                        target_comic.last_page_index
+                    },
+                    if copy_old {
+                        comic.progress
+                    } else {
+                        target_comic.progress
+                    },
+                    if copy_old {
+                        comic.locator.clone()
+                    } else {
+                        target_comic.locator.clone()
+                    },
+                    if copy_old {
+                        comic.is_finished
+                    } else {
+                        target_comic.is_finished
+                    },
+                    if copy_old {
+                        comic.last_read_at.clone()
+                    } else {
+                        target_comic.last_read_at.clone()
+                    },
+                    target_comic.folder_path
+                ],
+            )?;
+            conn.execute(
+                "DELETE FROM comics WHERE folder_path = ?1",
+                params![comic.folder_path],
+            )?;
+            if load_hidden_pages(conn, &target_comic.folder_path).0.len() > hidden_before {
+                crate::library::hidden::recompute_visibility(
+                    conn,
+                    &target_comic.folder_path,
+                    None,
+                )?;
+            }
+        }
+        for (comic, key) in unmatched {
+            if let Some(key) = key {
+                let expected = Path::new(new_series).join(&key);
+                conn.execute(
+                    "UPDATE comics SET folder_path = ?1, series_path = ?2, is_missing = 1
+                     WHERE folder_path = ?3",
+                    params![expected.to_string_lossy(), new_series, comic.folder_path],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE comics SET series_path = ?1, is_missing = 1 WHERE folder_path = ?2",
+                    params![new_series, comic.folder_path],
+                )?;
+            }
+        }
+        conn.execute(
+            "UPDATE series SET title = ?1, folder_id = COALESCE(?2, folder_id), last_seen_at = ?3
+             WHERE series_path = ?4",
+            params![
+                Path::new(new_series)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(new_series),
+                folder_id_for(Path::new(new_series)),
+                now_iso(),
+                new_series
+            ],
+        )?;
+        conn.execute(
+            "DELETE FROM series WHERE series_path = ?1",
+            params![old_path],
+        )?;
+        recompute_series_auto(conn, new_series)?;
+        Ok(())
+    });
+    match result {
+        Ok(()) => series_ok(old.len()),
+        Err(_) => series_err("duplicate"),
+    }
 }
 
 pub fn set_comic_cover(conn: &Connection, folder_path: &str, page_path: &str) -> bool {
