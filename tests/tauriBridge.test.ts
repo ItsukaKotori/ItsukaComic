@@ -357,3 +357,54 @@ describe('installTauriBridge file drops', () => {
     expect(received).toEqual([['/tmp/a.cbz']])
   })
 })
+
+describe('installTauriBridge drag state', () => {
+  it('forwards enter/over as active and leave/drop as inactive', async () => {
+    type DropEvent = {
+      payload:
+        | { type: 'enter' | 'over' | 'drop'; paths: string[]; position: { x: number; y: number } }
+        | { type: 'leave' }
+    }
+    let eventHandler: ((event: DropEvent) => void) | undefined
+    mocks.onDragDropEvent.mockImplementation(async handler => {
+      eventHandler = handler as (event: DropEvent) => void
+      return () => {}
+    })
+
+    await installTauriBridge()
+    const active: boolean[] = []
+    const off = bridge().onFileDragActive(value => active.push(value))
+    await Promise.resolve()
+
+    eventHandler?.({ payload: { type: 'enter', paths: [], position: { x: 0, y: 0 } } })
+    eventHandler?.({ payload: { type: 'over', paths: [], position: { x: 0, y: 0 } } })
+    eventHandler?.({ payload: { type: 'leave' } })
+    eventHandler?.({
+      payload: { type: 'drop', paths: ['/tmp/a.cbz'], position: { x: 0, y: 0 } }
+    })
+
+    expect(active).toEqual([true, true, false, false])
+    off()
+  })
+})
+
+describe('installTauriBridge drop unlisten', () => {
+  it('unregisters a native drag listener if unlisten is called before it resolves', async () => {
+    let resolveListener!: (unlisten: () => void) => void
+    const unlistenSpy = vi.fn()
+    mocks.onDragDropEvent.mockImplementation(
+      () =>
+        new Promise<() => void>(resolve => {
+          resolveListener = resolve
+        })
+    )
+
+    await installTauriBridge()
+    const off = bridge().onFileDrop(() => {})
+    off()
+
+    resolveListener(unlistenSpy)
+    await Promise.resolve()
+    expect(unlistenSpy).toHaveBeenCalledTimes(1)
+  })
+})
