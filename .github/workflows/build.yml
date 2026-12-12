@@ -18,7 +18,7 @@ jobs:
   test:
     name: Test and typecheck
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -30,6 +30,14 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       - name: Install dependencies
         run: npm ci
 
@@ -39,15 +47,24 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Build
-        run: npm run build
+      - name: Build renderer
+        run: npm run build:web
+
+      - name: Rust format
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Rust clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
   package:
     name: Package macOS app
     needs: test
     if: github.event_name != 'pull_request'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -61,74 +78,71 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify tag matches package version
+      - name: Verify tag matches versions
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
-          echo "Tag: ${GITHUB_REF_NAME}"
-          echo "package.json: v$(node -p 'require("./package.json").version')"
           node -e '
             const p = require("./package.json");
-            if (`v${p.version}` !== process.env.GITHUB_REF_NAME) {
-              console.error(`tag ${process.env.GITHUB_REF_NAME} does not match package.json v${p.version}`);
+            const t = require("./src-tauri/tauri.conf.json");
+            const tag = process.env.GITHUB_REF_NAME;
+            if (`v${p.version}` !== tag) {
+              console.error(`tag ${tag} does not match package.json v${p.version}`);
+              process.exit(1);
+            }
+            if (`v${t.version}` !== tag) {
+              console.error(`tag ${tag} does not match tauri.conf.json v${t.version}`);
               process.exit(1);
             }
           '
 
-      - name: Package, sign and notarize
+      - name: Import signing certificate
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-
-          # GitHub 会把未配置的 secrets 设成空字符串；删掉它们，避免
-          # electron-builder 误以为要走签名并去读一个空路径。
           if [ -z "${CSC_LINK:-}" ]; then
-            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            echo "No signing certificate; the app will be ad-hoc signed."
+            exit 0
           fi
-
-          if [ -n "${CSC_LINK:-}" ]; then
-            if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
-              echo "CSC_LINK is set but Apple notarization secrets are incomplete." >&2
-              exit 1
-            fi
-
-            npm run dist
-            codesign --verify --deep --strict --verbose=2 dist/mac-arm64/ItsukaComic.app
-
-            cd dist/mac-arm64
-            ditto -c -k --sequesterRsrc --keepParent ItsukaComic.app ItsukaComic-notarize.zip
-            xcrun notarytool submit ItsukaComic-notarize.zip \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait \
-              --output-format json > notarize.json
-            cat notarize.json
-            python3 -c 'import json; d=json.load(open("notarize.json")); assert d.get("status") == "Accepted", d'
-            xcrun stapler staple ItsukaComic.app
-            xcrun stapler validate ItsukaComic.app
-            codesign --verify --deep --strict --verbose=2 ItsukaComic.app
-            rm -f ItsukaComic-notarize.zip
-            cd ../..
-            npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app --publish never
+          CERT="$RUNNER_TEMP/cert.p12"
+          if [ -f "$CSC_LINK" ]; then
+            cp "$CSC_LINK" "$CERT"
           else
-            CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist
-            codesign --force --deep --sign - --timestamp=none dist/mac-arm64/ItsukaComic.app
-            codesign --verify --deep --strict --verbose=2 dist/mac-arm64/ItsukaComic.app
-            # 用已签名的应用包打 dmg;--prepackaged 不会再签名或重新打包
-            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --prepackaged dist/mac-arm64/ItsukaComic.app --publish never
+            printf '%s' "$CSC_LINK" | base64 --decode > "$CERT"
           fi
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          security create-keychain -p actions "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p actions "$KEYCHAIN"
+          security import "$CERT" -k "$KEYCHAIN" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k actions "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk 'NR==1{print $2}')
+          if [ -z "$IDENTITY" ]; then
+            echo "No codesigning identity found in the imported certificate." >&2
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
-          # 侧车文件只放裸文件名,用户在下载目录里就能直接 shasum -c
-          (cd dist && shasum -a 256 ItsukaComic-mac-arm64.dmg > ItsukaComic-mac-arm64.dmg.sha256)
+      - name: Package, sign and notarize
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: ./scripts/release-macos.sh
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
