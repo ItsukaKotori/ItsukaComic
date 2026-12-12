@@ -4,6 +4,7 @@ use std::sync::MutexGuard;
 
 use rusqlite::Connection;
 
+use crate::archive::recent::RecentArchivesStore;
 use crate::archive::session::ArchiveSessionManager;
 use crate::asset_cache::AssetCache;
 use crate::library_service::LibraryService;
@@ -13,6 +14,7 @@ pub struct AppState {
     pub library: LibraryService,
     pub assets: AssetCache,
     pub archive: ArchiveSessionManager,
+    pub recent_archives: RecentArchivesStore,
 }
 
 fn default_archive_dir() -> std::path::PathBuf {
@@ -21,14 +23,24 @@ fn default_archive_dir() -> std::path::PathBuf {
 
 impl AppState {
     pub fn new(db: Connection) -> Self {
-        Self::with_cache(db, std::env::temp_dir().join("itsuka-asset-cache"))
+        Self {
+            library: LibraryService::new(db),
+            assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
+            archive: ArchiveSessionManager::new(default_archive_dir()),
+            recent_archives: RecentArchivesStore::in_memory(),
+        }
     }
 
     pub fn with_cache(db: Connection, cache_dir: std::path::PathBuf) -> Self {
+        let recent_file = cache_dir
+            .parent()
+            .map(|data_dir| data_dir.join("recent-archives.json"))
+            .unwrap_or_else(|| std::env::temp_dir().join("recent-archives.json"));
         Self {
             library: LibraryService::new(db),
             assets: AssetCache::new(cache_dir),
             archive: ArchiveSessionManager::new(default_archive_dir()),
+            recent_archives: RecentArchivesStore::new(recent_file),
         }
     }
 
@@ -37,6 +49,7 @@ impl AppState {
             library,
             assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
             archive: ArchiveSessionManager::new(default_archive_dir()),
+            recent_archives: RecentArchivesStore::in_memory(),
         }
     }
 
