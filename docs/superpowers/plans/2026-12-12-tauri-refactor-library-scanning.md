@@ -357,6 +357,7 @@ pub fn refresh_all(state: State<'_, AppState>) -> Result<(), String>;
 - `LibraryService` owns the `Mutex<Connection>`, the watcher, and the serial scan queue. Replace `AppState { db }` with `AppState { library: LibraryService }`; the Plan 1 `get_library` / `get_setting` / `set_setting` commands delegate through the service so their behavior and tests stay unchanged.
 - `add_watched_folder` opens the native directory dialog (title `选择漫画根文件夹`, `openDirectory` + `createDirectory`), inserts the folder, watches it, scans it, emits `library:changed`.
 - `refresh_all` scans every watched root serially; watcher callbacks call `scan_paths` with the changed directories, then emit `library:changed`.
+- **Directory events must scan recursively.** FSEvents reports a renamed/new series directory as a single path, not every child volume. `scan_paths` must, for each changed directory, run `rescan_dirs` (ancestor-aware, direct files) **and** `scan_watched_root(dir)` when the directory is a watched root or contains subdirectories (so a renamed series or new volume directory is discovered). Deduplicate the results. Compute affected directories as the changed dirs plus their ancestors within the watched roots so missing old volumes are marked before identity remap.
 - Preserve the Electron dev helper: in `run()`, when `ITSUKA_FIXTURE_ROOT` is set and is not already a watched folder, add it and scan it once at startup. This keeps the fixture-based smoke and dev workflow working without a dialog.
 - `library:changed` payload is the `LibrarySnapshot` JSON, same shape as Plan 1.
 - Bridge: `addWatchedFolder`, `removeWatchedFolder`, `refreshAll`, `onLibraryChanged` implemented; all other `ComicApi` methods still reject (Plan 3/4 fill them).
@@ -380,7 +381,7 @@ Expected: FAIL — unresolved service/commands.
 
 - [ ] **Step 4: Implement the service and commands**
 
-Use a serial scan queue (channel or mutex-queued task). Do not hold the DB mutex across a scan; scan first, then apply in a short transaction. Emit `library:changed` only after the apply commits. After add/remove, re-watch the remaining roots. Watcher callbacks must use `rescan_dirs` (ancestor-aware) rather than a full root scan. Add the dialog plugin and capabilities. Seed `ITSUKA_FIXTURE_ROOT` in `run()` as described above.
+Use a serial scan queue (channel or mutex-queued task). Do not hold the DB mutex across a scan; scan first, then apply in a short transaction. Emit `library:changed` only after the apply commits. After add/remove, re-watch the remaining roots. Watcher callbacks must use `rescan_dirs` plus the recursive directory-event rule above, never a blanket full-root scan on every file event. Add the dialog plugin and capabilities. Seed `ITSUKA_FIXTURE_ROOT` in `run()` as described above.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
