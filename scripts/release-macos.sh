@@ -16,7 +16,12 @@ APPLE_PASSWORD=${APPLE_PASSWORD:-}
 APPLE_TEAM_ID=${APPLE_TEAM_ID:-}
 
 if [[ "$SKIP_BUILD" != "1" ]]; then
-  (cd "$ROOT" && npm run tauri:build -- --bundles app)
+  (
+    cd "$ROOT"
+    env -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
+      -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
+      npm run tauri:build -- --bundles app
+  )
 fi
 
 APP_PATH=${APP_PATH:-}
@@ -55,13 +60,15 @@ sign_app() {
     return
   fi
   local dylib="$APP_PATH/Contents/Resources/resources/libpdfium.dylib"
-  if [[ -f "$dylib" ]]; then
-    sign_item "$dylib"
+  if [[ ! -f "$dylib" ]]; then
+    echo "missing bundled pdfium dylib: $dylib" >&2
+    exit 1
   fi
+  sign_item "$dylib"
   if [[ "$ADHOC" == "1" ]]; then
     codesign --force --deep --sign - --timestamp=none --entitlements "$ENTITLEMENTS" "$APP_PATH"
   else
-    codesign --force --deep --options runtime --timestamp --entitlements "$ENTITLEMENTS" \
+    codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" \
       --sign "$SIGN_IDENTITY" "$APP_PATH"
   fi
   codesign --verify --deep --strict --verbose=2 "$APP_PATH"
@@ -69,17 +76,21 @@ sign_app() {
 
 notarize() {
   local target=$1
-  xcrun notarytool submit "$target" \
+  if ! xcrun notarytool submit "$target" \
     --apple-id "$APPLE_ID" \
     --password "$APPLE_PASSWORD" \
     --team-id "$APPLE_TEAM_ID" \
     --wait \
-    --output-format json > "$TMP_DIR/notarize.json"
+    --output-format json > "$TMP_DIR/notarize.json"; then
+    cat "$TMP_DIR/notarize.json" >&2 || true
+    exit 1
+  fi
+  cat "$TMP_DIR/notarize.json"
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("status") == "Accepted", d' \
     "$TMP_DIR/notarize.json"
 }
 
-TMP_DIR=$(mktemp -d "${TMPDIR%/}/itsuka-release.XXXXXX")
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/itsuka-release.XXXXXX")
 STAGE_DIR="$TMP_DIR/stage"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -93,13 +104,14 @@ if [[ "$ADHOC" == "0" && "$SKIP_NOTARIZE" != "1" ]]; then
 fi
 
 mkdir -p "$OUTPUT_DIR" "$STAGE_DIR"
-cp -R "$APP_PATH" "$STAGE_DIR/$(basename "$APP_PATH")"
+ditto "$APP_PATH" "$STAGE_DIR/$(basename "$APP_PATH")"
 ln -s /Applications "$STAGE_DIR/Applications"
 DMG="$OUTPUT_DIR/$ASSET"
 rm -f "$DMG" "$DMG.sha256"
 hdiutil create -volname "$PRODUCT" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG"
 
 if [[ "$ADHOC" == "0" && "$SKIP_NOTARIZE" != "1" ]]; then
+  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
   notarize "$DMG"
   xcrun stapler staple "$DMG"
   xcrun stapler validate "$DMG"

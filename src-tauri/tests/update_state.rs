@@ -4,9 +4,13 @@ use tempfile::TempDir;
 
 use itsuka_comic_lib::update::state::{CachedUpdate, UpdateStateStore};
 use itsuka_comic_lib::update::version::{
-    MAX_RELEASE_NOTES_LENGTH, compare_versions, is_https_url, is_newer_version, parse_checksum,
-    parse_version,
+    MAX_RELEASE_NOTES_LENGTH, compare_versions, is_https_url, is_newer_version, is_repo_asset_url,
+    parse_checksum, parse_version,
 };
+
+fn repo_zip() -> &'static str {
+    "https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.7.0/ItsukaComic-mac-arm64.dmg"
+}
 
 fn cached(zip_url: &str) -> CachedUpdate {
     CachedUpdate {
@@ -58,6 +62,21 @@ fn parses_checksum_and_https_urls() {
     assert!(!is_https_url("file:///tmp/a.dmg"));
     assert!(!is_https_url("not a url"));
     assert!(!is_https_url("https://"));
+    assert!(is_repo_asset_url(
+        "https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.7.0/ItsukaComic-mac-arm64.dmg"
+    ));
+    assert!(!is_repo_asset_url(
+        "https://github.com/ItsukaKotori/ItsukaComic/../../attacker/repo/x"
+    ));
+    assert!(!is_repo_asset_url(
+        "https://api.github.com/ItsukaKotori/ItsukaComic/x"
+    ));
+    assert!(!is_repo_asset_url(
+        "https://github.com:444/ItsukaKotori/ItsukaComic/x"
+    ));
+    assert!(!is_repo_asset_url(
+        "https://user@github.com/ItsukaKotori/ItsukaComic/x"
+    ));
 }
 
 #[test]
@@ -70,7 +89,7 @@ fn state_round_trips_camel_case_json() {
         assert!(store.get().auto_check);
         store.set_auto_check(false);
         store.record_check(
-            Some(cached("https://github.com/x/ItsukaComic-mac-arm64.dmg")),
+            Some(cached(repo_zip())),
             "2026-12-12T01:02:03.000Z".to_string(),
         );
     }
@@ -83,10 +102,7 @@ fn state_round_trips_camel_case_json() {
         raw["latest"]["releaseUrl"],
         "https://github.com/ItsukaKotori/ItsukaComic/releases/tag/v0.7.0"
     );
-    assert_eq!(
-        raw["latest"]["zipUrl"],
-        "https://github.com/x/ItsukaComic-mac-arm64.dmg"
-    );
+    assert_eq!(raw["latest"]["zipUrl"], repo_zip());
     assert_eq!(
         raw["latest"]["sha256Url"],
         "https://github.com/ItsukaKotori/ItsukaComic/releases/download/v0.7.0/ItsukaComic-mac-arm64.dmg.sha256"
@@ -133,7 +149,7 @@ fn state_rejects_bad_shape_and_renames_corrupt() {
 fn state_clamps_notes_and_ignores_unsafe_urls() {
     let dir = TempDir::new().unwrap();
     let store = open_store(dir.path());
-    let mut unsafe_release = cached("http://github.com/x/ItsukaComic-mac-arm64.dmg");
+    let mut unsafe_release = cached("http://github.com/ItsukaKotori/ItsukaComic/x.dmg");
     unsafe_release.notes = "x".repeat(MAX_RELEASE_NOTES_LENGTH + 50);
     store.record_check(Some(unsafe_release), "2026-12-12T00:00:00.000Z".to_string());
     let reloaded = open_store(dir.path());
@@ -142,9 +158,42 @@ fn state_clamps_notes_and_ignores_unsafe_urls() {
         "http download URL is rejected"
     );
 
-    let mut long_notes = cached("https://github.com/x/ItsukaComic-mac-arm64.dmg");
+    let mut long_notes = cached(repo_zip());
     long_notes.notes = "y".repeat(MAX_RELEASE_NOTES_LENGTH + 50);
     store.record_check(Some(long_notes), "2026-12-12T00:00:00.000Z".to_string());
     let latest = open_store(dir.path()).get().latest.unwrap();
     assert_eq!(latest.notes.chars().count(), MAX_RELEASE_NOTES_LENGTH);
+}
+
+#[test]
+fn state_rejects_release_urls_outside_the_repo() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path());
+    let mut outside = cached("https://evil.example/ItsukaComic-mac-arm64.dmg");
+    outside.release_url = "https://evil.example/ItsukaComic".to_string();
+    store.record_check(Some(outside), "2026-12-12T00:00:00.000Z".to_string());
+    assert!(open_store(dir.path()).get().latest.is_none());
+}
+
+#[test]
+fn concurrent_flushes_keep_a_valid_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("update-state.json");
+    let store = std::sync::Arc::new(UpdateStateStore::new(path.clone()));
+    let mut handles = Vec::new();
+    for index in 0..8 {
+        let store = store.clone();
+        handles.push(std::thread::spawn(move || {
+            store.set_auto_check(index % 2 == 0);
+            store.record_check(None, format!("2026-12-12T00:00:0{index}.000Z"));
+            store.flush();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let raw = std::fs::read(&path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(parsed["version"], 1);
+    assert!(parsed.get("lastCheckAt").is_some());
 }

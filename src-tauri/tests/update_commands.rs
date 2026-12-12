@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use itsuka_comic_lib::update::service::{UpdateOptions, UpdatePhase, UpdateService};
-use itsuka_comic_lib::update::transport::{BoxFuture, DownloadError, UpdateTransport};
+use itsuka_comic_lib::update::service::{UpdateOptions, UpdatePhase, UpdateService, UpdateStatus};
+use itsuka_comic_lib::update::transport::{BoxFuture, CancelToken, DownloadError, UpdateTransport};
 
 #[derive(Default)]
 struct FakeTransport {
@@ -31,7 +31,7 @@ impl UpdateTransport for FakeTransport {
         &'a self,
         _url: &'a str,
         part: &'a Path,
-        _cancel: Arc<AtomicBool>,
+        _cancel: CancelToken,
         _progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'a>,
     ) -> BoxFuture<'a, Result<(), DownloadError>> {
         let bytes = self
@@ -146,6 +146,9 @@ fn open_release_rejects_non_github_url() {
     assert!(!is_release_url_allowed(
         "http://github.com/ItsukaKotori/ItsukaComic/releases"
     ));
+    assert!(!is_release_url_allowed(
+        "https://github.com/ItsukaKotori/ItsukaComic/../../attacker/repo"
+    ));
 
     let dir = tempfile::TempDir::new().unwrap();
     let service = new_service(dir.path(), vec![], vec![], vec![]);
@@ -153,4 +156,48 @@ fn open_release_rejects_non_github_url() {
         release_url_for(&service),
         "https://github.com/ItsukaKotori/ItsukaComic/releases"
     );
+}
+
+#[test]
+fn reveals_only_a_newly_verified_download() {
+    let base = UpdateStatus {
+        phase: UpdatePhase::Available,
+        current_version: "0.6.0".to_string(),
+        auto_check: true,
+        latest: None,
+        download: None,
+        downloaded: None,
+        error: None,
+    };
+    let mut downloaded = base.clone();
+    downloaded.phase = UpdatePhase::Downloaded;
+    assert!(itsuka_comic_lib::commands::update::should_reveal(
+        &base,
+        &downloaded
+    ));
+    assert!(!itsuka_comic_lib::commands::update::should_reveal(
+        &downloaded,
+        &downloaded
+    ));
+}
+
+#[test]
+fn exposes_the_release_url_only_for_stale_assets() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let service = new_service(dir.path(), vec![], vec![], vec![]);
+    let mut status = UpdateStatus {
+        phase: UpdatePhase::Available,
+        current_version: "0.6.0".to_string(),
+        auto_check: true,
+        latest: None,
+        download: None,
+        downloaded: None,
+        error: Some("更新文件已失效，请重新检查更新".to_string()),
+    };
+    assert_eq!(
+        itsuka_comic_lib::commands::update::stale_release_url(&service, &status).as_deref(),
+        Some("https://github.com/ItsukaKotori/ItsukaComic/releases")
+    );
+    status.error = Some("更新文件下载失败".to_string());
+    assert!(itsuka_comic_lib::commands::update::stale_release_url(&service, &status).is_none());
 }

@@ -55,7 +55,12 @@ pub(crate) fn parse_iso_millis(value: &str) -> Option<i64> {
     let minute = number(14, 16)?;
     let second = number(17, 19)?;
     let millis = number(20, 23)?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&number(11, 13)?)
+        || !(0..=59).contains(&number(14, 16)?)
+        || !(0..=60).contains(&number(17, 19)?)
+    {
         return None;
     }
     let days = days_from_civil(year, month, day);

@@ -13,7 +13,7 @@ fn csp_is_locked_down() {
     let config = read_json("tauri.conf.json");
     assert_eq!(
         config["app"]["security"]["csp"],
-        "default-src 'self'; img-src 'self' comic: blob: data:; connect-src ipc: http://ipc.localhost comic:; style-src 'self' 'unsafe-inline'"
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' comic: data: blob:; font-src 'self' data: blob:; frame-src 'self' blob: data:; connect-src 'self' blob: data: ipc: http://ipc.localhost comic:; worker-src 'self' blob:"
     );
 }
 
@@ -28,8 +28,12 @@ fn capabilities_grant_only_dialog_and_opener() {
         .collect();
     assert!(permissions.contains(&"core:default"));
     assert!(permissions.contains(&"dialog:allow-open"));
-    assert!(permissions.contains(&"opener:allow-open-url"));
-    assert!(permissions.contains(&"opener:allow-reveal-item-in-dir"));
+    assert!(
+        permissions
+            .iter()
+            .all(|permission| !permission.starts_with("opener:")),
+        "opener must only be reachable through validated Rust commands: {permissions:?}"
+    );
     assert!(
         permissions
             .iter()

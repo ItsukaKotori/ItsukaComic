@@ -9,8 +9,6 @@ use tauri_plugin_opener::OpenerExt;
 use crate::state::AppState;
 use crate::update::service::{UpdateService, UpdateStatus};
 
-const RELEASE_ORIGIN: &str = "https://github.com/ItsukaKotori/ItsukaComic/";
-
 pub fn get_update_status_with(service: &UpdateService) -> UpdateStatus {
     service.get_status()
 }
@@ -32,7 +30,7 @@ pub fn set_auto_check_updates_with(service: &UpdateService, enabled: bool) -> Up
 }
 
 pub fn is_release_url_allowed(url: &str) -> bool {
-    url.starts_with(RELEASE_ORIGIN) && crate::update::version::is_https_url(url)
+    crate::update::version::is_repo_asset_url(url)
 }
 
 pub fn release_url_for(service: &UpdateService) -> String {
@@ -43,6 +41,20 @@ pub fn release_url_for(service: &UpdateService) -> String {
 
 pub fn reveal_target_for(service: &UpdateService) -> Option<PathBuf> {
     service.downloaded_path()
+}
+
+pub fn should_reveal(before: &UpdateStatus, after: &UpdateStatus) -> bool {
+    before.phase != crate::update::service::UpdatePhase::Downloaded
+        && after.phase == crate::update::service::UpdatePhase::Downloaded
+}
+
+pub fn stale_release_url(service: &UpdateService, status: &UpdateStatus) -> Option<String> {
+    if status.error.as_deref() == Some("更新文件已失效，请重新检查更新") {
+        let url = release_url_for(service);
+        is_release_url_allowed(&url).then_some(url)
+    } else {
+        None
+    }
 }
 
 #[tauri::command(async)]
@@ -56,8 +68,21 @@ pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateStatu
 }
 
 #[tauri::command(async)]
-pub async fn download_update(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
-    Ok(download_update_with(&state.update).await)
+pub async fn download_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateStatus, String> {
+    let before = get_update_status_with(&state.update);
+    let status = download_update_with(&state.update).await;
+    if should_reveal(&before, &status)
+        && let Some(path) = reveal_target_for(&state.update)
+    {
+        let _ = app.opener().reveal_item_in_dir(path);
+    }
+    if let Some(url) = stale_release_url(&state.update, &status) {
+        let _ = app.opener().open_url(url, None::<&str>);
+    }
+    Ok(status)
 }
 
 #[tauri::command(async)]
@@ -94,14 +119,18 @@ pub fn show_downloaded_update(app: AppHandle, state: State<'_, AppState>) -> Res
         .map_err(|error| error.to_string())
 }
 
+fn package_version() -> String {
+    crate::app_context().package_info().version.to_string()
+}
+
 pub fn current_version() -> String {
     if cfg!(debug_assertions) {
         std::env::var("ITSUKA_UPDATE_CURRENT_VERSION")
             .ok()
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+            .unwrap_or_else(package_version)
     } else {
-        env!("CARGO_PKG_VERSION").to_string()
+        package_version()
     }
 }
 

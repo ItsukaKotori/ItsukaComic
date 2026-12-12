@@ -54,3 +54,28 @@ fn removes_only_stale_error_pages() {
     assert!(!dir.path().join("itsuka-startup-error-2.html").exists());
     assert!(dir.path().join("keep.html").exists());
 }
+
+#[test]
+fn startup_error_context_has_no_main_window() {
+    let context = itsuka_comic_lib::startup_error::startup_context();
+    assert!(
+        context.config().app.windows.is_empty(),
+        "the error app must not create the normal 1600x1000 main window"
+    );
+}
+
+#[test]
+fn nearest_existing_dir_walks_up() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let file = dir.path().join("not-a-dir");
+    std::fs::write(&file, b"x").unwrap();
+    assert_eq!(
+        itsuka_comic_lib::startup_error::nearest_existing_dir(&file),
+        dir.path().to_path_buf()
+    );
+    let missing = dir.path().join("missing").join("child");
+    assert_eq!(
+        itsuka_comic_lib::startup_error::nearest_existing_dir(&missing),
+        dir.path().to_path_buf()
+    );
+}

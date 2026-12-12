@@ -6,7 +6,7 @@
 
 - 运行时从 Electron 迁移到 Tauri v2：dmg 约 14 MiB、`.app` 约 33 MiB，空闲内存约为 Electron 的 30–40%，5,000 系列书库空闲 CPU 接近 0。
 - 数据无缝迁移：旧 `library.json` 导入 SQLite，v1–v7 升到 v8；进度、标签、隐藏页、最近临时打开、阅读器偏好与侧栏状态保留。
-- 新增临时 CBZ/ZIP（窗口拖入、`⌘O`、最近记录），退出清理临时页。
+- 临时 CBZ/ZIP 查看迁移到 Rust：窗口拖入、`⌘O`、最近记录与退出清理保持不变。
 - 更新器迁移到 Rust：自动检查、24 小时节流、下载 + sha256 校验、Finder 显示、取消，不自动安装。
 - 启动失败显示独立错误窗口（原因、数据目录、打开目录/退出）。
 - CSP 与 capabilities 收紧；CI 支持 Developer ID 签名、公证与装订；Release 资产名保持不变。
@@ -60,7 +60,7 @@
 - 发现新版本时设置入口显示提示点；先提示，不自动下载。
 - 从 Release 下载 `ItsukaComic-mac-arm64.zip`（本地文件名包含版本号）与 `.sha256`；校验信息只在内存中读取、不保存，校验通过后在 Finder 中显示，由用户退出后手动替换。
 - 检查/下载失败不会清掉已知新版本或已下载文件。
-- CI 在发布 Release 前校验 tag 与 `package.json` 版本一致。
+- CI 在发布 Release 前校验 tag 与 `package.json`、`tauri.conf.json`、`Cargo.toml` 三处版本一致。
 
 ## [0.3.0] - 2026-12-03
 

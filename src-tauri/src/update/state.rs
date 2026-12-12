@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use super::version::{MAX_RELEASE_NOTES_LENGTH, is_https_url};
+use super::version::{MAX_RELEASE_NOTES_LENGTH, is_repo_asset_url};
 use crate::clock::now_millis;
 
 const URL_FIELDS: [&str; 3] = ["releaseUrl", "zipUrl", "sha256Url"];
@@ -88,6 +88,7 @@ impl Default for UpdateStateFile {
 pub struct UpdateStateStore {
     file_path: PathBuf,
     state: Mutex<UpdateStateFile>,
+    flush_lock: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,6 +100,7 @@ impl UpdateStateStore {
         let store = Self {
             file_path,
             state: Mutex::new(UpdateStateFile::default()),
+            flush_lock: Mutex::new(()),
         };
         store.load();
         store
@@ -123,6 +125,7 @@ impl UpdateStateStore {
     }
 
     pub fn flush(&self) {
+        let _flush = lock(&self.flush_lock);
         let payload = {
             let state = lock(&self.state);
             match serde_json::to_vec(&*state) {
@@ -208,7 +211,7 @@ fn sanitize_value(value: &serde_json::Value) -> Option<CachedUpdate> {
         field(name)?;
     }
     for name in URL_FIELDS {
-        if !is_https_url(&field(name)?) {
+        if !is_repo_asset_url(&field(name)?) {
             return None;
         }
     }

@@ -69,6 +69,19 @@ fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+/// 只接受本仓库的 GitHub Release 资产/页面 URL。
+pub fn is_repo_asset_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("github.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path().starts_with("/ItsukaKotori/ItsukaComic/")
+}
+
 /// 只接受能解析、协议为 https 且带主机名的绝对 URL。
 pub fn is_https_url(value: &str) -> bool {
     url::Url::parse(value)

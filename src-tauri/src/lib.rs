@@ -201,6 +201,7 @@ fn run_app(state: AppState) {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
+                state.update.cancel_download();
                 state.archive.close_all();
                 state.recent_archives.flush();
             }

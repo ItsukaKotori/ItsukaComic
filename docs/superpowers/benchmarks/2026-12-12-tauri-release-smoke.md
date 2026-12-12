@@ -22,11 +22,12 @@ hdiutil verify                    VALID
 
 | 指标 | Electron 0.5.1（22 系列，整个应用） | Tauri 0.6.0 release | 占比 |
 |---|---|---|---|
-| 空闲 RSS | 721 MiB | 198.5 MiB（203,280 KB） | 27.5% |
-| 空闲 footprint | 327 MiB | 136.0 MiB（139,264 KB） | 41.6% |
+| 空闲 RSS（整个应用） | 721 MiB | 343.2 MiB（主进程 209.0 + WebKit GPU 45.7 + WebContent 75.7 + Networking 12.7 MiB） | 47.6% |
+| 空闲 RSS（仅主进程） | 381 MiB | 209.0 MiB（214,064 KB） | 54.9% |
+| 空闲 footprint（主进程） | 97 MiB | 136.0 MiB（139,264 KB） | 140.2%（未计入 WebKit helper footprint） |
 | 空闲 CPU | — | 0.0% | — |
 
-门槛：空闲内存 ≤ 基线 50% — **通过**。
+门槛：空闲内存 ≤ 基线 50% — **RSS 通过（47.6%）**；`footprint` 仅主进程为 140%，未计 WebKit helper，不能作为整应用结论。
 
 ## 5,000 系列稳定性（release）
 
@@ -55,12 +56,12 @@ cargo fmt --check                                   clean
 ## 未自动化 / 未测量
 
 - 冷启动到书架网格、PDF/长条阅读峰值内存、关闭阅读器后内存：**not measured — 本轮未做 GUI 驱动**。
-- CSP 下 folder/PDF/EPUB/CBZ 的实际渲染：**not observed — 测试时用户会话被全屏应用占用**；配置已由 `security_config` 测试逐字断言，debug build 成功。
+- CSP 下 folder/PDF/EPUB/CBZ 的实际渲染：**release GUI 已观察** folder 图片、fixed-layout EPUB（含 CSS 定位）、image-only EPUB、书架与设置面板；**text EPUB 未观察**；CBZ 未在本轮 release GUI 复测（debug 已验证）。
 - 公证与 Developer ID 签名：**not measured — 本机无证书**；ad-hoc 路径已跑通，CI 的证书导入/公证步骤未在本机执行。
 - 旧版 v0.5.1 更新器下载新 dmg 的端到端：**not measured — 需要 GitHub Release 资产**。
 
 ## 已知差异 / 限制
 
-- 启动失败页使用 `<tmp>/itsuka-startup-error-<pid>.html` + `file://` 加载，并显式 `window.show()`；下次失败启动会清理旧页面。
+- 启动失败页使用 `<tmp>/itsuka-startup-error-<pid>.html` + `file://` 加载，并显式 `window.show()`；release GUI 观察到仅创建 560×400 错误窗口（没有 main 窗口）；临时页在退出时清理。
 - 更新检查只在 release 构建自动执行；debug 构建手动检查仍可用。
 - 自动检查、下载、校验、取消、Finder 显示与 Release 打开已由 Rust/桥接测试覆盖，真实 GitHub 网络未在本轮触发。

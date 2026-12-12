@@ -105,6 +105,13 @@ jobs:
               console.error(`tag ${tag} does not match tauri.conf.json v${t.version}`);
               process.exit(1);
             }
+            const fs = require("fs");
+            const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const version = /^version = "(.+)"$/m.exec(cargo)?.[1];
+            if (`v${version}` !== tag) {
+              console.error(`tag ${tag} does not match Cargo.toml v${version}`);
+              process.exit(1);
+            }
           '
 
       - name: Import signing certificate
@@ -121,21 +128,25 @@ jobs:
           if [ -f "$CSC_LINK" ]; then
             cp "$CSC_LINK" "$CERT"
           else
-            printf '%s' "$CSC_LINK" | base64 --decode > "$CERT"
+            printf '%s' "${CSC_LINK#*,}" | base64 --decode > "$CERT"
           fi
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
-          security create-keychain -p actions "$KEYCHAIN"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 20)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p actions "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security import "$CERT" -k "$KEYCHAIN" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -k actions "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk 'NR==1{print $2}')
+          rm -f "$CERT"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          mapfile -t EXISTING < <(security list-keychains -d user | tr -d '"')
+          security list-keychains -d user -s "$KEYCHAIN" "${EXISTING[@]}"
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | ./scripts/find-signing-identity.sh)
           if [ -z "$IDENTITY" ]; then
-            echo "No codesigning identity found in the imported certificate." >&2
+            echo "No Developer ID Application identity found in the imported certificate." >&2
             exit 1
           fi
           echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "KEYCHAIN_PATH=$KEYCHAIN" >> "$GITHUB_ENV"
 
       - name: Package, sign and notarize
         env:
@@ -164,3 +175,14 @@ jobs:
             dist/ItsukaComic-mac-arm64.dmg.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cleanup signing material
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ env.KEYCHAIN_PATH }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi

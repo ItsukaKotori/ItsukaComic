@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use itsuka_comic_lib::update::service::{UpdateOptions, UpdatePhase, UpdateService, parse_release};
 use itsuka_comic_lib::update::state::UpdateStateStore;
-use itsuka_comic_lib::update::transport::{BoxFuture, DownloadError, UpdateTransport};
+use itsuka_comic_lib::update::transport::{BoxFuture, CancelToken, DownloadError, UpdateTransport};
 
 const NOW: u128 = 1_700_000_000_000;
 
@@ -48,7 +48,7 @@ impl UpdateTransport for FakeTransport {
         &'a self,
         _url: &'a str,
         _part: &'a Path,
-        _cancel: Arc<AtomicBool>,
+        _cancel: CancelToken,
         _progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'a>,
     ) -> BoxFuture<'a, Result<(), DownloadError>> {
         Box::pin(async move { Err(DownloadError::new("unexpected download")) })
@@ -230,5 +230,41 @@ async fn check_failure_sets_error_phase() {
             .get()
             .last_check_at
             .is_none()
+    );
+}
+
+#[test]
+fn idle_status_omits_empty_optional_fields() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let service = new_service(
+        FakeTransport::with_json(vec![]),
+        &dir.path().join("update-state.json"),
+        true,
+    );
+    let json = serde_json::to_value(service.get_status()).unwrap();
+    assert_eq!(json["phase"], "idle");
+    assert!(
+        json.get("latest").is_none(),
+        "latest must be absent: {json}"
+    );
+    assert!(
+        json.get("download").is_none(),
+        "download must be absent: {json}"
+    );
+    assert!(
+        json.get("downloaded").is_none(),
+        "downloaded must be absent: {json}"
+    );
+    assert!(json.get("error").is_none(), "error must be absent: {json}");
+}
+
+#[test]
+fn parse_release_rejects_urls_outside_the_repo() {
+    let mut payload = release_payload("v0.7.0");
+    payload["assets"][0]["browser_download_url"] =
+        json!("https://evil.example/ItsukaComic-mac-arm64.dmg");
+    assert_eq!(
+        parse_release(&payload).unwrap_err(),
+        "最新 Release 缺少更新文件"
     );
 }

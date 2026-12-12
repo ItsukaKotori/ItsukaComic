@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use tauri::menu::{Menu, MenuItem};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 
@@ -95,6 +96,27 @@ pub fn render_startup_error_page(message: &str, data_dir: &Path) -> String {
 }
 
 /// 显示错误窗口并阻塞到窗口关闭，然后以退出码 1 结束。
+/// 只保留错误窗口：正常启动的 main 窗口配置必须清掉。
+pub fn startup_context() -> tauri::Context {
+    let mut context = crate::app_context();
+    context.config_mut().app.windows.clear();
+    context
+}
+
+/// 打开数据目录前先找到最近一个真实存在的目录（文件路径取父目录）。
+pub fn nearest_existing_dir(path: &Path) -> PathBuf {
+    let mut current = path;
+    loop {
+        if current.is_dir() {
+            return current.to_path_buf();
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent,
+            _ => return PathBuf::from("/"),
+        }
+    }
+}
+
 pub fn show_startup_error(failure: StartupFailure) -> ! {
     eprintln!(
         "startup failed: {} (data dir {})",
@@ -112,21 +134,40 @@ pub fn show_startup_error(failure: StartupFailure) -> ! {
     let setup_page = page_path.clone();
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // 错误窗口只保留自己的退出入口；默认菜单的 Cmd+Q 会以 0 退出。
+        .menu(|app| {
+            let quit = MenuItem::with_id(
+                app,
+                "startup-quit",
+                "退出 ItsukaComic",
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?;
+            Menu::with_items(app, &[&quit])
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "startup-quit" {
+                app.exit(1);
+            }
+        })
         .setup(move |app| {
             let url = tauri::Url::from_file_path(&setup_page)
                 .map_err(|_| "invalid startup error page".to_string())?;
             let open_handle = app.handle().clone();
             let close_handle = app.handle().clone();
-            let data_dir = failure.data_dir.clone();
+            let data_dir = nearest_existing_dir(&failure.data_dir);
+            let page_url = url.to_string();
             let window = WebviewWindowBuilder::new(app, "startup-error", WebviewUrl::External(url))
                 .title("ItsukaComic")
                 .inner_size(560.0, 400.0)
+                .minimizable(false)
+                .maximizable(false)
                 .resizable(false)
                 .visible(true)
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true)
                 .on_navigation(move |url| {
-                    if url.scheme() == "file" {
+                    if url.as_str() == page_url {
                         return true;
                     }
                     match resolve_startup_error_action(url.as_str()) {
@@ -157,11 +198,22 @@ pub fn show_startup_error(failure: StartupFailure) -> ! {
             });
             Ok(())
         })
-        .build(crate::app_context());
+        .build(startup_context());
 
     match result {
         Ok(app) => {
-            app.run(|_, _| {});
+            let cleanup = page_path.clone();
+            app.run(move |app, event| {
+                if let tauri::RunEvent::ExitRequested { code, api, .. } = &event
+                    && *code != Some(1)
+                {
+                    api.prevent_exit();
+                    app.exit(1);
+                }
+                if matches!(event, tauri::RunEvent::Exit) {
+                    let _ = std::fs::remove_file(&cleanup);
+                }
+            });
             let _ = std::fs::remove_file(&page_path);
             std::process::exit(1);
         }

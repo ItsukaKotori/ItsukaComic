@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use itsuka_comic_lib::update::service::{UpdateOptions, UpdatePhase, UpdateService};
-use itsuka_comic_lib::update::transport::{BoxFuture, DownloadError, UpdateTransport};
+use itsuka_comic_lib::update::transport::{BoxFuture, CancelToken, DownloadError, UpdateTransport};
 
 const NOW: u128 = 1_700_000_000_000;
 
@@ -24,6 +24,7 @@ struct FakeTransport {
     text: Mutex<VecDeque<Result<Option<String>, String>>>,
     downloads: Mutex<VecDeque<DownloadMode>>,
     json_calls: AtomicUsize,
+    json_delay_ms: AtomicUsize,
 }
 
 impl FakeTransport {
@@ -37,6 +38,7 @@ impl FakeTransport {
             text: Mutex::new(text.into()),
             downloads: Mutex::new(downloads.into()),
             json_calls: AtomicUsize::new(0),
+            json_delay_ms: AtomicUsize::new(0),
         })
     }
 }
@@ -45,7 +47,13 @@ impl UpdateTransport for FakeTransport {
     fn fetch_json<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Result<Value, String>> {
         self.json_calls.fetch_add(1, Ordering::SeqCst);
         let next = self.json.lock().unwrap().pop_front();
-        Box::pin(async move { next.unwrap_or_else(|| Err("no canned response".to_string())) })
+        let delay = self.json_delay_ms.load(Ordering::Relaxed);
+        Box::pin(async move {
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+            }
+            next.unwrap_or_else(|| Err("no canned response".to_string()))
+        })
     }
 
     fn fetch_text<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
@@ -57,7 +65,7 @@ impl UpdateTransport for FakeTransport {
         &'a self,
         _url: &'a str,
         part: &'a Path,
-        cancel: Arc<AtomicBool>,
+        cancel: CancelToken,
         progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'a>,
     ) -> BoxFuture<'a, Result<(), DownloadError>> {
         let mode = self
@@ -77,7 +85,7 @@ impl UpdateTransport for FakeTransport {
                     std::fs::write(part, &bytes).unwrap();
                     progress(bytes.len() as u64, None);
                     for _ in 0..5_000 {
-                        if cancel.load(Ordering::Relaxed) {
+                        if cancel.is_cancelled() {
                             return Err(DownloadError {
                                 cancelled: true,
                                 status: None,
@@ -336,4 +344,87 @@ async fn startup_removes_old_part_files() {
     assert!(!downloads.join("ItsukaComic-old.zip.part").exists());
     assert!(!downloads.join("ItsukaComic-old.dmg.part").exists());
     assert!(downloads.join("other.part").exists());
+}
+
+#[tokio::test]
+async fn refresh_with_no_newer_release_returns_to_up_to_date() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let transport = FakeTransport::new(
+        vec![Ok(release_payload("v0.7.0")), Ok(release_payload("v0.5.0"))],
+        vec![Ok(None)],
+        vec![DownloadMode::Bytes(b"unused".to_vec())],
+    );
+    let service = available_service(transport, dir.path(), "v0.7.0").await;
+
+    let status = service.download().await;
+    assert_eq!(status.phase, UpdatePhase::UpToDate);
+    assert!(status.latest.is_none());
+    assert!(status.error.is_none());
+}
+
+#[tokio::test]
+async fn cancel_during_refresh_is_cancelled() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let transport = FakeTransport::new(
+        vec![Ok(release_payload("v0.7.0")), Ok(release_payload("v0.7.1"))],
+        vec![Ok(None)],
+        vec![],
+    );
+    transport
+        .json_delay_ms
+        .store(500, std::sync::atomic::Ordering::Relaxed);
+    let service = Arc::new(available_service(transport.clone(), dir.path(), "v0.7.0").await);
+    transport
+        .json_delay_ms
+        .store(500, std::sync::atomic::Ordering::Relaxed);
+
+    let download = {
+        let service = service.clone();
+        tokio::spawn(async move { service.download().await })
+    };
+    for _ in 0..400 {
+        if transport.json_calls.load(Ordering::Relaxed) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    service.cancel_download();
+    let status = download.await.unwrap();
+    assert_eq!(status.phase, UpdatePhase::Available);
+    assert!(status.error.is_none(), "{status:?}");
+}
+
+#[tokio::test]
+async fn concurrent_downloads_share_one_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let bytes = b"one file".to_vec();
+    let transport = FakeTransport::new(
+        vec![Ok(release_payload("v0.7.0"))],
+        vec![Ok(Some(checksum(&bytes)))],
+        vec![DownloadMode::Bytes(bytes.clone())],
+    );
+    let service = Arc::new(available_service(transport, dir.path(), "v0.7.0").await);
+
+    let (first, second) = tokio::join!(service.download(), service.download());
+    assert_eq!(first.phase, UpdatePhase::Downloaded);
+    assert_eq!(second.phase, UpdatePhase::Downloaded);
+    assert_eq!(std::fs::read(target(dir.path(), "v0.7.0")).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn checksum_network_failure_is_not_stale() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let transport = FakeTransport::new(
+        vec![Ok(release_payload("v0.7.0")), Ok(release_payload("v0.7.1"))],
+        vec![Ok(None), Err("boom".to_string())],
+        vec![],
+    );
+    let service = available_service(transport, dir.path(), "v0.7.0").await;
+
+    let status = service.download().await;
+    assert_eq!(
+        status.error.as_deref(),
+        Some("更新文件下载失败"),
+        "network failure must not be reported as a stale release"
+    );
 }

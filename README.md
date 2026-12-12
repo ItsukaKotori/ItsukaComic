@@ -49,7 +49,7 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 
 ### PDF 与 EPUB
 
-- PDF 在主进程按需渲染，打开大文档时不会预渲染整本。
+- PDF 由 Rust/pdfium 按需渲染，打开大文档时不会预渲染整本。
 - 纯图片 EPUB 按 spine 提取整页图，继续使用图片阅读器。
 - 文字 EPUB 使用独立阅读视图：分页、目录（`T`）、字号 80–160%、纸色/护眼/夜间主题。
 - 文字 EPUB 支持按 CFI 的书签、精确续读和百分比跳转（`G`）。
@@ -210,7 +210,7 @@ Tauri v2（Rust）+ 系统 WebView（WKWebView）承载现有 React 渲染层。
 - `ITSUKA_DATA_DIR=/path/to/data`：显式指定数据目录（正式包同样生效），目录不存在会自动创建。
 - `ITSUKA_UPDATE_CURRENT_VERSION=0.2.0`：仅开发模式生效，覆盖当前版本号以测试更新界面。
 
-CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 Release 前会校验 tag 与 `package.json` 版本一致，推送 `v*` 标签会把 dmg 和校验文件发布到 Release。
+CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打包；发布 Release 前会校验 tag 与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处版本一致，推送 `v*` 标签会把 dmg 和校验文件发布到 Release。
 
 ## 已知限制
 

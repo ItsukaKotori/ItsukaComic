@@ -7,8 +7,6 @@
   ],
   "permissions": [
     "core:default",
-    "dialog:allow-open",
-    "opener:allow-open-url",
-    "opener:allow-reveal-item-in-dir"
+    "dialog:allow-open"
   ]
 }

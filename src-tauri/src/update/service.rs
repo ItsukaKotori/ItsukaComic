@@ -2,7 +2,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
@@ -10,11 +9,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::state::{CachedUpdate, UpdateRelease, UpdateStateStore};
-use super::transport::UpdateTransport;
+use super::transport::{CancelToken, UpdateTransport};
 use super::version::{
-    MAX_RELEASE_NOTES_LENGTH, is_https_url, is_newer_version, parse_checksum, parse_version,
+    MAX_RELEASE_NOTES_LENGTH, is_newer_version, is_repo_asset_url, parse_checksum, parse_version,
 };
 use crate::clock::{iso_8601, parse_iso_millis};
+use tokio::sync::watch;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DMG_ASSET_NAME: &str = "ItsukaComic-mac-arm64.dmg";
@@ -54,9 +54,13 @@ pub struct UpdateStatus {
     pub phase: UpdatePhase,
     pub current_version: String,
     pub auto_check: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub latest: Option<UpdateRelease>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub download: Option<UpdateDownloadProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub downloaded: Option<UpdateDownloaded>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -79,7 +83,7 @@ struct RuntimeState {
     error: Option<String>,
     check_inflight: bool,
     download_inflight: bool,
-    download_cancel: Option<Arc<AtomicBool>>,
+    download_cancel: Option<CancelToken>,
     last_progress_emit: i64,
 }
 
@@ -101,11 +105,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 type StatusListener = Arc<dyn Fn(UpdateStatus) + Send + Sync>;
 
+async fn wait_until_idle(sender: &watch::Sender<bool>) {
+    let mut receiver = sender.subscribe();
+    while *receiver.borrow() {
+        if receiver.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
 pub struct UpdateService {
     options: UpdateOptions,
     state: UpdateStateStore,
     runtime: Mutex<RuntimeState>,
     listeners: Mutex<Vec<StatusListener>>,
+    check_active: watch::Sender<bool>,
+    download_active: watch::Sender<bool>,
 }
 
 impl UpdateService {
@@ -119,7 +134,12 @@ impl UpdateService {
             .is_some_and(|release| is_newer_version(&options.current_version, &release.version))
         {
             (UpdatePhase::Available, cached.latest)
-        } else if cached.last_check_at.is_some() {
+        } else if cached
+            .last_check_at
+            .as_deref()
+            .and_then(parse_iso_millis)
+            .is_some()
+        {
             (UpdatePhase::UpToDate, None)
         } else {
             (UpdatePhase::Idle, None)
@@ -133,6 +153,8 @@ impl UpdateService {
                 ..RuntimeState::default()
             }),
             listeners: Mutex::new(Vec::new()),
+            check_active: watch::channel(false).0,
+            download_active: watch::channel(false).0,
         }
     }
 
@@ -152,21 +174,36 @@ impl UpdateService {
     }
 
     pub async fn check(&self, auto: bool) -> UpdateStatus {
-        {
+        if *self.check_active.borrow() {
+            wait_until_idle(&self.check_active).await;
+            return self.get_status();
+        }
+        let started = {
             let mut runtime = lock(&self.runtime);
-            if runtime.download_inflight || runtime.check_inflight {
+            if runtime.download_inflight {
                 return self.status_with(&runtime);
             }
-            if auto {
-                let state = self.state.get();
-                if !self.options.packaged || !state.auto_check || self.checked_recently(&state) {
-                    return self.status_with(&runtime);
+            if runtime.check_inflight {
+                false
+            } else {
+                if auto {
+                    let state = self.state.get();
+                    if !self.options.packaged || !state.auto_check || self.checked_recently(&state)
+                    {
+                        return self.status_with(&runtime);
+                    }
                 }
+                runtime.check_inflight = true;
+                runtime.phase = UpdatePhase::Checking;
+                runtime.error = None;
+                true
             }
-            runtime.check_inflight = true;
-            runtime.phase = UpdatePhase::Checking;
-            runtime.error = None;
+        };
+        if !started {
+            wait_until_idle(&self.check_active).await;
+            return self.get_status();
         }
+        self.check_active.send(true).ok();
         self.emit();
 
         let url = self.release_api_url();
@@ -222,6 +259,7 @@ impl UpdateService {
         if succeeded {
             self.state.record_check(recorded, iso_8601(now));
         }
+        self.check_active.send(false).ok();
         self.emit();
         self.get_status()
     }
@@ -283,7 +321,7 @@ pub fn parse_release(payload: &Value) -> Result<CachedUpdate, String> {
     let Some(release_url) = object.get("html_url").and_then(Value::as_str) else {
         return Err("GitHub 返回的数据不完整".to_string());
     };
-    if !is_https_url(release_url) {
+    if !is_repo_asset_url(release_url) {
         return Err("GitHub 返回的数据不完整".to_string());
     }
     let Some(published_at) = object
@@ -333,7 +371,7 @@ pub fn parse_release(payload: &Value) -> Result<CachedUpdate, String> {
 fn find_asset_url(assets: &[Value], name: &str) -> Option<String> {
     assets.iter().find_map(|asset| {
         let url = asset.get("browser_download_url")?.as_str()?;
-        if asset.get("name")?.as_str()? != name || !is_https_url(url) {
+        if asset.get("name")?.as_str()? != name || !is_repo_asset_url(url) {
             return None;
         }
         Some(url.to_string())
@@ -348,44 +386,66 @@ enum ChecksumError {
     Failure(String),
 }
 
+enum RefreshError {
+    Cancelled,
+    Failed,
+}
+
+enum HashError {
+    Cancelled,
+    Failed,
+}
+
 impl UpdateService {
     pub async fn download(&self) -> UpdateStatus {
-        let (release, cancel, target) = {
+        if *self.check_active.borrow() {
+            wait_until_idle(&self.check_active).await;
+        }
+        if *self.download_active.borrow() {
+            wait_until_idle(&self.download_active).await;
+            return self.get_status();
+        }
+        let setup = {
             let mut runtime = lock(&self.runtime);
             if runtime.download_inflight {
-                return self.status_with(&runtime);
-            }
-            let Some(release) = runtime.latest.clone() else {
+                None
+            } else if let Some(release) = runtime.latest.clone() {
+                if runtime
+                    .downloaded
+                    .as_ref()
+                    .is_some_and(|downloaded| downloaded.tag == release.tag)
+                {
+                    return self.status_with(&runtime);
+                }
+                let cancel = CancelToken::new();
+                let target = resolve_download_target(&self.options.downloads_dir, &release.tag);
+                runtime.download_inflight = true;
+                runtime.download_cancel = Some(cancel.clone());
+                runtime.phase = UpdatePhase::Downloading;
+                runtime.error = None;
+                runtime.last_progress_emit = (self.options.now)() as i64;
+                runtime.download = Some(UpdateDownloadProgress {
+                    file_name: target
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    received: 0,
+                    total: None,
+                });
+                Some((release, cancel, target))
+            } else {
                 runtime.error = Some("当前没有可下载的更新".to_string());
                 runtime.phase = runtime.completed_phase();
                 drop(runtime);
                 self.emit();
                 return self.get_status();
-            };
-            if runtime
-                .downloaded
-                .as_ref()
-                .is_some_and(|downloaded| downloaded.tag == release.tag)
-            {
-                return self.status_with(&runtime);
             }
-            let cancel = Arc::new(AtomicBool::new(false));
-            let target = resolve_download_target(&self.options.downloads_dir, &release.tag);
-            runtime.download_inflight = true;
-            runtime.download_cancel = Some(cancel.clone());
-            runtime.phase = UpdatePhase::Downloading;
-            runtime.error = None;
-            runtime.last_progress_emit = (self.options.now)() as i64;
-            runtime.download = Some(UpdateDownloadProgress {
-                file_name: target
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                received: 0,
-                total: None,
-            });
-            (release, cancel, target)
         };
+        let Some((release, cancel, target)) = setup else {
+            wait_until_idle(&self.download_active).await;
+            return self.get_status();
+        };
+        self.download_active.send(true).ok();
         self.emit();
 
         self.run_download(release, cancel, target).await;
@@ -395,13 +455,14 @@ impl UpdateService {
             runtime.download_inflight = false;
             runtime.download_cancel = None;
         }
+        self.download_active.send(false).ok();
         self.emit();
         self.get_status()
     }
 
     pub fn cancel_download(&self) -> UpdateStatus {
         if let Some(cancel) = lock(&self.runtime).download_cancel.clone() {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel();
         }
         self.get_status()
     }
@@ -429,7 +490,7 @@ impl UpdateService {
     async fn run_download(
         &self,
         mut release: CachedUpdate,
-        cancel: Arc<AtomicBool>,
+        cancel: CancelToken,
         mut target: PathBuf,
     ) {
         if std::fs::create_dir_all(&self.options.downloads_dir).is_err() {
@@ -454,13 +515,17 @@ impl UpdateService {
                         self.emit();
                         return;
                     }
-                    Err(()) => return self.finish_stale(Some(&part)),
+                    Err(RefreshError::Cancelled) => return self.finish_cancelled(Some(&part)),
+                    Err(RefreshError::Failed) => return self.finish_stale(Some(&part)),
                 }
                 checksum_url = release.sha256_url.clone();
                 match self.fetch_checksum(&checksum_url, &cancel).await {
                     Ok(value) => value,
                     Err(ChecksumError::Cancelled) => return self.finish_cancelled(Some(&part)),
-                    Err(_) => return self.finish_stale(Some(&part)),
+                    Err(ChecksumError::Failure(message)) => {
+                        return self.finish_failure(message, Some(&part));
+                    }
+                    Err(ChecksumError::Missing) => return self.finish_stale(Some(&part)),
                 }
             }
             Err(ChecksumError::Failure(message)) => {
@@ -468,7 +533,7 @@ impl UpdateService {
             }
         };
 
-        if !is_https_url(&release.zip_url) {
+        if !is_repo_asset_url(&release.zip_url) {
             return self.finish_failure("更新文件下载失败".to_string(), Some(&part));
         }
 
@@ -499,7 +564,8 @@ impl UpdateService {
                     self.emit();
                     return;
                 }
-                Err(()) => return self.finish_stale(Some(&part)),
+                Err(RefreshError::Cancelled) => return self.finish_cancelled(Some(&part)),
+                Err(RefreshError::Failed) => return self.finish_stale(Some(&part)),
             }
             if release.sha256_url != checksum_url {
                 checksum_url = release.sha256_url.clone();
@@ -509,7 +575,7 @@ impl UpdateService {
                     Err(_) => return self.finish_stale(Some(&part)),
                 }
             }
-            if !is_https_url(&release.zip_url) {
+            if !is_repo_asset_url(&release.zip_url) {
                 return self.finish_failure("更新文件下载失败".to_string(), Some(&part));
             }
             result = self
@@ -539,11 +605,14 @@ impl UpdateService {
         self.publish_progress(received, total);
         self.emit();
 
-        let actual = match hash_file(&part) {
+        let actual = match hash_file(&part, &cancel) {
             Ok(value) => value,
-            Err(_) => return self.finish_failure("更新文件下载失败".to_string(), Some(&part)),
+            Err(HashError::Cancelled) => return self.finish_cancelled(Some(&part)),
+            Err(HashError::Failed) => {
+                return self.finish_failure("更新文件下载失败".to_string(), Some(&part));
+            }
         };
-        if cancel.load(Ordering::Acquire) {
+        if cancel.is_cancelled() {
             return self.finish_cancelled(Some(&part));
         }
         if actual != expected {
@@ -563,19 +632,20 @@ impl UpdateService {
             runtime.download = None;
             runtime.phase = UpdatePhase::Downloaded;
             runtime.error = None;
+            runtime.download_inflight = false;
+            runtime.download_cancel = None;
         }
         self.state
             .record_check(Some(release), iso_8601((self.options.now)()));
-        self.emit();
     }
 
     async fn refresh_for_download(
         &self,
-        cancel: &Arc<AtomicBool>,
+        cancel: &CancelToken,
         release: &mut CachedUpdate,
         target: &mut PathBuf,
         part: &mut PathBuf,
-    ) -> Result<bool, ()> {
+    ) -> Result<bool, RefreshError> {
         let refreshed = self.refresh_latest(cancel).await?;
         let Some(refreshed) = refreshed else {
             return Ok(false);
@@ -600,18 +670,21 @@ impl UpdateService {
         Ok(true)
     }
 
-    async fn refresh_latest(&self, cancel: &Arc<AtomicBool>) -> Result<Option<CachedUpdate>, ()> {
+    async fn refresh_latest(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Option<CachedUpdate>, RefreshError> {
         let url = self.release_api_url();
-        let fetched = self
-            .options
-            .transport
-            .fetch_json(&url)
-            .await
-            .and_then(|payload| parse_release(&payload));
-        if cancel.load(Ordering::Acquire) {
-            return Err(());
+        let fetched = tokio::select! {
+            _ = cancel.cancelled() => return Err(RefreshError::Cancelled),
+            fetched = self.options.transport.fetch_json(&url) => {
+                fetched.and_then(|payload| parse_release(&payload))
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(RefreshError::Cancelled);
         }
-        let release = fetched.map_err(|_| ())?;
+        let release = fetched.map_err(|_| RefreshError::Failed)?;
         let newer = is_newer_version(&self.options.current_version, &release.version);
         {
             let mut runtime = lock(&self.runtime);
@@ -621,9 +694,7 @@ impl UpdateService {
             } else {
                 runtime.latest = None;
                 runtime.downloaded = None;
-                if !runtime.download_inflight {
-                    runtime.phase = UpdatePhase::UpToDate;
-                }
+                runtime.phase = UpdatePhase::UpToDate;
             }
         }
         self.state.record_check(
@@ -637,22 +708,23 @@ impl UpdateService {
     async fn fetch_checksum(
         &self,
         url: &str,
-        cancel: &Arc<AtomicBool>,
+        cancel: &CancelToken,
     ) -> Result<String, ChecksumError> {
-        if !is_https_url(url) {
+        if !is_repo_asset_url(url) {
             return Err(ChecksumError::Failure("更新文件校验信息无效".to_string()));
         }
-        match self.options.transport.fetch_text(url).await {
+        let result = tokio::select! {
+            _ = cancel.cancelled() => return Err(ChecksumError::Cancelled),
+            result = self.options.transport.fetch_text(url) => result,
+        };
+        if cancel.is_cancelled() {
+            return Err(ChecksumError::Cancelled);
+        }
+        match result {
             Ok(Some(text)) => parse_checksum(&text)
                 .ok_or_else(|| ChecksumError::Failure("更新文件校验信息无效".to_string())),
             Ok(None) => Err(ChecksumError::Missing),
-            Err(_) => {
-                if cancel.load(Ordering::Acquire) {
-                    Err(ChecksumError::Cancelled)
-                } else {
-                    Err(ChecksumError::Failure("更新文件下载失败".to_string()))
-                }
-            }
+            Err(_) => Err(ChecksumError::Failure("更新文件下载失败".to_string())),
         }
     }
 
@@ -686,8 +758,9 @@ impl UpdateService {
             runtime.download = None;
             runtime.error = Some(message);
             runtime.phase = runtime.completed_phase();
+            runtime.download_inflight = false;
+            runtime.download_cancel = None;
         }
-        self.emit();
     }
 
     fn finish_cancelled(&self, part: Option<&Path>) {
@@ -699,8 +772,9 @@ impl UpdateService {
             runtime.download = None;
             runtime.error = None;
             runtime.phase = runtime.completed_phase();
+            runtime.download_inflight = false;
+            runtime.download_cancel = None;
         }
-        self.emit();
     }
 
     fn finish_stale(&self, part: Option<&Path>) {
@@ -712,8 +786,9 @@ impl UpdateService {
             runtime.download = None;
             runtime.error = Some("更新文件已失效，请重新检查更新".to_string());
             runtime.phase = runtime.completed_phase();
+            runtime.download_inflight = false;
+            runtime.download_cancel = None;
         }
-        self.emit();
     }
 }
 
@@ -763,14 +838,15 @@ fn cleanup_stale_parts(dir: &Path) {
     }
 }
 
-fn hash_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|_| "open failed".to_string())?;
+fn hash_file(path: &Path, cancel: &CancelToken) -> Result<String, HashError> {
+    let mut file = std::fs::File::open(path).map_err(|_| HashError::Failed)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|_| "read failed".to_string())?;
+        if cancel.is_cancelled() {
+            return Err(HashError::Cancelled);
+        }
+        let read = file.read(&mut buffer).map_err(|_| HashError::Failed)?;
         if read == 0 {
             break;
         }
