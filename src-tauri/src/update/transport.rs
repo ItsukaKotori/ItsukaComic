@@ -44,7 +44,7 @@ pub trait UpdateTransport: Send + Sync {
         url: &'a str,
         part: &'a Path,
         cancel: Arc<AtomicBool>,
-        progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync>,
+        progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'a>,
     ) -> BoxFuture<'a, Result<(), DownloadError>>;
 }
 
@@ -117,7 +117,7 @@ impl UpdateTransport for ReqwestTransport {
         url: &'a str,
         part: &'a Path,
         cancel: Arc<AtomicBool>,
-        progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync>,
+        progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'a>,
     ) -> BoxFuture<'a, Result<(), DownloadError>> {
         Box::pin(async move {
             let mut response = self

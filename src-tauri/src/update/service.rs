@@ -1,14 +1,19 @@
 //! 更新服务：GitHub Release 检查、状态机与事件；下载在 [`UpdateService::download`]。
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::state::{CachedUpdate, UpdateRelease, UpdateStateStore};
 use super::transport::UpdateTransport;
-use super::version::{MAX_RELEASE_NOTES_LENGTH, is_https_url, is_newer_version, parse_version};
+use super::version::{
+    MAX_RELEASE_NOTES_LENGTH, is_https_url, is_newer_version, parse_checksum, parse_version,
+};
 use crate::clock::{iso_8601, parse_iso_millis};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -74,6 +79,8 @@ struct RuntimeState {
     error: Option<String>,
     check_inflight: bool,
     download_inflight: bool,
+    download_cancel: Option<Arc<AtomicBool>>,
+    last_progress_emit: i64,
 }
 
 impl RuntimeState {
@@ -103,6 +110,7 @@ pub struct UpdateService {
 
 impl UpdateService {
     pub fn new(options: UpdateOptions) -> Self {
+        cleanup_stale_parts(&options.downloads_dir);
         let state = UpdateStateStore::new(options.state_path.clone());
         let cached = state.get();
         let (phase, latest) = if cached
@@ -330,4 +338,443 @@ fn find_asset_url(assets: &[Value], name: &str) -> Option<String> {
         }
         Some(url.to_string())
     })
+}
+
+const PROGRESS_EMIT_MS: i64 = 200;
+
+enum ChecksumError {
+    Cancelled,
+    Missing,
+    Failure(String),
+}
+
+impl UpdateService {
+    pub async fn download(&self) -> UpdateStatus {
+        let (release, cancel, target) = {
+            let mut runtime = lock(&self.runtime);
+            if runtime.download_inflight {
+                return self.status_with(&runtime);
+            }
+            let Some(release) = runtime.latest.clone() else {
+                runtime.error = Some("当前没有可下载的更新".to_string());
+                runtime.phase = runtime.completed_phase();
+                drop(runtime);
+                self.emit();
+                return self.get_status();
+            };
+            if runtime
+                .downloaded
+                .as_ref()
+                .is_some_and(|downloaded| downloaded.tag == release.tag)
+            {
+                return self.status_with(&runtime);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let target = resolve_download_target(&self.options.downloads_dir, &release.tag);
+            runtime.download_inflight = true;
+            runtime.download_cancel = Some(cancel.clone());
+            runtime.phase = UpdatePhase::Downloading;
+            runtime.error = None;
+            runtime.last_progress_emit = (self.options.now)() as i64;
+            runtime.download = Some(UpdateDownloadProgress {
+                file_name: target
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                received: 0,
+                total: None,
+            });
+            (release, cancel, target)
+        };
+        self.emit();
+
+        self.run_download(release, cancel, target).await;
+
+        {
+            let mut runtime = lock(&self.runtime);
+            runtime.download_inflight = false;
+            runtime.download_cancel = None;
+        }
+        self.emit();
+        self.get_status()
+    }
+
+    pub fn cancel_download(&self) -> UpdateStatus {
+        if let Some(cancel) = lock(&self.runtime).download_cancel.clone() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.get_status()
+    }
+
+    pub fn downloaded_path(&self) -> Option<PathBuf> {
+        lock(&self.runtime)
+            .downloaded
+            .as_ref()
+            .map(|downloaded| PathBuf::from(&downloaded.path))
+    }
+
+    pub fn latest_release_url(&self) -> Option<String> {
+        lock(&self.runtime)
+            .latest
+            .as_ref()
+            .map(|release| release.release_url.clone())
+            .or_else(|| {
+                Some(format!(
+                    "https://github.com/{}/{}/releases",
+                    self.options.repo.0, self.options.repo.1
+                ))
+            })
+    }
+
+    async fn run_download(
+        &self,
+        mut release: CachedUpdate,
+        cancel: Arc<AtomicBool>,
+        mut target: PathBuf,
+    ) {
+        if std::fs::create_dir_all(&self.options.downloads_dir).is_err() {
+            return self.finish_failure("更新文件下载失败".to_string(), None);
+        }
+        let mut part = part_path(&target);
+        let mut checksum_url = release.sha256_url.clone();
+        let mut refreshed_once = false;
+
+        let mut expected = match self.fetch_checksum(&checksum_url, &cancel).await {
+            Ok(value) => value,
+            Err(ChecksumError::Cancelled) => return self.finish_cancelled(Some(&part)),
+            Err(ChecksumError::Missing) => {
+                match self
+                    .refresh_for_download(&cancel, &mut release, &mut target, &mut part)
+                    .await
+                {
+                    Ok(true) => refreshed_once = true,
+                    Ok(false) => {
+                        let _ = std::fs::remove_file(&part);
+                        lock(&self.runtime).download = None;
+                        self.emit();
+                        return;
+                    }
+                    Err(()) => return self.finish_stale(Some(&part)),
+                }
+                checksum_url = release.sha256_url.clone();
+                match self.fetch_checksum(&checksum_url, &cancel).await {
+                    Ok(value) => value,
+                    Err(ChecksumError::Cancelled) => return self.finish_cancelled(Some(&part)),
+                    Err(_) => return self.finish_stale(Some(&part)),
+                }
+            }
+            Err(ChecksumError::Failure(message)) => {
+                return self.finish_failure(message, Some(&part));
+            }
+        };
+
+        if !is_https_url(&release.zip_url) {
+            return self.finish_failure("更新文件下载失败".to_string(), Some(&part));
+        }
+
+        let progress: Arc<dyn Fn(u64, Option<u64>) + Send + Sync> = {
+            let service = self;
+            Arc::new(move |received, total| service.publish_progress(received, total))
+        };
+        let mut result = self
+            .options
+            .transport
+            .download(&release.zip_url, &part, cancel.clone(), progress.clone())
+            .await;
+
+        if let Err(error) = &result
+            && error.status == Some(404)
+        {
+            if refreshed_once {
+                return self.finish_stale(Some(&part));
+            }
+            match self
+                .refresh_for_download(&cancel, &mut release, &mut target, &mut part)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = std::fs::remove_file(&part);
+                    lock(&self.runtime).download = None;
+                    self.emit();
+                    return;
+                }
+                Err(()) => return self.finish_stale(Some(&part)),
+            }
+            if release.sha256_url != checksum_url {
+                checksum_url = release.sha256_url.clone();
+                match self.fetch_checksum(&checksum_url, &cancel).await {
+                    Ok(value) => expected = value,
+                    Err(ChecksumError::Cancelled) => return self.finish_cancelled(Some(&part)),
+                    Err(_) => return self.finish_stale(Some(&part)),
+                }
+            }
+            if !is_https_url(&release.zip_url) {
+                return self.finish_failure("更新文件下载失败".to_string(), Some(&part));
+            }
+            result = self
+                .options
+                .transport
+                .download(&release.zip_url, &part, cancel.clone(), progress)
+                .await;
+            if result
+                .as_ref()
+                .is_err_and(|error| error.status == Some(404))
+            {
+                return self.finish_stale(Some(&part));
+            }
+        }
+
+        match result {
+            Ok(()) => {}
+            Err(error) if error.cancelled => return self.finish_cancelled(Some(&part)),
+            Err(error) => return self.finish_failure(error.message, Some(&part)),
+        }
+
+        let (received, total) = lock(&self.runtime)
+            .download
+            .as_ref()
+            .map(|progress| (progress.received, progress.total))
+            .unwrap_or((0, None));
+        self.publish_progress(received, total);
+        self.emit();
+
+        let actual = match hash_file(&part) {
+            Ok(value) => value,
+            Err(_) => return self.finish_failure("更新文件下载失败".to_string(), Some(&part)),
+        };
+        if cancel.load(Ordering::Acquire) {
+            return self.finish_cancelled(Some(&part));
+        }
+        if actual != expected {
+            return self.finish_failure("更新文件校验失败".to_string(), Some(&part));
+        }
+        if std::fs::rename(&part, &target).is_err() {
+            return self.finish_failure("更新文件下载失败".to_string(), Some(&part));
+        }
+
+        {
+            let mut runtime = lock(&self.runtime);
+            runtime.downloaded = Some(UpdateDownloaded {
+                tag: release.tag.clone(),
+                path: target.to_string_lossy().into_owned(),
+            });
+            runtime.latest = Some(release.clone());
+            runtime.download = None;
+            runtime.phase = UpdatePhase::Downloaded;
+            runtime.error = None;
+        }
+        self.state
+            .record_check(Some(release), iso_8601((self.options.now)()));
+        self.emit();
+    }
+
+    async fn refresh_for_download(
+        &self,
+        cancel: &Arc<AtomicBool>,
+        release: &mut CachedUpdate,
+        target: &mut PathBuf,
+        part: &mut PathBuf,
+    ) -> Result<bool, ()> {
+        let refreshed = self.refresh_latest(cancel).await?;
+        let Some(refreshed) = refreshed else {
+            return Ok(false);
+        };
+        let changed_tag = refreshed.tag != release.tag;
+        *release = refreshed;
+        if changed_tag {
+            *target = resolve_download_target(&self.options.downloads_dir, &release.tag);
+            *part = part_path(target);
+            let mut runtime = lock(&self.runtime);
+            if let Some(progress) = runtime.download.as_mut() {
+                progress.file_name = target
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                progress.received = 0;
+                progress.total = None;
+            }
+            drop(runtime);
+            self.emit();
+        }
+        Ok(true)
+    }
+
+    async fn refresh_latest(&self, cancel: &Arc<AtomicBool>) -> Result<Option<CachedUpdate>, ()> {
+        let url = self.release_api_url();
+        let fetched = self
+            .options
+            .transport
+            .fetch_json(&url)
+            .await
+            .and_then(|payload| parse_release(&payload));
+        if cancel.load(Ordering::Acquire) {
+            return Err(());
+        }
+        let release = fetched.map_err(|_| ())?;
+        let newer = is_newer_version(&self.options.current_version, &release.version);
+        {
+            let mut runtime = lock(&self.runtime);
+            runtime.error = None;
+            if newer {
+                runtime.latest = Some(release.clone());
+            } else {
+                runtime.latest = None;
+                runtime.downloaded = None;
+                if !runtime.download_inflight {
+                    runtime.phase = UpdatePhase::UpToDate;
+                }
+            }
+        }
+        self.state.record_check(
+            newer.then_some(release.clone()),
+            iso_8601((self.options.now)()),
+        );
+        self.emit();
+        Ok(newer.then_some(release))
+    }
+
+    async fn fetch_checksum(
+        &self,
+        url: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<String, ChecksumError> {
+        if !is_https_url(url) {
+            return Err(ChecksumError::Failure("更新文件校验信息无效".to_string()));
+        }
+        match self.options.transport.fetch_text(url).await {
+            Ok(Some(text)) => parse_checksum(&text)
+                .ok_or_else(|| ChecksumError::Failure("更新文件校验信息无效".to_string())),
+            Ok(None) => Err(ChecksumError::Missing),
+            Err(_) => {
+                if cancel.load(Ordering::Acquire) {
+                    Err(ChecksumError::Cancelled)
+                } else {
+                    Err(ChecksumError::Failure("更新文件下载失败".to_string()))
+                }
+            }
+        }
+    }
+
+    fn publish_progress(&self, received: u64, total: Option<u64>) {
+        let should_emit = {
+            let mut runtime = lock(&self.runtime);
+            let Some(progress) = runtime.download.as_mut() else {
+                return;
+            };
+            progress.received = received;
+            progress.total = total;
+            let now = (self.options.now)() as i64;
+            if now - runtime.last_progress_emit >= PROGRESS_EMIT_MS {
+                runtime.last_progress_emit = now;
+                true
+            } else {
+                false
+            }
+        };
+        if should_emit {
+            self.emit();
+        }
+    }
+
+    fn finish_failure(&self, message: String, part: Option<&Path>) {
+        if let Some(part) = part {
+            let _ = std::fs::remove_file(part);
+        }
+        {
+            let mut runtime = lock(&self.runtime);
+            runtime.download = None;
+            runtime.error = Some(message);
+            runtime.phase = runtime.completed_phase();
+        }
+        self.emit();
+    }
+
+    fn finish_cancelled(&self, part: Option<&Path>) {
+        if let Some(part) = part {
+            let _ = std::fs::remove_file(part);
+        }
+        {
+            let mut runtime = lock(&self.runtime);
+            runtime.download = None;
+            runtime.error = None;
+            runtime.phase = runtime.completed_phase();
+        }
+        self.emit();
+    }
+
+    fn finish_stale(&self, part: Option<&Path>) {
+        if let Some(part) = part {
+            let _ = std::fs::remove_file(part);
+        }
+        {
+            let mut runtime = lock(&self.runtime);
+            runtime.download = None;
+            runtime.error = Some("更新文件已失效，请重新检查更新".to_string());
+            runtime.phase = runtime.completed_phase();
+        }
+        self.emit();
+    }
+}
+
+fn resolve_download_target(dir: &Path, tag: &str) -> PathBuf {
+    let safe_tag: String = tag
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = dir.join(format!("ItsukaComic-{safe_tag}-mac-arm64.dmg"));
+    if !base.exists() {
+        return base;
+    }
+    for suffix in 2.. {
+        let candidate = dir.join(format!("ItsukaComic-{safe_tag}-mac-arm64-{suffix}.dmg"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn part_path(target: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part", target.display()))
+}
+
+fn cleanup_stale_parts(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with("ItsukaComic-")
+            && (name.ends_with(".zip.part") || name.ends_with(".dmg.part"))
+            && let Err(_) = std::fs::remove_file(entry.path())
+        {
+            // 启动清理尽力而为。
+        }
+    }
+}
+
+fn hash_file(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|_| "open failed".to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| "read failed".to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
