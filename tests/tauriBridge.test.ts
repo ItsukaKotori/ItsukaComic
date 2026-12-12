@@ -233,3 +233,16 @@ describe('installTauriBridge page size', () => {
     })
   })
 })
+
+describe('installTauriBridge readEpub', () => {
+  it('routes readEpub and converts bytes to ArrayBuffer', async () => {
+    mocks.invoke.mockResolvedValue([1, 2, 3])
+    await installTauriBridge()
+    const buffer = await bridge().readEpub('/lib/book.epub')
+    expect(buffer).toBeInstanceOf(ArrayBuffer)
+    expect([...new Uint8Array(buffer!)]).toEqual([1, 2, 3])
+    expect(mocks.invoke).toHaveBeenLastCalledWith('read_epub', {
+      folderPath: '/lib/book.epub'
+    })
+  })
+})

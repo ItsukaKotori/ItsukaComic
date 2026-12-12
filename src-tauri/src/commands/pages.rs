@@ -1,5 +1,7 @@
 //! 页面尺寸命令；PDF/EPUB 渲染尺寸在 Plan 5 补齐。
 
+use std::path::Path;
+
 use serde::Serialize;
 use tauri::State;
 
@@ -34,4 +36,29 @@ pub fn get_page_size(
     page_ref: String,
 ) -> Result<Option<PageSize>, String> {
     Ok(page_size_for(state.inner(), &page_ref))
+}
+
+pub fn read_epub_for(state: &AppState, folder_path: &str) -> Option<Vec<u8>> {
+    let registered = {
+        let conn = state.library.lock();
+        conn.query_row(
+            "SELECT 1 FROM comics WHERE folder_path = ?1 AND kind = 'epub'",
+            [folder_path],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|_| true)
+        .unwrap_or(false)
+    };
+    if !registered {
+        return None;
+    }
+    crate::epub::read_epub_bytes(Path::new(folder_path))
+}
+
+#[tauri::command(async)]
+pub fn read_epub(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<Option<Vec<u8>>, String> {
+    Ok(read_epub_for(state.inner(), &folder_path))
 }

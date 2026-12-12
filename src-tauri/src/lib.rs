@@ -3,6 +3,7 @@
 pub mod asset_cache;
 mod clock;
 pub mod commands;
+pub mod epub;
 pub mod images;
 pub mod library;
 pub mod library_service;
@@ -119,7 +120,8 @@ pub fn run() {
             commands::interactions::save_progress_command,
             commands::interactions::relink_comic_command,
             commands::interactions::relink_series_command,
-            commands::pages::get_page_size
+            commands::pages::get_page_size,
+            commands::pages::read_epub
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

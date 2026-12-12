@@ -5,7 +5,7 @@ use image::{ImageBuffer, Rgba};
 use tempfile::TempDir;
 
 use itsuka_comic_lib::asset_cache::AssetCache;
-use itsuka_comic_lib::page_source::{asset_size, cached_slice, resolve_asset};
+use itsuka_comic_lib::page_source::{asset_size, cached_document, cached_slice, resolve_asset};
 
 fn image_path(dir: &TempDir) -> std::path::PathBuf {
     let path = dir.path().join("page.png");
@@ -76,4 +76,44 @@ async fn cache_file_is_webp_and_reused() {
         .expect("second slice");
     assert_eq!(first, second);
     assert!(image::load_from_memory(&first).is_ok());
+}
+
+fn encoded(path: &std::path::Path) -> String {
+    percent_encoding::utf8_percent_encode(
+        path.to_str().unwrap(),
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string()
+}
+
+#[test]
+fn resolves_pdf_and_epub_document_sizes() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/scan/系列A");
+    let pdf = format!("pdf:{}#0", encoded(&fixture.join("第2卷.pdf")));
+    assert!(asset_size(&pdf).is_some());
+    let epub = format!("epub:{}#0", encoded(&fixture.join("第3卷.epub")));
+    assert!(asset_size(&epub).is_some());
+    let cover = format!("epubcover:{}", encoded(&fixture.join("第3卷.epub")));
+    assert!(asset_size(&cover).is_some());
+}
+
+#[tokio::test]
+async fn serves_pdf_and_epub_document_bytes() {
+    let dir = TempDir::new().unwrap();
+    let cache = AssetCache::new(dir.path().join("cache"));
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/scan/系列A");
+    let pdf = format!("pdf:{}#0", encoded(&fixture.join("第2卷.pdf")));
+    let bytes = cached_document(&cache, &pdf, 1600).await.expect("pdf webp");
+    assert!(image::load_from_memory(&bytes).is_ok());
+    let epub = format!("epub:{}#0", encoded(&fixture.join("第3卷.epub")));
+    let bytes = cached_document(&cache, &epub, 1600)
+        .await
+        .expect("epub webp");
+    assert!(image::load_from_memory(&bytes).is_ok());
 }

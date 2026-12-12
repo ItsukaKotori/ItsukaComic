@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::asset_cache::AssetCache;
-use crate::images::{ImageSize, image_size, slice_webp};
+use crate::epub::{extract_epub_cover, extract_epub_page};
+use crate::images::{ImageSize, image_size, slice_webp, slice_webp_bytes};
+use crate::pdfium::{pdf_page_size, render_pdf_page};
+use percent_encoding::percent_decode_str;
 
 pub struct ResolvedAsset {
     pub file_path: PathBuf,
@@ -16,6 +19,49 @@ pub fn is_doc_ref(page_ref: &str) -> bool {
     ["pdf:", "epub:", "epubcover:", "archive:"]
         .iter()
         .any(|prefix| page_ref.starts_with(prefix))
+}
+
+enum DocRef {
+    Pdf { path: String, page: u32 },
+    Epub { path: String, page: usize },
+    EpubCover { path: String },
+}
+
+fn parse_doc_ref(page_ref: &str) -> Option<DocRef> {
+    let (kind, body) = page_ref.split_once(':')?;
+    let decoded = percent_decode_str(body).decode_utf8().ok()?;
+    if kind == "epubcover" {
+        return Some(DocRef::EpubCover {
+            path: decoded.into_owned(),
+        });
+    }
+    let (path, index) = decoded.rsplit_once('#')?;
+    let path = path.to_string();
+    match kind {
+        "pdf" => Some(DocRef::Pdf {
+            path,
+            page: index.parse().ok()?,
+        }),
+        "epub" => Some(DocRef::Epub {
+            path,
+            page: index.parse().ok()?,
+        }),
+        _ => None,
+    }
+}
+
+fn document_bytes(page_ref: &str, width: u32) -> Option<Vec<u8>> {
+    match parse_doc_ref(page_ref)? {
+        DocRef::Pdf { path, page } => {
+            render_pdf_page(Path::new(&path), page, width).map(|(bytes, _)| bytes)
+        }
+        DocRef::Epub { path, page } => {
+            extract_epub_page(Path::new(&path), page, width).map(|(bytes, _, _)| bytes)
+        }
+        DocRef::EpubCover { path } => {
+            extract_epub_cover(Path::new(&path), width).map(|(bytes, _, _)| bytes)
+        }
+    }
 }
 
 pub fn resolve_asset(_cache: &AssetCache, page_ref: &str) -> Option<ResolvedAsset> {
@@ -32,15 +78,25 @@ pub fn resolve_asset(_cache: &AssetCache, page_ref: &str) -> Option<ResolvedAsse
 }
 
 pub fn asset_size(page_ref: &str) -> Option<ImageSize> {
-    if is_doc_ref(page_ref) {
-        return None;
+    if !is_doc_ref(page_ref) {
+        return image_size(Path::new(page_ref));
     }
-    image_size(Path::new(page_ref))
+    match parse_doc_ref(page_ref)? {
+        DocRef::Pdf { path, page } => pdf_page_size(Path::new(&path), page).map(|size| ImageSize {
+            width: size.width,
+            height: size.height,
+        }),
+        DocRef::Epub { path, page } => extract_epub_page(Path::new(&path), page, 1600)
+            .map(|(_, width, height)| ImageSize { width, height }),
+        DocRef::EpubCover { path } => extract_epub_cover(Path::new(&path), 1600)
+            .map(|(_, width, height)| ImageSize { width, height }),
+    }
 }
 
 pub fn asset_slice(page_ref: &str, tile: u32) -> Option<Vec<u8>> {
     if is_doc_ref(page_ref) {
-        return None;
+        let bytes = document_bytes(page_ref, 1600)?;
+        return slice_webp_bytes(&bytes, tile);
     }
     slice_webp(Path::new(page_ref), tile)
 }
@@ -79,6 +135,28 @@ pub async fn cached_slice(cache: &AssetCache, page_ref: &str, tile: u32) -> Opti
         .cached_webp(&key, || async move {
             tokio::task::spawn_blocking(move || {
                 asset_slice(&source, tile).ok_or_else(|| "failed to slice image".to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())?
+        })
+        .await
+        .ok()?;
+    tokio::fs::read(path).await.ok()
+}
+
+pub async fn cached_document(cache: &AssetCache, page_ref: &str, width: u32) -> Option<Vec<u8>> {
+    let key = vec![
+        "tauri-v1".to_string(),
+        "document".to_string(),
+        page_ref.to_string(),
+        width.to_string(),
+    ];
+    let source = page_ref.to_string();
+    let path = cache
+        .cached_webp(&key, || async move {
+            tokio::task::spawn_blocking(move || {
+                document_bytes(&source, width)
+                    .ok_or_else(|| "failed to render document".to_string())
             })
             .await
             .map_err(|error| error.to_string())?

@@ -21,6 +21,10 @@ export async function installTauriBridge(): Promise<void> {
     addWatchedFolder: () => invoke<string | null>('add_watched_folder'),
     removeWatchedFolder: (path: string) => invoke<void>('remove_watched_folder', { path }),
     refreshAll: () => invoke<void>('refresh_all'),
+    readEpub: async (folderPath: string) => {
+      const bytes = await invoke<number[]>('read_epub', { folderPath })
+      return bytes ? new Uint8Array(bytes).buffer : null
+    },
     getPageSize: (pageRef: string) =>
       invoke('get_page_size', { pageRef }),
     openComic: (folderPath: string) =>

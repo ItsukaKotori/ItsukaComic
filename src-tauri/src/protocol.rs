@@ -7,7 +7,7 @@ use tauri::http::{Request, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
 use crate::library::scan::{has_cover, has_page};
-use crate::page_source::cached_slice;
+use crate::page_source::{cached_document, cached_slice};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,15 +139,35 @@ fn response(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
 fn serve(state: &AppState, request: ComicRequest) -> Response<Vec<u8>> {
     let (page_ref, tile) = match request {
         ComicRequest::File { path, tile, .. } => (path.to_string_lossy().into_owned(), tile),
-        ComicRequest::Asset { page_ref, .. } => {
+        ComicRequest::Asset {
+            page_ref,
+            tile,
+            width,
+        } => {
             let registered = {
                 let conn = state.library.lock();
                 has_page(&conn, &page_ref) || has_cover(&conn, &page_ref)
             };
-            return if registered {
-                response(StatusCode::NOT_FOUND, Vec::new())
+            if !registered {
+                return response(StatusCode::FORBIDDEN, Vec::new());
+            }
+            let bytes = if let Some(tile) = tile {
+                tauri::async_runtime::block_on(cached_slice(&state.assets, &page_ref, tile))
             } else {
-                response(StatusCode::FORBIDDEN, Vec::new())
+                tauri::async_runtime::block_on(cached_document(
+                    &state.assets,
+                    &page_ref,
+                    width.unwrap_or(1600),
+                ))
+            };
+            return match bytes {
+                Some(bytes) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "image/webp")
+                    .header("cache-control", "public, max-age=3600")
+                    .body(bytes)
+                    .unwrap(),
+                None => response(StatusCode::NOT_FOUND, Vec::new()),
             };
         }
     };
