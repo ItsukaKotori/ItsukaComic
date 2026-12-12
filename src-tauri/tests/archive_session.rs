@@ -15,7 +15,9 @@ fn make_zip(path: &Path, pages: usize, data: &[u8]) {
     let mut writer = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for index in 0..pages {
-        writer.start_file(format!("{index:03}.jpg"), options).unwrap();
+        writer
+            .start_file(format!("{index:03}.jpg"), options)
+            .unwrap();
         writer.write_all(data).unwrap();
     }
     writer.finish().unwrap();
@@ -102,7 +104,10 @@ fn page_failure_reports_missing_and_oversized() {
         manager.page_failure(&format!("archive:{}#0", info.id)),
         Some(ArchivePageFailure::PageTooLarge)
     );
-    assert_eq!(manager.page_failure(&format!("archive:{}#1", info.id)), None);
+    assert_eq!(
+        manager.page_failure(&format!("archive:{}#1", info.id)),
+        None
+    );
     assert_eq!(manager.page_failure("archive:missing#0"), None);
     assert_eq!(manager.page_failure("not-a-ref"), None);
     assert!(std::fs::read_dir(&info.temp_dir).unwrap().next().is_none());

@@ -155,7 +155,10 @@ mod archive_pages {
                 ImageBuffer::from_pixel(width, height, Rgba([10, 20, 30, 255]));
             let mut bytes = Vec::new();
             image
-                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
                 .unwrap();
             writer.start_file(name, options).unwrap();
             writer.write_all(&bytes).unwrap();
@@ -178,11 +181,9 @@ mod archive_pages {
         let state = state(&dir);
         let info = state.archive.open(&archive).unwrap();
         let reference = format!("archive:{}#0", info.id);
-        let encoded = percent_encoding::utf8_percent_encode(
-            &reference,
-            percent_encoding::NON_ALPHANUMERIC,
-        )
-        .to_string();
+        let encoded =
+            percent_encoding::utf8_percent_encode(&reference, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
         let request = parse_comic_request(&format!("comic://d/{encoded}")).unwrap();
         assert_eq!(
             request,
@@ -195,10 +196,7 @@ mod archive_pages {
 
         let response = serve(&state, request);
         assert_eq!(response.status(), 200);
-        assert_eq!(
-            response.headers().get("content-type").unwrap(),
-            "image/png"
-        );
+        assert_eq!(response.headers().get("content-type").unwrap(), "image/png");
         let image = image::load_from_memory(response.body()).expect("png");
         assert_eq!((image.width(), image.height()), (120, 240));
         assert!(std::fs::read_dir(&info.temp_dir).unwrap().count() == 1);
@@ -217,7 +215,12 @@ mod archive_pages {
         assert_eq!((size.width, size.height), (120, 240));
         assert!(page_size_for(&state, &format!("archive:{}#9", info.id)).is_none());
         assert!(page_size_for(&state, "archive:missing#0").is_none());
-        assert!(state.archive.page_failure(&format!("archive:{}#9", info.id)).is_none());
+        assert!(
+            state
+                .archive
+                .page_failure(&format!("archive:{}#9", info.id))
+                .is_none()
+        );
 
         state.archive.close(&info.id);
         assert!(page_size_for(&state, &reference).is_none());

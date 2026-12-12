@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use itsuka_comic_lib::archive::recent::{RecentArchivesStore, RecentArchive};
+use itsuka_comic_lib::archive::recent::{RecentArchive, RecentArchivesStore};
 use itsuka_comic_lib::archive::session::ArchiveSessionManager;
 use itsuka_comic_lib::commands::archive::{
     OpenArchiveResponse, open_archive_path_with, save_archive_progress_with,
@@ -54,10 +54,14 @@ fn fixture() -> Fixture {
 }
 
 fn open(fixture: &Fixture, archive: &Path) -> OpenArchiveResponse {
-    open_archive_path_with(&fixture.archives, &fixture.recent, &archive.to_string_lossy())
+    open_archive_path_with(
+        &fixture.archives,
+        &fixture.recent,
+        &archive.to_string_lossy(),
+    )
 }
 
-fn detail(response: OpenArchiveResponse) -> itsuka_comic_lib::library::OpenComicResult {
+fn detail(response: OpenArchiveResponse) -> Box<itsuka_comic_lib::library::OpenComicResult> {
     match response {
         OpenArchiveResponse::Success { ok, detail } => {
             assert!(ok);
@@ -78,10 +82,7 @@ fn reason(response: OpenArchiveResponse) -> String {
 fn open_archive_path_returns_detail() {
     let fixture = fixture();
     let archive = fixture.dir.path().join("我的漫画.cbz");
-    make_zip(
-        &archive,
-        &[("10.png", &png(2, 2)), ("2.png", &png(3, 3))],
-    );
+    make_zip(&archive, &[("10.png", &png(2, 2)), ("2.png", &png(3, 3))]);
 
     let detail = detail(open(&fixture, &archive));
     assert_eq!(detail.kind, "archive");
@@ -91,7 +92,13 @@ fn open_archive_path_returns_detail() {
     assert_eq!(detail.series_title, "临时查看");
     assert_eq!(detail.volume_title, "我的漫画.cbz");
     assert_eq!(detail.temporary, Some(true));
-    assert!(detail.archive_path.as_deref().unwrap().ends_with("我的漫画.cbz"));
+    assert!(
+        detail
+            .archive_path
+            .as_deref()
+            .unwrap()
+            .ends_with("我的漫画.cbz")
+    );
     let session_id = detail.session_id.clone().unwrap();
     assert_eq!(
         detail.image_paths,
@@ -157,7 +164,11 @@ fn recent_archive_progress_round_trips() {
     let archive = fixture.dir.path().join("a.cbz");
     make_zip(
         &archive,
-        &[("1.png", &png(2, 2)), ("2.png", &png(2, 2)), ("3.png", &png(2, 2))],
+        &[
+            ("1.png", &png(2, 2)),
+            ("2.png", &png(2, 2)),
+            ("3.png", &png(2, 2)),
+        ],
     );
     let first = detail(open(&fixture, &archive));
     let first_session = first.session_id.clone().unwrap();
@@ -192,12 +203,6 @@ fn comic_url_archive_ref_uses_d() {
         }
     );
     let tile = parse_comic_request("comic://d/archive%3Aabc-123%231?tile=2").unwrap();
-    assert!(matches!(
-        tile,
-        ComicRequest::Asset {
-            tile: Some(2),
-            ..
-        }
-    ));
+    assert!(matches!(tile, ComicRequest::Asset { tile: Some(2), .. }));
     assert!(parse_comic_request("comic://f/archive%3Aabc%230").is_err());
 }

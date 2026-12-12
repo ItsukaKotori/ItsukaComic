@@ -146,11 +146,7 @@ fn webp_response(bytes: Vec<u8>) -> Response<Vec<u8>> {
 }
 
 /// 临时归档页：会话即授权；未切片的请求直接回原图，切片请求复用普通图片缓存。
-fn serve_archive(
-    state: &AppState,
-    page_ref: &str,
-    tile: Option<u32>,
-) -> Response<Vec<u8>> {
+fn serve_archive(state: &AppState, page_ref: &str, tile: Option<u32>) -> Response<Vec<u8>> {
     let Ok(path) = state.archive.page_path_for_ref(page_ref) else {
         return response(StatusCode::NOT_FOUND, Vec::new());
     };

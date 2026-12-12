@@ -159,13 +159,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         true,
         Some("CmdOrCtrl+O"),
     )?;
-    let recent = MenuItem::with_id(
-        app,
-        "archive-recent",
-        "最近临时打开…",
-        true,
-        None::<&str>,
-    )?;
+    let recent = MenuItem::with_id(app, "archive-recent", "最近临时打开…", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     for item in menu.items()? {
         if let MenuItemKind::Submenu(submenu) = item

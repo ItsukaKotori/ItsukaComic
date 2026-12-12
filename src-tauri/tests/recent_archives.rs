@@ -2,9 +2,7 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use itsuka_comic_lib::archive::recent::{
-    RecentArchiveOpenInput, RecentArchivesStore,
-};
+use itsuka_comic_lib::archive::recent::{RecentArchiveOpenInput, RecentArchivesStore};
 
 fn input(path: &Path, page_count: usize) -> RecentArchiveOpenInput {
     RecentArchiveOpenInput {
@@ -117,7 +115,7 @@ fn recent_archives_cap_and_missing() {
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].missing);
 
-    std::fs::remove_file(&dir.path().join("b.cbz")).unwrap();
+    std::fs::remove_file(dir.path().join("b.cbz")).unwrap();
     let entries = store.list();
     assert!(entries[0].missing);
 }

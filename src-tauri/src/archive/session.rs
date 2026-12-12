@@ -165,12 +165,10 @@ impl ArchiveSessionManager {
         self.session(session_id).map(|session| session.info.clone())
     }
 
-    pub fn page_path(
-        &self,
-        session_id: &str,
-        page: usize,
-    ) -> Result<PathBuf, ArchivePageFailure> {
-        let session = self.session(session_id).ok_or(ArchivePageFailure::Unavailable)?;
+    pub fn page_path(&self, session_id: &str, page: usize) -> Result<PathBuf, ArchivePageFailure> {
+        let session = self
+            .session(session_id)
+            .ok_or(ArchivePageFailure::Unavailable)?;
         if page >= session.info.page_count {
             return Err(ArchivePageFailure::Unavailable);
         }
@@ -212,11 +210,7 @@ impl ArchiveSessionManager {
         result
     }
 
-    fn extract_page(
-        &self,
-        session: &Session,
-        page: usize,
-    ) -> Result<PathBuf, ArchivePageFailure> {
+    fn extract_page(&self, session: &Session, page: usize) -> Result<PathBuf, ArchivePageFailure> {
         let entry = session
             .listing
             .entries
@@ -260,11 +254,9 @@ impl ArchiveSessionManager {
         }
     }
 
-    pub fn page_path_for_ref(
-        &self,
-        page_ref: &str,
-    ) -> Result<PathBuf, ArchivePageFailure> {
-        let (session_id, page) = parse_archive_page_ref(page_ref).ok_or(ArchivePageFailure::Unavailable)?;
+    pub fn page_path_for_ref(&self, page_ref: &str) -> Result<PathBuf, ArchivePageFailure> {
+        let (session_id, page) =
+            parse_archive_page_ref(page_ref).ok_or(ArchivePageFailure::Unavailable)?;
         self.page_path(session_id, page)
     }
 

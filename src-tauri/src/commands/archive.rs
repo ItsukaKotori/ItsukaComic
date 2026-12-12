@@ -6,12 +6,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::archive::package::{
-    ArchiveFailureReason, is_supported_archive_path,
-};
-use crate::archive::recent::{
-    RecentArchive, RecentArchiveOpenInput, RecentArchivesStore,
-};
+use crate::archive::package::{ArchiveFailureReason, is_supported_archive_path};
+use crate::archive::recent::{RecentArchive, RecentArchiveOpenInput, RecentArchivesStore};
 use crate::archive::session::{ArchivePageFailure, ArchiveSessionInfo, ArchiveSessionManager};
 use crate::library::OpenComicResult;
 use crate::state::AppState;
@@ -23,7 +19,7 @@ const ARCHIVE_FILTERS: [&str; 2] = ["cbz", "zip"];
 pub enum OpenArchiveResponse {
     Success {
         ok: bool,
-        detail: OpenComicResult,
+        detail: Box<OpenComicResult>,
     },
     Failure {
         ok: bool,
@@ -32,7 +28,10 @@ pub enum OpenArchiveResponse {
 }
 
 fn success(detail: OpenComicResult) -> OpenArchiveResponse {
-    OpenArchiveResponse::Success { ok: true, detail }
+    OpenArchiveResponse::Success {
+        ok: true,
+        detail: Box::new(detail),
+    }
 }
 
 fn failure(reason: ArchiveFailureReason) -> OpenArchiveResponse {

@@ -172,9 +172,7 @@ impl RecentArchivesStore {
                 true
             }
         };
-        if should_schedule
-            && let Some(file_path) = self.file_path.clone()
-        {
+        if should_schedule && let Some(file_path) = self.file_path.clone() {
             let state = Arc::clone(&self.state);
             std::thread::spawn(move || {
                 std::thread::sleep(PROGRESS_FLUSH);
@@ -261,11 +259,7 @@ impl RecentArchivesStore {
         let Some(file_path) = &self.file_path else {
             return;
         };
-        let target = PathBuf::from(format!(
-            "{}.corrupt-{}",
-            file_path.display(),
-            now_millis()
-        ));
+        let target = PathBuf::from(format!("{}.corrupt-{}", file_path.display(), now_millis()));
         let _ = std::fs::rename(file_path, target);
     }
 }
