@@ -178,8 +178,8 @@ pub fn apply_scan(
         // 隐藏页数量按卷取一次：reconcile_series_identities 可能搬动隐藏行，所以放在它之后
         let hidden_counts = select_hidden_counts(conn)?;
 
-        let mut find_cover =
-            conn.prepare("SELECT cover_path FROM comics WHERE folder_path = ?1")?;
+        let mut find_existing =
+            conn.prepare("SELECT cover_path, page_count FROM comics WHERE folder_path = ?1")?;
         let mut upsert_series = conn.prepare(
             "INSERT INTO series(series_path, title) VALUES (?1, ?2)
              ON CONFLICT(series_path) DO UPDATE SET title = excluded.title",
@@ -189,6 +189,13 @@ pub fn apply_scan(
              SET title = ?1, cover_path = ?2, page_count = ?3, is_missing = 0,
                  kind = ?4, epub_mode = ?5, issue = ?6, year_auto = ?7, author_auto = ?8
              WHERE folder_path = ?9",
+        )?;
+        let mut update_unopenable_comic = conn.prepare(
+            "UPDATE comics
+             SET title = ?1, is_missing = 0, issue = ?2,
+                 year_auto = COALESCE(?3, year_auto),
+                 author_auto = CASE WHEN ?4 <> '' THEN ?4 ELSE author_auto END
+             WHERE folder_path = ?5",
         )?;
         let mut insert_comic = conn.prepare(
             "INSERT INTO comics (
@@ -207,15 +214,40 @@ pub fn apply_scan(
             let series_path = effective_series_path(scanned);
             upsert_series.execute(params![&series_path, posix_basename(&series_path)])?;
 
-            let existing: Option<Option<String>> = find_cover
-                .query_row([folder_path.as_ref()], |row| row.get(0))
+            let existing: Option<(Option<String>, i64)> = find_existing
+                .query_row([folder_path.as_ref()], |row| Ok((row.get(0)?, row.get(1)?)))
                 .optional()?;
+            let existing_hidden_count = hidden_counts
+                .get(folder_path.as_ref())
+                .copied()
+                .unwrap_or(0);
+            let preserve_unopenable = scanned.issue.is_some()
+                && matches!(
+                    existing,
+                    Some((_, page_count)) if page_count > 0 || existing_hidden_count > 0
+                );
+            if preserve_unopenable {
+                // 曾可读文档临时解析失败时只更新 issue 与不依赖页数据的安全自动字段，
+                // 绝不清空已入库的页列表、封面、隐藏页、进度或书签。
+                update_unopenable_comic.execute(params![
+                    &scanned.title,
+                    scanned.issue.as_deref(),
+                    scanned.metadata.year,
+                    &scanned.metadata.author,
+                    folder_path.as_ref(),
+                ])?;
+                if !scanned.metadata.tags.is_empty() {
+                    replace_comic_tags(conn, folder_path.as_ref(), &scanned.metadata.tags)?;
+                }
+                continue;
+            }
+
             let image_paths: Vec<String> = scanned
                 .image_paths
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect();
-            let existing_cover = existing.as_ref().and_then(|c| c.as_deref());
+            let existing_cover = existing.as_ref().and_then(|(cover, _)| cover.as_deref());
             let cover = match existing_cover {
                 Some(c) if !c.is_empty() && image_paths.iter().any(|p| p == c) => {
                     Some(c.to_string())
@@ -260,12 +292,7 @@ pub fn apply_scan(
             for (index, page_path) in image_paths.iter().enumerate() {
                 insert_page.execute(params![folder_path.as_ref(), index as i64, page_path])?;
             }
-            if hidden_counts
-                .get(folder_path.as_ref())
-                .copied()
-                .unwrap_or(0)
-                > 0
-            {
+            if existing_hidden_count > 0 {
                 prune_hidden_pages_for_volume(conn, folder_path.as_ref())?;
             }
             replace_comic_tags(conn, folder_path.as_ref(), &scanned.metadata.tags)?;
@@ -402,21 +429,33 @@ pub fn recompute_series_auto(conn: &Connection, series_path: &str) -> rusqlite::
 // 事务、身份对齐与路径重映射
 // ---------------------------------------------------------------------------
 
-/// `BEGIN IMMEDIATE` 事务包装器；执行体或 `COMMIT`（含延迟外键检查）任一出错都回滚。
+struct ImmediateTxGuard<'a> {
+    conn: &'a Connection,
+    committed: bool,
+}
+
+impl Drop for ImmediateTxGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+/// `BEGIN IMMEDIATE` 事务包装器；执行体或 `COMMIT`（含延迟外键检查）任一出错或 panic 展开都回滚。
 fn with_immediate_tx<T>(
     conn: &mut Connection,
     body: impl FnOnce(&Connection) -> Result<T, LibraryError>,
 ) -> Result<T, LibraryError> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let result = (|| {
-        let value = body(conn)?;
-        conn.execute_batch("COMMIT")?;
-        Ok(value)
-    })();
-    if result.is_err() && !conn.is_autocommit() {
-        let _ = conn.execute_batch("ROLLBACK");
-    }
-    result
+    let mut guard = ImmediateTxGuard {
+        conn,
+        committed: false,
+    };
+    let value = body(guard.conn)?;
+    guard.conn.execute_batch("COMMIT")?;
+    guard.committed = true;
+    Ok(value)
 }
 
 fn reconcile_series_identities(
@@ -1517,5 +1556,42 @@ mod tests {
             .unwrap();
         assert_eq!(series_count, 0);
         assert_eq!(comic_count, 0);
+    }
+
+    #[test]
+    fn with_immediate_tx_rolls_back_on_unwind() {
+        let mut conn = open_memory_db();
+        assert!(conn.is_autocommit());
+
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_immediate_tx::<()>(&mut conn, |tx| {
+                tx.execute(
+                    "INSERT INTO watched_folders(path) VALUES (?1)",
+                    ["/rolled-back"],
+                )?;
+                assert!(!tx.is_autocommit());
+                panic!("boom inside immediate transaction");
+            });
+        }));
+
+        assert!(unwind.is_err(), "panic in body should unwind");
+        assert!(
+            conn.is_autocommit(),
+            "connection must return to autocommit after unwind rollback"
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM watched_folders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "uncommitted writes must be rolled back on unwind");
+        // 回滚后连接仍可正常开启新事务
+        with_immediate_tx(&mut conn, |tx| {
+            tx.execute("INSERT INTO watched_folders(path) VALUES (?1)", ["/ok"])?;
+            Ok(())
+        })
+        .unwrap();
+        let after_ok: i64 = conn
+            .query_row("SELECT COUNT(*) FROM watched_folders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after_ok, 1);
     }
 }

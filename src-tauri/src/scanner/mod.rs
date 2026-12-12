@@ -5,8 +5,8 @@ pub mod images;
 pub mod metadata;
 
 pub use document::{
-    DocumentScan, MAX_IMAGE_DIMENSION, TEXT_OVERLAY_LIMIT, encode_uri_component, epub_cover_ref,
-    epub_page_ref, inspect_document, pdf_page_ref,
+    DocumentScan, MAX_IMAGE_DIMENSION, TEXT_OVERLAY_LIMIT, clear_document_scan_cache,
+    encode_uri_component, epub_cover_ref, epub_page_ref, inspect_document, pdf_page_ref,
 };
 pub use images::{
     SUPPORTED_DOCUMENT_EXTENSIONS, SUPPORTED_EXTENSIONS, ScannedComic, has_supported_images,

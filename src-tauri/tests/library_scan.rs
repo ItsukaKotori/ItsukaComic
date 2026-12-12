@@ -10,7 +10,8 @@ use itsuka_comic_lib::library::{
     remove_watched_folder,
 };
 use itsuka_comic_lib::scanner::{
-    ScannedComic, encode_uri_component, pdf_page_ref, rescan_dirs, scan_watched_root,
+    ScannedComic, encode_uri_component, epub_cover_ref, epub_page_ref, pdf_page_ref, rescan_dirs,
+    scan_watched_root,
 };
 use rusqlite::{Connection, params};
 use serde_json::Value;
@@ -741,4 +742,215 @@ fn scanner_matches_electron_golden() {
     )
     .expect("parse scanner-rescan.json");
     assert_eq!(rescan_actual, rescan_expected);
+}
+
+#[test]
+fn unopenable_document_rescan_preserves_existing_data_and_recovers() {
+    let root = TempDir::new().unwrap();
+    let library_root = root.path().join("library");
+    let series = library_root.join("Series");
+    fs::create_dir_all(&series).unwrap();
+
+    let pdf_fixture = fs::read(fixture_scan_root().join("系列A/第2卷.pdf")).unwrap();
+    let epub_fixture = fs::read(fixture_scan_root().join("系列A/第3卷.epub")).unwrap();
+    let pdf_path = series.join("Vol1.pdf");
+    let epub_path = series.join("Vol2.epub");
+    fs::write(&pdf_path, &pdf_fixture).unwrap();
+    fs::write(&epub_path, &epub_fixture).unwrap();
+
+    let mut conn = open_temp_library(root.path());
+    add_watched_folder(&conn, &library_root).unwrap();
+    let initial = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &initial, std::slice::from_ref(&library_root)).unwrap();
+
+    let pdf_str = path_str(&pdf_path);
+    let epub_str = path_str(&epub_path);
+    let pdf_page0 = pdf_page_ref(&pdf_str, 0);
+    let pdf_page1 = pdf_page_ref(&pdf_str, 1);
+    let epub_page0 = epub_page_ref(&epub_str, 0);
+    let epub_page1 = epub_page_ref(&epub_str, 1);
+    let epub_cover = epub_cover_ref(&epub_str);
+
+    // 写入自定义封面、阅读进度、完结状态、书签与隐藏页
+    conn.execute(
+        "UPDATE comics
+         SET cover_path = ?1, last_page_index = 1, progress = 0.5,
+             is_finished = 0, last_read_at = '2026-12-01T00:00:00.000Z'
+         WHERE folder_path = ?2",
+        params![&pdf_page1, &pdf_str],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
+         VALUES (?1, 1, NULL, 'PDF书签', '2026-12-01T00:00:00.000Z')",
+        [&pdf_str],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO hidden_pages(volume_path, page_ref, hidden_at)
+         VALUES (?1, ?2, '2026-12-01T01:00:00.000Z')",
+        params![&pdf_str, &pdf_page0],
+    )
+    .unwrap();
+
+    conn.execute(
+        "UPDATE comics
+         SET last_page_index = 1, progress = 1.0,
+             is_finished = 1, last_read_at = '2026-12-02T00:00:00.000Z'
+         WHERE folder_path = ?1",
+        [&epub_str],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
+         VALUES (?1, 0, NULL, 'EPUB书签', '2026-12-02T00:00:00.000Z')",
+        [&epub_str],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO hidden_pages(volume_path, page_ref, hidden_at)
+         VALUES (?1, ?2, '2026-12-02T01:00:00.000Z')",
+        params![&epub_str, &epub_page1],
+    )
+    .unwrap();
+
+    // 临时让两份文档变得不可解析，并同时放入一份首次出现即损坏的文档
+    let first_time_broken = series.join("Vol3.pdf");
+    fs::write(&pdf_path, b"temporarily unreadable pdf").unwrap();
+    fs::write(&epub_path, b"temporarily unreadable epub").unwrap();
+    fs::write(&first_time_broken, b"broken from day one").unwrap();
+
+    let broken_scan = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &broken_scan, std::slice::from_ref(&library_root)).unwrap();
+
+    let snap_broken = get_snapshot(&conn).unwrap();
+    let pdf_vol = snap_broken
+        .comics
+        .iter()
+        .find(|c| c.folder_path == pdf_str)
+        .expect("PDF volume preserved");
+    assert_eq!(pdf_vol.issue.as_deref(), Some("pdf-invalid"));
+    assert!(!pdf_vol.is_missing);
+    assert_eq!(pdf_vol.page_count, 2);
+    assert_eq!(pdf_vol.cover_path.as_deref(), Some(pdf_page1.as_str()));
+    assert_eq!(pdf_vol.last_page_index, 1);
+    assert!((pdf_vol.progress - 0.5).abs() < f64::EPSILON);
+    assert!(!pdf_vol.is_finished);
+    assert_eq!(
+        pdf_vol.last_read_at.as_deref(),
+        Some("2026-12-01T00:00:00.000Z")
+    );
+    assert!(has_page(&conn, &pdf_page0));
+    assert!(has_page(&conn, &pdf_page1));
+
+    let epub_vol = snap_broken
+        .comics
+        .iter()
+        .find(|c| c.folder_path == epub_str)
+        .expect("EPUB volume preserved");
+    assert_eq!(epub_vol.issue.as_deref(), Some("epub-invalid"));
+    assert!(!epub_vol.is_missing);
+    assert_eq!(epub_vol.page_count, 2);
+    assert_eq!(epub_vol.epub_mode.as_deref(), Some("images"));
+    assert_eq!(epub_vol.cover_path.as_deref(), Some(epub_cover.as_str()));
+    assert_eq!(epub_vol.last_page_index, 1);
+    assert!((epub_vol.progress - 1.0).abs() < f64::EPSILON);
+    assert!(epub_vol.is_finished);
+    assert_eq!(
+        epub_vol.last_read_at.as_deref(),
+        Some("2026-12-02T00:00:00.000Z")
+    );
+    assert!(has_page(&conn, &epub_page0));
+    assert!(has_page(&conn, &epub_page1));
+
+    // 隐藏页、书签与已有自动元数据均未丢失
+    for volume_path in [&pdf_str, &epub_str] {
+        let hidden_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM hidden_pages WHERE volume_path = ?1",
+                [volume_path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden_count, 1, "hidden page must not be pruned");
+        let bookmark_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM bookmarks WHERE volume_path = ?1",
+                [volume_path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bookmark_count, 1, "bookmarks must survive");
+    }
+    assert_eq!(snap_broken.series[0].meta.year, Some(2020));
+    assert_eq!(snap_broken.series[0].meta.author, "PDF信息作者");
+
+    // 首次出现就无法打开的文档仍按 page_count = 0 插入
+    let broken_new = snap_broken
+        .comics
+        .iter()
+        .find(|c| c.folder_path == path_str(&first_time_broken))
+        .expect("first-time broken pdf inserted");
+    assert_eq!(broken_new.page_count, 0);
+    assert_eq!(broken_new.cover_path, None);
+    assert_eq!(broken_new.issue.as_deref(), Some("pdf-invalid"));
+
+    // 恢复文件后重扫：issue 清除，原有页/封面/隐藏页/进度/书签保持完整
+    fs::write(&pdf_path, &pdf_fixture).unwrap();
+    fs::write(&epub_path, &epub_fixture).unwrap();
+    let restored_scan = scan_watched_root(&library_root);
+    apply_scan(
+        &mut conn,
+        &restored_scan,
+        std::slice::from_ref(&library_root),
+    )
+    .unwrap();
+
+    let snap_restored = get_snapshot(&conn).unwrap();
+    let pdf_after = snap_restored
+        .comics
+        .iter()
+        .find(|c| c.folder_path == pdf_str)
+        .unwrap();
+    assert_eq!(pdf_after.issue, None);
+    assert_eq!(pdf_after.page_count, 2);
+    assert_eq!(pdf_after.cover_path.as_deref(), Some(pdf_page1.as_str()));
+    assert_eq!(pdf_after.last_page_index, 1);
+    assert!((pdf_after.progress - 0.5).abs() < f64::EPSILON);
+    assert_eq!(
+        pdf_after.last_read_at.as_deref(),
+        Some("2026-12-01T00:00:00.000Z")
+    );
+
+    let epub_after = snap_restored
+        .comics
+        .iter()
+        .find(|c| c.folder_path == epub_str)
+        .unwrap();
+    assert_eq!(epub_after.issue, None);
+    assert_eq!(epub_after.page_count, 2);
+    assert_eq!(epub_after.epub_mode.as_deref(), Some("images"));
+    assert_eq!(epub_after.cover_path.as_deref(), Some(epub_cover.as_str()));
+    assert_eq!(epub_after.last_page_index, 1);
+    assert!((epub_after.progress - 1.0).abs() < f64::EPSILON);
+    assert!(epub_after.is_finished);
+
+    for volume_path in [&pdf_str, &epub_str] {
+        let hidden_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM hidden_pages WHERE volume_path = ?1",
+                [volume_path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden_count, 1);
+        let bookmark_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM bookmarks WHERE volume_path = ?1",
+                [volume_path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bookmark_count, 1);
+    }
 }

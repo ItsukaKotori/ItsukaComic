@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use itsuka_comic_lib::library::{LibrarySnapshot, open_library};
 use itsuka_comic_lib::library_service::{LibraryService, seed_fixture_root};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 fn workspace_root() -> PathBuf {
@@ -641,4 +641,249 @@ fn seed_fixture_root_adds_once_when_absent() {
     // 第二次启动已存在该目录时不再重复添加或扫描
     assert!(!seed_fixture_root(&service, Some(&fixture)).unwrap());
     assert_eq!(emit_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn volume_rename_is_single_row_and_missing_old() {
+    let root = TempDir::new().expect("temp root");
+    let library_root = root.path().join("library");
+    let series = library_root.join("SeriesLive");
+    let vol1 = make_comic_dir(&series, "Vol 1", &["001.webp", "002.webp"]);
+    // 等待 fseventsd 刷完初始目录创建日志
+    thread::sleep(Duration::from_millis(200));
+
+    let service = LibraryService::new(open_temp_library(root.path()));
+    service
+        .add_watched_folder(library_root.clone())
+        .expect("add watched folder");
+
+    let vol1_str = path_str(&vol1);
+    let hidden_ref = path_str(&vol1.join("002.webp"));
+    {
+        let conn = service.lock();
+        conn.execute(
+            "UPDATE series SET custom_title = '系列保留名' WHERE series_path = ?1",
+            [path_str(&series)],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE comics
+             SET custom_title = '第一卷手填名', author = '手填作者',
+                 last_page_index = 1, progress = 0.5,
+                 last_read_at = '2026-12-01T00:00:00.000Z'
+             WHERE folder_path = ?1",
+            [&vol1_str],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bookmarks(volume_path, page_index, locator, label, created_at)
+             VALUES (?1, 1, NULL, '关键页', '2026-12-01T00:00:00.000Z')",
+            [&vol1_str],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hidden_pages(volume_path, page_ref, hidden_at)
+             VALUES (?1, ?2, '2026-12-01T01:00:00.000Z')",
+            params![&vol1_str, &hidden_ref],
+        )
+        .unwrap();
+    }
+
+    let (tx, rx) = mpsc::channel::<LibrarySnapshot>();
+    service.set_on_change(move |snapshot| {
+        let _ = tx.send(snapshot);
+    });
+
+    // 通过真实文件系统把 Vol 1 重命名为 Vol 1b，等待监听器回调完成增量扫描
+    let vol1b = series.join("Vol 1b");
+    let vol1b_str = path_str(&vol1b);
+    fs::rename(&vol1, &vol1b).unwrap();
+
+    let updated = wait_for_snapshot(&rx, Duration::from_secs(6), |snap| {
+        snap.comics
+            .iter()
+            .any(|c| c.folder_path == vol1b_str && !c.is_missing)
+            && snap
+                .comics
+                .iter()
+                .any(|c| c.folder_path == vol1_str && c.is_missing)
+    })
+    .expect("live watcher should record Vol 1b and mark old Vol 1 missing");
+
+    // 等一次队列栅栏，确认无后续重复扫描产生重复卷
+    service
+        .scan_paths(vec![root.path().join("outside-fence")])
+        .unwrap();
+    let final_snap = service.snapshot().expect("final snapshot");
+    assert_eq!(updated.series.len(), 1);
+    assert_eq!(final_snap.series.len(), 1);
+    assert_eq!(
+        final_snap.series[0].meta.custom_title.as_deref(),
+        Some("系列保留名")
+    );
+
+    // 新路径 Vol 1b 恰好一条活跃记录，无重复卷
+    let new_rows: Vec<_> = final_snap
+        .comics
+        .iter()
+        .filter(|c| c.folder_path == vol1b_str)
+        .collect();
+    assert_eq!(new_rows.len(), 1, "expected exactly one row for Vol 1b");
+    assert!(!new_rows[0].is_missing);
+    assert_eq!(new_rows[0].title, "Vol 1b");
+    assert_eq!(new_rows[0].series_path, path_str(&series));
+    assert_eq!(new_rows[0].page_count, 2);
+
+    let active_count = final_snap.comics.iter().filter(|c| !c.is_missing).count();
+    assert_eq!(active_count, 1, "expected no duplicate active volume");
+    assert_eq!(final_snap.comics.len(), 2);
+
+    // 旧路径 Vol 1 标缺失且阅读进度、手填数据、书签、隐藏页完好
+    let old_row = final_snap
+        .comics
+        .iter()
+        .find(|c| c.folder_path == vol1_str)
+        .expect("old Vol 1 preserved as missing");
+    assert!(old_row.is_missing);
+    assert_eq!(old_row.custom_title.as_deref(), Some("第一卷手填名"));
+    assert_eq!(old_row.author, "手填作者");
+    assert_eq!(old_row.last_page_index, 1);
+    assert!((old_row.progress - 0.5).abs() < f64::EPSILON);
+    assert_eq!(
+        old_row.last_read_at.as_deref(),
+        Some("2026-12-01T00:00:00.000Z")
+    );
+
+    {
+        let conn = service.lock();
+        let bookmark_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM bookmarks WHERE volume_path = ?1",
+                [&vol1_str],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bookmark_count, 1);
+        let hidden_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM hidden_pages WHERE volume_path = ?1",
+                [&vol1_str],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden_count, 1);
+    }
+}
+
+#[test]
+fn focus_triggers_background_refresh() {
+    let root = TempDir::new().expect("temp root");
+    let valid_root = root.path().join("valid");
+    let delayed_root = root.path().join("delayed");
+    let valid_vol = make_comic_dir(&valid_root.join("SeriesA"), "Vol 1", &["001.webp"]);
+    thread::sleep(Duration::from_millis(200));
+
+    let service = Arc::new(LibraryService::new(open_temp_library(root.path())));
+    service
+        .add_watched_folder(valid_root.clone())
+        .expect("add valid root");
+
+    // 模拟上次启动时配置过但当前尚未挂载/不存在的根目录：start_watching 失败并记录日志，不 panic
+    {
+        let conn = service.lock();
+        conn.execute(
+            "INSERT INTO watched_folders(path) VALUES (?1)",
+            [path_str(&delayed_root)],
+        )
+        .unwrap();
+    }
+    service
+        .start_watching()
+        .expect("start watching with failed root");
+
+    // 现在让先前失败的根目录出现（此时尚未被监听，不会产生异步 watcher 干扰事件）
+    let delayed_vol = make_comic_dir(&delayed_root.join("SeriesB"), "Vol 1", &["001.webp"]);
+    // 等待 fseventsd 刷完 delayed_root 创建日志，避免历史事件干扰后续聚焦重监听
+    thread::sleep(Duration::from_millis(200));
+
+    // 用首轮扫描回调闸门暂停工作线程，连续触发 3 次窗口聚焦刷新，验证折叠为一次执行与推送
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let gate_hit = Arc::new(AtomicUsize::new(0));
+    let emit_count = Arc::new(AtomicUsize::new(0));
+    let (snap_tx, snap_rx) = mpsc::channel::<LibrarySnapshot>();
+
+    {
+        let release_rx = Arc::clone(&release_rx);
+        let gate_hit = Arc::clone(&gate_hit);
+        let emit_count = Arc::clone(&emit_count);
+        service.set_on_change(move |snapshot| {
+            emit_count.fetch_add(1, Ordering::SeqCst);
+            let _ = snap_tx.send(snapshot);
+            if gate_hit.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        });
+    }
+
+    let blocker = {
+        let s = Arc::clone(&service);
+        let p = valid_vol.clone();
+        thread::spawn(move || s.scan_paths(vec![p]))
+    };
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("blocker should enter on_change gate");
+
+    // 连续触发 3 次聚焦刷新，必须全部非阻塞入队并折叠成一次 RefreshAll
+    service.refresh_on_focus();
+    service.refresh_on_focus();
+    service.refresh_on_focus();
+
+    release_tx.send(()).unwrap();
+    blocker.join().unwrap().expect("blocker scan ok");
+
+    // FIFO 队列栅栏：路径在监控根外，不发事件、不动监听器，返回即代表前面所有聚焦任务已执行完毕
+    service
+        .scan_paths(vec![root.path().join("outside-fence")])
+        .unwrap();
+
+    assert_eq!(
+        emit_count.load(Ordering::SeqCst),
+        2,
+        "expected 1 emission for blocker + 1 coalesced emission for 3 focus refreshes"
+    );
+
+    let after_focus = service.snapshot().expect("snapshot after focus");
+    assert_eq!(after_focus.comics.len(), 2);
+    assert_eq!(
+        after_focus
+            .comics
+            .iter()
+            .find(|c| c.folder_path == path_str(&valid_vol))
+            .unwrap()
+            .page_count,
+        1
+    );
+    assert_eq!(
+        after_focus
+            .comics
+            .iter()
+            .find(|c| c.folder_path == path_str(&delayed_vol))
+            .unwrap()
+            .page_count,
+        1
+    );
+
+    // 验证先前失败的 delayed_root 已在聚焦时重新注册监听：写新文件可自动触发实时重扫
+    fs::write(delayed_vol.join("002.webp"), b"live").unwrap();
+    let watched = wait_for_snapshot(&snap_rx, Duration::from_secs(6), |snap| {
+        snap.comics
+            .iter()
+            .any(|c| c.folder_path == path_str(&delayed_vol) && c.page_count == 2)
+    })
+    .expect("failed root should be re-watched on focus and deliver live events");
+    assert_eq!(watched.comics.len(), 2);
 }

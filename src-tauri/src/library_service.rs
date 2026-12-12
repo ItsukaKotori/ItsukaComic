@@ -36,7 +36,8 @@ enum ScanJob {
         reply: ReplySender,
     },
     RefreshAll {
-        reply: ReplySender,
+        rewatch: bool,
+        reply: Option<ReplySender>,
     },
     ScanPaths {
         dirs: Vec<PathBuf>,
@@ -195,7 +196,21 @@ impl LibraryService {
 
     /// 依次串行扫描所有已监控根目录并提交，完成后推送一次变更快照。
     pub fn refresh_all(&self) -> Result<(), String> {
-        self.submit_job(|reply| ScanJob::RefreshAll { reply })
+        self.submit_job(|reply| ScanJob::RefreshAll {
+            rewatch: false,
+            reply: Some(reply),
+        })
+    }
+
+    /// 窗口重新聚焦时的兜底刷新：非阻塞入队一次可折叠的后台全量刷新，并重新注册当前监控根目录以重试此前失败的根。
+    pub fn refresh_on_focus(&self) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.queue_tx.send(ScanJob::RefreshAll {
+            rewatch: true,
+            reply: None,
+        });
     }
 
     /// 对变更目录执行祖先感知增量重扫（并在目录为监控根或含子目录时递归扫描），
@@ -285,12 +300,24 @@ fn run_scan_worker(
                 let result = handle_remove_watched_folder(&core, &watcher, &shutting_down, path);
                 let _ = reply.send(result);
             }
-            ScanJob::RefreshAll { reply } => {
-                let mut replies = vec![reply];
+            ScanJob::RefreshAll { rewatch, reply } => {
+                let mut should_rewatch = rewatch;
+                let mut replies = Vec::new();
+                let mut has_background_trigger = false;
+                match reply {
+                    Some(tx) => replies.push(tx),
+                    None => has_background_trigger = true,
+                }
                 let mut shutdown_seen = false;
                 while let Ok(next) = rx.try_recv() {
                     match next {
-                        ScanJob::RefreshAll { reply } => replies.push(reply),
+                        ScanJob::RefreshAll { rewatch, reply } => {
+                            should_rewatch |= rewatch;
+                            match reply {
+                                Some(tx) => replies.push(tx),
+                                None => has_background_trigger = true,
+                            }
+                        }
                         ScanJob::Shutdown => {
                             shutdown_seen = true;
                             break;
@@ -305,7 +332,12 @@ fn run_scan_worker(
                     send_all(replies, Err("library service is shutting down".to_string()));
                     break;
                 }
-                let result = handle_refresh_all(&core);
+                let result = handle_refresh_all(&core, &watcher, &shutting_down, should_rewatch);
+                if let Err(ref error) = result
+                    && has_background_trigger
+                {
+                    eprintln!("background refresh_all failed: {error}");
+                }
                 send_all(replies, result);
             }
             ScanJob::ScanPaths { dirs, reply } => {
@@ -381,16 +413,20 @@ fn respond_shutdown(job: ScanJob) {
     match job {
         ScanJob::AddWatchedFolder { reply, .. }
         | ScanJob::RemoveWatchedFolder { reply, .. }
-        | ScanJob::RefreshAll { reply }
         | ScanJob::SyncWatcher { reply } => {
             let _ = reply.send(err);
         }
-        ScanJob::ScanPaths {
+        ScanJob::RefreshAll {
+            reply: Some(reply), ..
+        }
+        | ScanJob::ScanPaths {
             reply: Some(reply), ..
         } => {
             let _ = reply.send(err);
         }
-        ScanJob::ScanPaths { reply: None, .. } | ScanJob::Shutdown => {}
+        ScanJob::RefreshAll { reply: None, .. }
+        | ScanJob::ScanPaths { reply: None, .. }
+        | ScanJob::Shutdown => {}
         #[cfg(test)]
         ScanJob::Custom(_) => {}
     }
@@ -475,8 +511,16 @@ fn handle_remove_watched_folder(
     Ok(())
 }
 
-fn handle_refresh_all(core: &LibraryCore) -> Result<(), String> {
+fn handle_refresh_all(
+    core: &LibraryCore,
+    watcher: &WatcherService,
+    shutting_down: &AtomicBool,
+    rewatch: bool,
+) -> Result<(), String> {
     let roots = core.watched_folders()?;
+    if rewatch && !shutting_down.load(Ordering::Acquire) {
+        watcher.watch(&roots);
+    }
     for root in roots {
         // 每个监控根先脱离 DB 锁完成扫描，再在短事务内合并。
         let scanned = scan_watched_root(&root);
@@ -770,11 +814,17 @@ mod tests {
             .unwrap();
         service
             .queue_tx
-            .send(ScanJob::RefreshAll { reply: rf1_tx })
+            .send(ScanJob::RefreshAll {
+                rewatch: false,
+                reply: Some(rf1_tx),
+            })
             .unwrap();
         service
             .queue_tx
-            .send(ScanJob::RefreshAll { reply: rf2_tx })
+            .send(ScanJob::RefreshAll {
+                rewatch: false,
+                reply: Some(rf2_tx),
+            })
             .unwrap();
         service
             .queue_tx

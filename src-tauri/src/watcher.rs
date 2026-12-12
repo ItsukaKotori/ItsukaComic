@@ -216,6 +216,12 @@ impl Pipeline {
                         {
                             self.stabilizing.remove(&matched.path);
                         }
+                        if is_dir_create_or_rename(&event.kind, meta.as_ref())
+                            && let Some(parent_series) =
+                                parent_series_within_root(&dir, &matched.root.requested)
+                        {
+                            self.enqueue_dir(parent_series, now);
+                        }
                         self.enqueue_dir(dir, now);
                     }
                     EventTarget::StabilizeFile {
@@ -452,6 +458,29 @@ fn parent_or_root(path: &Path, root: &Path) -> PathBuf {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => root.to_path_buf(),
     }
+}
+
+fn is_dir_create_or_rename(kind: &EventKind, meta: Option<&fs::Metadata>) -> bool {
+    match kind {
+        EventKind::Create(CreateKind::Folder) => true,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) => {
+            meta.is_some_and(fs::Metadata::is_dir)
+        }
+        _ => false,
+    }
+}
+
+/// 目录创建/重命名命中监控根内的卷目录时返回其直接父系列目录，供增量扫描把旧路径标缺失；
+/// 绝不上升到监控根目录本身。
+fn parent_series_within_root(dir: &Path, root: &Path) -> Option<PathBuf> {
+    if dir == root {
+        return None;
+    }
+    let parent = dir.parent()?;
+    if parent == root || parent.as_os_str().is_empty() || !parent.starts_with(root) {
+        return None;
+    }
+    Some(parent.to_path_buf())
 }
 
 fn classify_event_target(
@@ -1058,5 +1087,69 @@ mod tests {
         watcher.watch(&[]);
         fs::write(root_b.join("after_empty.webp"), b"c").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
+    }
+
+    #[test]
+    fn pipeline_dir_create_and_rename_include_parent_series_but_never_root() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_path_buf();
+        let series = root.join("Series");
+        let vol1b = series.join("Vol 1b");
+        let vol2 = series.join("Vol 2");
+        let top_series = root.join("RenamedSeries");
+        fs::create_dir_all(&vol1b).unwrap();
+        fs::create_dir_all(&vol2).unwrap();
+        fs::create_dir_all(&top_series).unwrap();
+
+        let mut pipeline = Pipeline::new(
+            vec![WatchedRoot::new(root.clone())],
+            DEBOUNCE_DELAY,
+            STABILITY_THRESHOLD,
+            STABILITY_POLL_INTERVAL,
+        );
+        let t0 = Instant::now();
+
+        // 模拟旧路径 Vol 1 事件被折叠，仅收到新卷目录 Vol 1b 的重命名事件
+        pipeline.ingest_events(
+            vec![DebouncedEvent::new(
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+                    .add_path(vol1b.clone()),
+                t0,
+            )],
+            t0,
+        );
+        let ready_rename = pipeline
+            .take_ready_dirs(t0 + DEBOUNCE_DELAY)
+            .expect("renamed volume dir should flush");
+        assert_eq!(ready_rename, vec![series.clone(), vol1b]);
+
+        // 新建卷目录事件也仅包含其直接父系列，不包含监控根
+        let t1 = t0 + Duration::from_secs(1);
+        pipeline.ingest_events(
+            vec![DebouncedEvent::new(
+                Event::new(EventKind::Create(CreateKind::Folder)).add_path(vol2.clone()),
+                t1,
+            )],
+            t1,
+        );
+        let ready_create = pipeline
+            .take_ready_dirs(t1 + DEBOUNCE_DELAY)
+            .expect("created volume dir should flush");
+        assert_eq!(ready_create, vec![series, vol2]);
+
+        // 监控根直接子目录（系列本身）重命名时，绝不把监控根本身加入 affected_directories
+        let t2 = t1 + Duration::from_secs(1);
+        pipeline.ingest_events(
+            vec![DebouncedEvent::new(
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+                    .add_path(top_series.clone()),
+                t2,
+            )],
+            t2,
+        );
+        let ready_series = pipeline
+            .take_ready_dirs(t2 + DEBOUNCE_DELAY)
+            .expect("renamed top series should flush");
+        assert_eq!(ready_series, vec![top_series]);
     }
 }

@@ -11,7 +11,7 @@ pub mod watcher;
 
 use std::thread;
 
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, WindowEvent};
 
 use library_service::seed_fixture_root;
 use state::AppState;
@@ -41,6 +41,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event {
+                window.state::<AppState>().library.refresh_on_focus();
+            }
+        })
         .setup(|app| {
             let emit_handle = app.handle().clone();
             let app_state = app.state::<AppState>();

@@ -3,10 +3,12 @@
 //!
 //! 仅做轻量元信息提取、页数/模式分类与加密检测，不渲染页面（渲染在 Plan 4）。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use lopdf::{Dictionary, Document, Object, Stream};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -32,6 +34,8 @@ pub const MAX_IMAGE_DIMENSION: u32 = 16383;
 const MAX_XMP_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EPUB_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_EPUB_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// 文档扫描结果 LRU 缓存条目上限，避免大书库反复重扫重复解析未改动的 PDF/EPUB。
+const DOCUMENT_CACHE_MAX_ENTRIES: usize = 4096;
 
 /// 对应 JS `encodeURIComponent` 的不编码字符集：字母数字及 `- _ . ! ~ * ' ( )`。
 const JS_ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -73,20 +77,151 @@ pub fn epub_cover_ref(path: &str) -> String {
     format!("epubcover:{}", encode_uri_component(path))
 }
 
-/// 检测单个 PDF 或 EPUB 文件：页数、页引用、封面、EPUB 模式、元数据及不可打开原因。
-pub fn inspect_document(path: &Path) -> DocumentScan {
-    let kind = file_kind(path);
-    let Ok(meta) = fs::metadata(path) else {
-        return empty_scan(kind, issue_for_kind(kind));
-    };
-    if !meta.is_file() {
-        return empty_scan(kind, issue_for_kind(kind));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    size: u64,
+}
+
+struct CachedDocumentScan {
+    stamp: FileStamp,
+    scan: Arc<DocumentScan>,
+    last_used: u64,
+}
+
+struct DocumentScanCache {
+    max_entries: usize,
+    clock: u64,
+    entries: HashMap<PathBuf, CachedDocumentScan>,
+    lru: BTreeMap<u64, PathBuf>,
+}
+
+impl DocumentScanCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            clock: 0,
+            entries: HashMap::new(),
+            lru: BTreeMap::new(),
+        }
     }
+
+    fn get(&mut self, path: &Path, stamp: FileStamp) -> Option<Arc<DocumentScan>> {
+        let entry = self.entries.get_mut(path)?;
+        if entry.stamp != stamp {
+            return None;
+        }
+        let previous_tick = entry.last_used;
+        self.clock += 1;
+        let next_tick = self.clock;
+        entry.last_used = next_tick;
+        let scan = Arc::clone(&entry.scan);
+        self.lru.remove(&previous_tick);
+        self.lru.insert(next_tick, path.to_path_buf());
+        Some(scan)
+    }
+
+    fn insert(&mut self, path: PathBuf, stamp: FileStamp, scan: Arc<DocumentScan>) {
+        if self.max_entries == 0 {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&path) {
+            self.lru.remove(&previous.last_used);
+        }
+        while self.entries.len() >= self.max_entries {
+            let Some((_, oldest)) = self.lru.pop_first() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.clock += 1;
+        let tick = self.clock;
+        self.lru.insert(tick, path.clone());
+        self.entries.insert(
+            path,
+            CachedDocumentScan {
+                stamp,
+                scan,
+                last_used: tick,
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.lru.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn document_scan_cache() -> &'static Mutex<DocumentScanCache> {
+    static CACHE: OnceLock<Mutex<DocumentScanCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(DocumentScanCache::new(DOCUMENT_CACHE_MAX_ENTRIES)))
+}
+
+/// 清空进程内文档扫描结果缓存。
+pub fn clear_document_scan_cache() {
+    let mut cache = document_scan_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.clear();
+}
+
+/// 检测单个 PDF 或 EPUB 文件：页数、页引用、封面、EPUB 模式、元数据及不可打开原因。
+/// 按 `(path, mtime, size)` 命中进程内有界 LRU 缓存，重复扫描未修改文件时不再重复解析。
+pub fn inspect_document(path: &Path) -> DocumentScan {
+    (*inspect_document_arc(path)).clone()
+}
+
+fn inspect_document_arc(path: &Path) -> Arc<DocumentScan> {
+    inspect_document_with_cache(path, document_scan_cache(), parse_document)
+}
+
+fn parse_document(path: &Path, kind: &str) -> DocumentScan {
     if kind == "epub" {
         inspect_epub(path)
     } else {
         inspect_pdf(path)
     }
+}
+
+fn inspect_document_with_cache(
+    path: &Path,
+    cache: &Mutex<DocumentScanCache>,
+    parse: impl FnOnce(&Path, &str) -> DocumentScan,
+) -> Arc<DocumentScan> {
+    let kind = file_kind(path);
+    let Ok(meta) = fs::metadata(path) else {
+        return Arc::new(empty_scan(kind, issue_for_kind(kind)));
+    };
+    if !meta.is_file() {
+        return Arc::new(empty_scan(kind, issue_for_kind(kind)));
+    }
+    let stamp = meta.modified().ok().map(|modified| FileStamp {
+        modified,
+        size: meta.len(),
+    });
+    if let Some(stamp) = stamp {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = guard.get(path, stamp) {
+            return hit;
+        }
+    }
+
+    let scan = Arc::new(parse(path, kind));
+    if let Some(stamp) = stamp {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(path.to_path_buf(), stamp, Arc::clone(&scan));
+    }
+    scan
 }
 
 fn file_kind(path: &Path) -> &'static str {
@@ -2184,5 +2319,155 @@ mod tests {
             mixed_elapsed < Duration::from_secs(1),
             "decode_html_entities(mixed) took {mixed_elapsed:?}, expected linear time"
         );
+    }
+
+    #[test]
+    fn document_cache_reuses_arc_and_parses_unchanged_file_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let opf = br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata/>
+  <manifest>
+    <item id="p1" href="images/1.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine><itemref idref="p1"/></spine>
+</package>"#;
+        let (_dir, path) = write_test_epub(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/images/1.jpg", b"jpg"),
+        ]);
+
+        // 进程级缓存：同一未改动文件返回同一个 Arc 实例
+        let first_global = inspect_document_arc(&path);
+        let second_global = inspect_document_arc(&path);
+        assert!(Arc::ptr_eq(&first_global, &second_global));
+        assert_eq!(first_global.page_count, 1);
+
+        // 独立缓存 + 计数器：重复扫描未改动文件仅解析一次
+        let cache = Mutex::new(DocumentScanCache::new(16));
+        let parses = AtomicUsize::new(0);
+        let run = || {
+            inspect_document_with_cache(&path, &cache, |p, kind| {
+                parses.fetch_add(1, Ordering::SeqCst);
+                parse_document(p, kind)
+            })
+        };
+        let a = run();
+        let b = run();
+        let c = run();
+        assert_eq!(parses.load(Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(Arc::ptr_eq(&b, &c));
+    }
+
+    #[test]
+    fn document_cache_invalidates_when_size_or_mtime_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("doc.pdf");
+        fs::write(&path, b"v1").unwrap();
+
+        let cache = Mutex::new(DocumentScanCache::new(16));
+        let parses = AtomicUsize::new(0);
+        let run = || {
+            inspect_document_with_cache(&path, &cache, |p, kind| {
+                let count = parses.fetch_add(1, Ordering::SeqCst) + 1;
+                DocumentScan {
+                    kind: kind.to_string(),
+                    page_count: count,
+                    page_refs: vec![p.to_string_lossy().into_owned()],
+                    cover_path: None,
+                    epub_mode: None,
+                    issue: None,
+                    metadata: empty_volume_metadata(),
+                }
+            })
+        };
+
+        let first = run();
+        assert_eq!(first.page_count, 1);
+        assert_eq!(parses.load(Ordering::SeqCst), 1);
+
+        // 修改文件大小 → 缓存失效并重解析
+        fs::write(&path, b"version-2-longer").unwrap();
+        let second = run();
+        assert_eq!(second.page_count, 2);
+        assert_eq!(parses.load(Ordering::SeqCst), 2);
+        assert!(!Arc::ptr_eq(&first, &second));
+
+        // 保持大小不变，仅更新 mtime → 缓存同样失效
+        let next_mtime = fs::metadata(&path).unwrap().modified().unwrap() + Duration::from_secs(5);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(next_mtime)
+            .unwrap();
+        let third = run();
+        assert_eq!(third.page_count, 3);
+        assert_eq!(parses.load(Ordering::SeqCst), 3);
+        assert!(!Arc::ptr_eq(&second, &third));
+
+        // 同一路径改写后覆盖旧缓存项，不残留旧版本条目
+        assert_eq!(cache.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn document_cache_is_bounded_and_evicts_lru() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().unwrap();
+        let path_a = dir.path().join("a.pdf");
+        let path_b = dir.path().join("b.pdf");
+        let path_c = dir.path().join("c.pdf");
+        fs::write(&path_a, b"a").unwrap();
+        fs::write(&path_b, b"bb").unwrap();
+        fs::write(&path_c, b"ccc").unwrap();
+
+        let cache = Mutex::new(DocumentScanCache::new(2));
+        let parses = AtomicUsize::new(0);
+        let run = |p: &Path| {
+            inspect_document_with_cache(p, &cache, |path, kind| {
+                let n = parses.fetch_add(1, Ordering::SeqCst) + 1;
+                DocumentScan {
+                    kind: kind.to_string(),
+                    page_count: n,
+                    page_refs: vec![path.to_string_lossy().into_owned()],
+                    cover_path: None,
+                    epub_mode: None,
+                    issue: None,
+                    metadata: empty_volume_metadata(),
+                }
+            })
+        };
+
+        let a1 = run(&path_a);
+        let _b1 = run(&path_b);
+        assert_eq!(parses.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.lock().unwrap().len(), 2);
+
+        // 命中 a 使 b 成为最久未使用项
+        let a2 = run(&path_a);
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert_eq!(parses.load(Ordering::SeqCst), 2);
+
+        // 插入 c 时容量仍受限于 2，应淘汰 b 而保留 a 与 c
+        let c1 = run(&path_c);
+        assert_eq!(parses.load(Ordering::SeqCst), 3);
+        assert_eq!(cache.lock().unwrap().len(), 2);
+
+        assert!(Arc::ptr_eq(&a1, &run(&path_a)));
+        assert!(Arc::ptr_eq(&c1, &run(&path_c)));
+        assert_eq!(parses.load(Ordering::SeqCst), 3);
+
+        // b 已被淘汰，再次访问会触发重新解析并维持容量上限 2
+        let _b2 = run(&path_b);
+        assert_eq!(parses.load(Ordering::SeqCst), 4);
+        assert_eq!(cache.lock().unwrap().len(), 2);
     }
 }
