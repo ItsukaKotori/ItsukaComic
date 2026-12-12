@@ -88,7 +88,7 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 
 ## 安装
 
-需要 macOS（Apple Silicon / arm64）。
+需要 macOS 13.3+（Apple Silicon / arm64）。
 
 1. 从 [Releases](https://github.com/ItsukaKotori/ItsukaComic/releases) 下载 `ItsukaComic-mac-arm64.dmg`。
 2. 打开 dmg，把 ItsukaComic 拖进「应用程序」。
@@ -101,7 +101,7 @@ open /Applications/ItsukaComic.app
 
 也可以在「系统设置 → 隐私与安全性」里选择「仍要打开」。
 
-当前 Release 默认使用 ad-hoc 签名，未经过 Apple 公证；首次打开可能被 Gatekeeper 拦截。要获得双击直接打开、无提示的体验，需要 Developer ID 签名与公证。
+Release 由 GitHub Actions 构建：配置 Developer ID 后会签名应用、提交公证并装订公证票据；没有配置证书时回退到 ad-hoc 签名，首次打开可能被 Gatekeeper 拦截。
 
 ### 签名与公证
 
@@ -115,7 +115,7 @@ open /Applications/ItsukaComic.app
 | `APPLE_APP_SPECIFIC_PASSWORD` | Apple ID 的 App 专用密码 |
 | `APPLE_TEAM_ID` | Apple Developer Team ID |
 
-配置后，打包任务会使用 Developer ID 签名、`notarytool` 提交公证、`stapler` 装订票据，再用签名后的应用包生成 dmg 和 SHA-256。未配置 `CSC_LINK` 时自动回退到 ad-hoc 签名。
+配置后，CI 会导入证书、签名应用与 pdfium 动态库、用 `notarytool` 公证应用和 dmg、用 `stapler` 装订票据，再生成固定名称的 dmg 和 SHA-256。未配置 `CSC_LINK` 时自动回退到 ad-hoc 签名。
 
 ## 使用
 
@@ -147,7 +147,7 @@ open /Applications/ItsukaComic.app
 - 「更新内容」在应用内显示新版本的发布说明，「更新日志」显示内置的版本历史，不必跳转 GitHub。
 - 点「下载更新」后，从 Release 下载 `ItsukaComic-mac-arm64.dmg`（本地文件名包含版本号）和对应的 `.sha256`；校验信息只在内存中读取、不保存，校验通过后在 Finder 中显示。
 - 不会自动安装：退出应用，打开 dmg，把 ItsukaComic 拖进「应用程序」替换旧版本。
-- 当前为 ad-hoc 签名，无法自动替换自身；从 v0.3.0 升级需要手动安装一次 v0.3.1。
+- 从 v0.5.1（Electron）升级到 v0.6.0（Tauri）需要手动安装一次 0.6.0 dmg；之后恢复应用内检查更新。
 
 ### 快捷键
 
@@ -179,23 +179,29 @@ open /Applications/ItsukaComic.app
 ### 迁移
 
 - 首次启动会把旧的 `library.json` 自动迁入，原文件改名为 `library.json.migrated-<时间戳>`。
-- 旧 SQLite v1–v6 会自动迁移到 v7；阅读进度、封面、读完状态、书签、卷顺序和隐藏页保留。
-- v1–v5 迁移前会尽力备份为 `library.sqlite.v5.bak`，v6 迁移前备份为 `library.sqlite.v6.bak`；备份失败不阻塞迁移。
+- 旧 SQLite v1–v7 会自动迁移到 v8；阅读进度、封面、读完状态、书签、卷顺序、隐藏页、标签和系列元数据保留。
+- v1–v5 迁移前会尽力备份为 `library.sqlite.v5.bak`，v6/v7 迁移前分别备份为 `library.sqlite.v6.bak` / `library.sqlite.v7.bak`；备份失败不阻塞迁移。
+- Electron 的 `localStorage`（阅读偏好、筛选、侧栏状态）会在首次启动时尽力导入 `settings` 表；缺失或损坏时使用默认值。
 - 现有作者按手动值保留；标签、年份等自动元数据在随后扫描中补齐。
 - 同一磁盘内改名/移动系列文件夹会自动跟随；跨磁盘移动后使用「重新关联系列」。
 
 ## 开发
 
-需要 Node ≥ 20。
+需要 Node ≥ 20 和 Rust stable（macOS arm64）。
 
 ```bash
 npm install
-npm run dev        # 开发模式
-npm test           # Vitest 单元测试
+npm run dev        # Tauri 开发模式（Vite + Rust）
+npm test           # Vitest 单元测试（shared + renderer）
 npm run typecheck  # TypeScript 类型检查
-npm run build      # 构建 main / preload / renderer
-npm run dist       # 产出 dist/mac-arm64/ItsukaComic.app
+npm run build      # 构建渲染层
+npm run tauri:build  # 产出 src-tauri/target/release/bundle/macos/ItsukaComic.app
+npm run release:mac # 签名/公证/重命名 dmg（需要时见 scripts/release-macos.sh）
 ```
+
+### 架构
+
+Tauri v2（Rust）+ 系统 WebView（WKWebView）承载现有 React 渲染层。Rust 侧负责书库扫描与监听、SQLite v8 与迁移、图片解码/切片/WebP、pdfium PDF 渲染、EPUB 结构解析、临时 CBZ/ZIP 会话、`comic://` 协议鉴权、更新检查/下载/校验与 GitHub Release 发布。没有 Node sidecar；Electron 主进程与 preload 已移除。
 
 开发辅助环境变量：
 
@@ -210,7 +216,7 @@ CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打
 
 - 仅提供 macOS arm64 构建。
 - 更新为半自动：自动检查；点「下载更新」后，下载、校验和 Finder 定位自动完成，替换应用仍需手动完成，暂不支持自动安装。
-- 当前 Release 使用 ad-hoc 签名，未使用 Developer ID 与 notarize；Gatekeeper 可能提示，更新也需要手动替换。
+- 未配置 Developer ID 时使用 ad-hoc 签名且不公证；Gatekeeper 可能提示。配置后 CI 会签名并公证。
 - 不支持 CBZ/ZIP 入库、CBR/RAR/7z/TAR 直读、加密压缩包。
 - PDF 文本选择、搜索、OCR 暂不支持。
 - EPUB 批注、高亮、全文搜索、词典、朗读暂不支持。
@@ -219,7 +225,7 @@ CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打
 ## Roadmap
 
 - **文档阅读深度**：PDF 文本搜索、EPUB 批注/搜索。
-- **分发**：Developer ID 签名、公证；拿到 Developer ID 后评估自动安装更新。
+- **分发**：评估自动安装更新。
 - **书库维护**：去重、备份/恢复、缓存清理策略。
 
 ## Changelog

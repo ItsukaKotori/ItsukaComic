@@ -4,13 +4,27 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "target": "ES2022",
-    "lib": ["ES2023"],
-    "types": ["node"],
-    "paths": { "@shared/*": ["./src/shared/*"] },
+    "lib": [
+      "ES2023"
+    ],
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@shared/*": [
+        "./src/shared/*"
+      ]
+    },
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
     "esModuleInterop": true
   },
-  "include": ["src/main", "src/preload", "src/shared", "tests", "src/renderer/src/tauri/bridge.ts"]
+  "include": [
+    "src/shared",
+    "tests",
+    "src/renderer/src/tauri",
+    "vite.config.ts",
+    "vitest.config.ts"
+  ]
 }
