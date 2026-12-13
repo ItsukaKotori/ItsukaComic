@@ -9,7 +9,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::asset_cache::{AssetCache, CACHE_LIMIT_SETTING_KEY, CacheClearResult, CacheStatus};
 use crate::backup::{
-    BackupEntry, BackupInspection, RestoreBackupResult, create_backup, delete_backup,
+    BackupEntry, BackupInspection, RestoreBackupResult, create_backup_with, delete_backup,
     ensure_managed_path, inspect_backup, list_backups,
 };
 use crate::state::AppState;
@@ -19,7 +19,10 @@ pub fn create_backup_for(
     preferences: BTreeMap<String, String>,
 ) -> Result<BackupEntry, String> {
     state.recent_archives.flush();
-    create_backup(
+    // 在数据库锁内做 VACUUM INTO，与扫描/写入串行。
+    let conn = state.lock();
+    create_backup_with(
+        &conn,
         &state.data_dir,
         &crate::commands::update::package_version(),
         &preferences,
@@ -32,6 +35,8 @@ pub fn restore_backup_for(
     backup_path: String,
     preferences: BTreeMap<String, String>,
 ) -> Result<RestoreBackupResult, String> {
+    // 先落盘防抖中的最近打开记录，安全备份才能包含最新状态。
+    state.recent_archives.flush();
     let result = state.library.restore_backup(
         state.data_dir.clone(),
         backup_path,

@@ -25,4 +25,8 @@ pub enum LibraryError {
 
     #[error("{0}")]
     InvalidInput(String),
+
+    /// 书库文件损坏（恢复或严格打开时）。
+    #[error("{0}")]
+    Corrupt(String),
 }

@@ -36,6 +36,28 @@ pub fn open_library(path: &Path, legacy_json: &Path) -> Result<Connection, Libra
     Ok(conn)
 }
 
+/// 严格打开:损坏时返回错误而不是隔离并新建空库(恢复备份与恢复后重开用)。
+pub fn open_library_strict(path: &Path) -> Result<Connection, LibraryError> {
+    let mut conn = open_connection_strict(path)?;
+    conn.execute_batch(PRAGMAS)?;
+    // 备份里的库已经迁移到当前版本;这里只兜底旧版本。
+    init_schema(&mut conn, &path.with_file_name("library.json"))?;
+    Ok(conn)
+}
+
+/// 打开并做完整性探测;不隔离、不新建。
+pub fn open_connection_strict(path: &Path) -> Result<Connection, LibraryError> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    let check: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+    if check != "ok" {
+        return Err(LibraryError::Corrupt(format!(
+            "sqlite quick_check failed: {check}"
+        )));
+    }
+    Ok(conn)
+}
+
 /// 开库并确认它真的是一个可读的 SQLite 文件;坏文件先隔离,再重新开一个空库。
 fn open_connection(path: &Path) -> Result<Connection, LibraryError> {
     match open_and_probe(path) {

@@ -60,6 +60,7 @@ struct RecentArchivesFile<'a> {
 struct StoreState {
     entries: Vec<RecentArchiveEntry>,
     flush_pending: bool,
+    generation: u64,
     temp_seq: u64,
 }
 
@@ -67,6 +68,7 @@ pub struct RecentArchivesStore {
     file_path: Option<PathBuf>,
     max_entries: usize,
     state: Arc<Mutex<StoreState>>,
+    io_lock: Arc<Mutex<()>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -86,8 +88,10 @@ impl RecentArchivesStore {
             state: Arc::new(Mutex::new(StoreState {
                 entries: Vec::new(),
                 flush_pending: false,
+                generation: 0,
                 temp_seq: 0,
             })),
+            io_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -98,8 +102,10 @@ impl RecentArchivesStore {
             state: Arc::new(Mutex::new(StoreState {
                 entries: Vec::new(),
                 flush_pending: false,
+                generation: 0,
                 temp_seq: 0,
             })),
+            io_lock: Arc::new(Mutex::new(())),
         };
         store.load();
         store
@@ -159,24 +165,27 @@ impl RecentArchivesStore {
     }
 
     pub fn update_progress(&self, path: &str, page: usize) {
-        let should_schedule = {
+        let scheduled_gen = {
             let mut state = lock(&self.state);
             let Some(entry) = state.entries.iter_mut().find(|entry| entry.path == path) else {
                 return;
             };
             entry.last_page_index = clamp_page(page, entry.page_count);
             if state.flush_pending {
-                false
+                None
             } else {
                 state.flush_pending = true;
-                true
+                Some(state.generation)
             }
         };
-        if should_schedule && let Some(file_path) = self.file_path.clone() {
+        if let Some(expected_gen) = scheduled_gen
+            && let Some(file_path) = self.file_path.clone()
+        {
             let state = Arc::clone(&self.state);
+            let io_lock = Arc::clone(&self.io_lock);
             std::thread::spawn(move || {
                 std::thread::sleep(PROGRESS_FLUSH);
-                flush_state(&file_path, &state);
+                flush_state_if_pending(&file_path, &state, &io_lock, expected_gen);
             });
         }
     }
@@ -197,12 +206,14 @@ impl RecentArchivesStore {
         self.flush();
     }
 
-    /// 从磁盘重新加载（恢复备份后调用）。
+    /// 从磁盘重新加载（恢复备份后调用）；递增代际号以取消尚未醒来的防抖刷盘。
     pub fn reload(&self) {
+        let _io = lock(&self.io_lock);
         {
             let mut state = lock(&self.state);
-            state.entries.clear();
+            state.generation = state.generation.wrapping_add(1);
             state.flush_pending = false;
+            state.entries.clear();
         }
         self.load();
     }
@@ -210,7 +221,7 @@ impl RecentArchivesStore {
     /// 立即把当前内存状态写盘（测试与退出时使用）。
     pub fn flush(&self) {
         if let Some(file_path) = &self.file_path {
-            flush_state(file_path, &self.state);
+            flush_state(file_path, &self.state, &self.io_lock);
         }
     }
 
@@ -280,7 +291,8 @@ impl Drop for RecentArchivesStore {
     }
 }
 
-fn flush_state(file_path: &Path, state: &Arc<Mutex<StoreState>>) {
+fn flush_state(file_path: &Path, state: &Arc<Mutex<StoreState>>, io_lock: &Arc<Mutex<()>>) {
+    let _io = lock(io_lock);
     let (payload, temp_path) = {
         let mut state = lock(state);
         state.flush_pending = false;
@@ -303,17 +315,56 @@ fn flush_state(file_path: &Path, state: &Arc<Mutex<StoreState>>) {
             )),
         )
     };
+    write_recent_file(file_path, &temp_path, &payload);
+}
+
+fn flush_state_if_pending(
+    file_path: &Path,
+    state: &Arc<Mutex<StoreState>>,
+    io_lock: &Arc<Mutex<()>>,
+    expected_gen: u64,
+) {
+    let _io = lock(io_lock);
+    let (payload, temp_path) = {
+        let mut state = lock(state);
+        if !state.flush_pending || state.generation != expected_gen {
+            return;
+        }
+        state.flush_pending = false;
+        let payload = match serde_json::to_vec(&RecentArchivesFile {
+            version: 1,
+            entries: &state.entries,
+        }) {
+            Ok(payload) => payload,
+            Err(_) => return,
+        };
+        let sequence = state.temp_seq;
+        state.temp_seq += 1;
+        (
+            payload,
+            PathBuf::from(format!(
+                "{}.{}.{}.tmp",
+                file_path.display(),
+                std::process::id(),
+                sequence
+            )),
+        )
+    };
+    write_recent_file(file_path, &temp_path, &payload);
+}
+
+fn write_recent_file(file_path: &Path, temp_path: &Path, payload: &[u8]) {
     if let Some(parent) = file_path.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
         return;
     }
-    if std::fs::write(&temp_path, payload).is_err() {
-        let _ = std::fs::remove_file(&temp_path);
+    if std::fs::write(temp_path, payload).is_err() {
+        let _ = std::fs::remove_file(temp_path);
         return;
     }
-    if std::fs::rename(&temp_path, file_path).is_err() {
-        let _ = std::fs::remove_file(&temp_path);
+    if std::fs::rename(temp_path, file_path).is_err() {
+        let _ = std::fs::remove_file(temp_path);
     }
 }
 
@@ -346,4 +397,38 @@ fn sanitize_entry(value: &serde_json::Value) -> Option<RecentArchiveEntry> {
 
 fn clamp_page(page: usize, page_count: usize) -> usize {
     page.min(page_count.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+    use std::fs;
+
+    const ENTRY: &str = r#"{"version":1,"entries":[{"path":"/a.zip","displayName":"a.zip","pageCount":3,"lastPageIndex":0,"lastOpenedAt":"2026-01-01T00:00:00.000Z","size":10,"mtimeMs":1}]}"#;
+
+    #[test]
+    fn reload_cancels_pending_debounced_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent-archives.json");
+        fs::write(&file, ENTRY).unwrap();
+        let store = RecentArchivesStore::new(file.clone());
+        assert_eq!(store.list().len(), 1);
+
+        // 排入一次 2 秒后的防抖刷盘。
+        store.update_progress("/a.zip", 1);
+
+        // 模拟恢复：文件被外部替换，然后 reload。
+        fs::write(&file, r#"{"version":1,"entries":[]}"#).unwrap();
+        store.reload();
+        assert!(store.list().is_empty());
+
+        std::thread::sleep(PROGRESS_FLUSH + Duration::from_millis(600));
+        let bytes = fs::read(&file).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            parsed["entries"].as_array().unwrap().len(),
+            0,
+            "stale debounced flush must not overwrite the reloaded file"
+        );
+    }
 }

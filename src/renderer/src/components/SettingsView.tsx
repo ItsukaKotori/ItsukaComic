@@ -185,6 +185,11 @@ export function SettingsView(props: {
     }
   }
 
+  function errorText(reason: unknown, fallback: string): string {
+    const text = String(reason ?? '').trim()
+    return text.length > 0 ? text : fallback
+  }
+
   async function createBackup(): Promise<void> {
     if (backupBusy) return
     setBackupBusy(true)
@@ -194,8 +199,8 @@ export function SettingsView(props: {
       const entry = await api.createBackup(currentPreferences())
       setBackupNotice(`已创建备份 ${entry.fileName}`)
       await refreshBackups()
-    } catch {
-      setBackupError('创建备份失败，请重试。')
+    } catch (reason) {
+      setBackupError(errorText(reason, '创建备份失败，请重试。'))
     } finally {
       setBackupBusy(false)
     }
@@ -203,6 +208,7 @@ export function SettingsView(props: {
 
   async function pickRestore(): Promise<void> {
     if (backupBusy) return
+    setBackupBusy(true)
     setBackupError(null)
     setBackupNotice(null)
     try {
@@ -218,8 +224,10 @@ export function SettingsView(props: {
         bookmarkCount: manifest.bookmarkCount,
         preRestore: false
       })
-    } catch {
-      setBackupError('这个备份无法读取或校验失败。')
+    } catch (reason) {
+      setBackupError(errorText(reason, '这个备份无法读取或校验失败。'))
+    } finally {
+      setBackupBusy(false)
     }
   }
 
@@ -259,8 +267,8 @@ export function SettingsView(props: {
         `已恢复备份${safety ? `；${safety}` : ''}`
       )
       await Promise.all([refreshBackups(), refreshCache()])
-    } catch {
-      setBackupError('恢复失败，当前书库未被替换。')
+    } catch (reason) {
+      setBackupError(errorText(reason, '恢复失败。'))
     } finally {
       setBackupBusy(false)
     }
@@ -270,12 +278,13 @@ export function SettingsView(props: {
     if (backupBusy) return
     setBackupBusy(true)
     setBackupError(null)
+    setBackupNotice(null)
     try {
       await api.deleteBackup(path)
       setConfirmDelete(null)
       await refreshBackups()
-    } catch {
-      setBackupError('删除备份失败。')
+    } catch (reason) {
+      setBackupError(errorText(reason, '删除备份失败。'))
     } finally {
       setBackupBusy(false)
     }
@@ -284,22 +293,28 @@ export function SettingsView(props: {
   async function revealBackup(path: string): Promise<void> {
     try {
       await api.revealBackup(path)
-    } catch {
-      setBackupError('无法在 Finder 中显示。')
+    } catch (reason) {
+      setBackupError(errorText(reason, '无法在 Finder 中显示。'))
     }
   }
 
   async function changeCacheLimit(limitBytes: number): Promise<void> {
     if (cacheBusy) return
+    const before = cache?.bytes ?? 0
     setCacheBusy(true)
     setCacheError(null)
     setCacheNotice(null)
     try {
       const status = await api.setCacheLimit(limitBytes)
       setCache(status)
-      setCacheNotice(`容量上限已设为 ${cacheLimitLabel(limitBytes)}`)
-    } catch {
-      setCacheError('无法修改缓存上限。')
+      const freed = before - status.bytes
+      setCacheNotice(
+        freed > 0
+          ? `容量上限已设为 ${cacheLimitLabel(limitBytes)}，已释放 ${formatBytes(freed)}`
+          : `容量上限已设为 ${cacheLimitLabel(limitBytes)}`
+      )
+    } catch (reason) {
+      setCacheError(errorText(reason, '无法修改缓存上限。'))
     } finally {
       setCacheBusy(false)
     }
@@ -318,8 +333,8 @@ export function SettingsView(props: {
           ? `已清理 ${result.removedFiles} 个文件，释放 ${formatBytes(result.freedBytes)}`
           : '缓存已经是空的'
       )
-    } catch {
-      setCacheError('清空缓存失败。')
+    } catch (reason) {
+      setCacheError(errorText(reason, '清空缓存失败。'))
     } finally {
       setCacheBusy(false)
     }
@@ -594,7 +609,7 @@ export function SettingsView(props: {
 
               <ul className="mt-3 divide-y divide-line border-y border-line">
                 {(showAllBackups ? backups : backups?.slice(0, 5))?.map(entry => (
-                  <li key={entry.path} className="py-2.5">
+                  <li key={entry.path} className="py-2.5" title={entry.fileName}>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <span className="flex flex-wrap items-baseline gap-2 text-[10.5px] text-ink-2">
                         {formatBackupDate(entry.createdAt)}
@@ -615,15 +630,17 @@ export function SettingsView(props: {
                       <span className="flex flex-none items-center gap-2.5 text-[9.5px]">
                         <button
                           type="button"
+                          disabled={backupBusy}
                           onClick={() => void revealBackup(entry.path)}
-                          className="text-muted transition-colors hover:text-ink"
+                          className="text-muted transition-colors hover:text-ink disabled:opacity-40"
                         >
                           定位
                         </button>
                         <button
                           type="button"
+                          disabled={backupBusy}
                           onClick={() => askRestore(entry)}
-                          className="text-muted transition-colors hover:text-ink"
+                          className="text-muted transition-colors hover:text-ink disabled:opacity-40"
                         >
                           恢复
                         </button>
@@ -631,8 +648,9 @@ export function SettingsView(props: {
                           <>
                             <button
                               type="button"
+                              disabled={backupBusy}
                               onClick={() => void removeBackup(entry.path)}
-                              className="text-tea transition-colors hover:text-tea-hi"
+                              className="text-tea transition-colors hover:text-tea-hi disabled:opacity-40"
                             >
                               确认删除
                             </button>
@@ -647,9 +665,10 @@ export function SettingsView(props: {
                         ) : (
                           <button
                             type="button"
+                            disabled={backupBusy}
                             onClick={() => setConfirmDelete(entry.path)}
                             aria-label={`删除备份 ${entry.fileName}`}
-                            className="text-muted transition-colors hover:text-tea"
+                            className="text-muted transition-colors hover:text-tea disabled:opacity-40"
                           >
                             <Trash2 aria-hidden="true" strokeWidth={1.7} className="size-3" />
                           </button>
@@ -702,7 +721,7 @@ export function SettingsView(props: {
                 <label className="flex items-center gap-2 text-[10px] text-muted">
                   容量上限
                   <select
-                    value={cache?.limitBytes ?? 0}
+                    value={cache?.limitBytes ?? 512 * 1024 * 1024}
                     disabled={cacheBusy || !cache}
                     onChange={event => void changeCacheLimit(Number(event.target.value))}
                     className="h-7 rounded-[2px] border border-line bg-paper px-2 text-[10px] text-ink-2 outline-none focus:border-tea"

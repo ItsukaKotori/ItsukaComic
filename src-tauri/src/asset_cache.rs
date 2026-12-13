@@ -1,6 +1,7 @@
 //! 页面资源缓存：sha256 key、原子写入、同 key 并发共享一次生成、容量上限与 LRU 淘汰。
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,15 @@ pub struct AssetCache {
     max_bytes: Arc<AtomicU64>,
     bytes_written_since_prune: Arc<AtomicU64>,
     prune_running: Arc<AtomicBool>,
+    prune_lock: Arc<Mutex<()>>,
+}
+
+struct ResetBool(Arc<AtomicBool>);
+
+impl Drop for ResetBool {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl AssetCache {
@@ -62,6 +72,7 @@ impl AssetCache {
             max_bytes: Arc::new(AtomicU64::new(limit_bytes)),
             bytes_written_since_prune: Arc::new(AtomicU64::new(0)),
             prune_running: Arc::new(AtomicBool::new(false)),
+            prune_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -104,12 +115,16 @@ impl AssetCache {
     }
 
     pub fn prune_to_limit(&self) -> CacheStatus {
-        prune_dir(&self.dir, self.limit_bytes(), &self.in_flight);
+        let _guard = self
+            .prune_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        prune_dir(&self.dir, &self.max_bytes, &self.in_flight);
         self.bytes_written_since_prune.store(0, Ordering::Release);
         self.stats()
     }
 
-    /// 启动后异步执行一次淘汰，不阻塞窗口显示。
+    /// 异步执行一次淘汰，不阻塞调用线程；可在无 Tokio 运行时的同步线程安全调用。
     pub fn prune_in_background(&self) {
         if self
             .prune_running
@@ -119,42 +134,60 @@ impl AssetCache {
             return;
         }
         let dir = self.dir.clone();
-        let limit = self.limit_bytes();
+        let max_bytes = Arc::clone(&self.max_bytes);
         let in_flight = Arc::clone(&self.in_flight);
         let running = Arc::clone(&self.prune_running);
         let written = Arc::clone(&self.bytes_written_since_prune);
-        // 启动时（Tauri setup）没有 Tokio 运行时，用普通线程即可。
-        std::thread::spawn(move || {
-            prune_dir(&dir, limit, &in_flight);
-            written.store(0, Ordering::Release);
-            running.store(false, Ordering::Release);
-        });
+        let prune_lock = Arc::clone(&self.prune_lock);
+        if std::thread::Builder::new()
+            .name("itsuka-cache-prune".to_string())
+            .spawn(move || {
+                let _reset = ResetBool(running);
+                let _guard = prune_lock
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                prune_dir(&dir, &max_bytes, &in_flight);
+                written.store(0, Ordering::Release);
+            })
+            .is_err()
+        {
+            self.prune_running.store(false, Ordering::Release);
+        }
     }
 
     pub fn clear(&self) -> CacheClearResult {
+        let _guard = self
+            .prune_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let in_flight: HashSet<String> = self
             .in_flight
             .lock()
             .map(|map| map.keys().cloned().collect())
             .unwrap_or_default();
+        let now = SystemTime::now();
         let mut freed_bytes = 0u64;
         let mut removed_files = 0usize;
         for entry in scan_entries(&self.dir) {
+            if in_flight.contains(&entry.key) {
+                continue;
+            }
             match entry.kind {
                 EntryKind::Webp => {
-                    if in_flight.contains(&entry.key) {
-                        continue;
-                    }
                     if std::fs::remove_file(&entry.path).is_ok() {
                         freed_bytes += entry.size;
                         removed_files += 1;
                     }
                 }
                 EntryKind::Tmp => {
-                    let _ = std::fs::remove_file(&entry.path);
+                    let age = now.duration_since(entry.modified).unwrap_or_default();
+                    if age >= STALE_TMP_AGE {
+                        let _ = std::fs::remove_file(&entry.path);
+                    }
                 }
             }
         }
+        self.bytes_written_since_prune.store(0, Ordering::Release);
         CacheClearResult {
             freed_bytes,
             removed_files,
@@ -296,7 +329,9 @@ fn scan_entries(dir: &Path) -> Vec<CacheEntry> {
         let (key, kind) = if let Some(key) = name.strip_suffix(".webp") {
             (key.to_string(), EntryKind::Webp)
         } else if name.ends_with(".tmp") {
-            (name, EntryKind::Tmp)
+            // `{key}.{pid}.tmp`：取第一段作为 key，与 `in_flight` 对齐。
+            let key = name.split('.').next().unwrap_or(&name).to_string();
+            (key, EntryKind::Tmp)
         } else {
             continue;
         };
@@ -328,15 +363,22 @@ fn stats_dir(dir: &Path) -> (u64, usize) {
 
 fn prune_dir(
     dir: &Path,
-    limit_bytes: u64,
+    max_bytes: &AtomicU64,
     in_flight: &Mutex<HashMap<String, Arc<OnceCell<PathBuf>>>>,
 ) {
     let mut entries = scan_entries(dir);
     let now = SystemTime::now();
+    let active: HashSet<String> = in_flight
+        .lock()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
 
-    // 清理超过 10 分钟的陈旧临时文件（进程崩溃残留）。
+    // 清理非活跃且超过 10 分钟的陈旧临时文件（进程崩溃残留）。
     entries.retain(|entry| {
         if entry.kind != EntryKind::Tmp {
+            return true;
+        }
+        if active.contains(&entry.key) {
             return true;
         }
         let age = now.duration_since(entry.modified).unwrap_or_default();
@@ -348,7 +390,7 @@ fn prune_dir(
         }
     });
 
-    if limit_bytes == 0 {
+    if max_bytes.load(Ordering::Acquire) == 0 {
         return;
     }
 
@@ -357,27 +399,28 @@ fn prune_dir(
         .filter(|entry| entry.kind == EntryKind::Webp)
         .collect();
     let mut total: u64 = webp.iter().map(|entry| entry.size).sum();
-    if total <= limit_bytes {
+    if total <= max_bytes.load(Ordering::Acquire) {
         return;
     }
-    let active: HashSet<String> = in_flight
-        .lock()
-        .map(|map| map.keys().cloned().collect())
-        .unwrap_or_default();
     webp.sort_by(|left, right| {
         left.modified
             .cmp(&right.modified)
             .then_with(|| left.path.cmp(&right.path))
     });
     for entry in webp {
-        if total <= limit_bytes {
+        let current_limit = max_bytes.load(Ordering::Acquire);
+        if current_limit == 0 || total <= current_limit {
             break;
         }
         if active.contains(&entry.key) {
             continue;
         }
-        if std::fs::remove_file(&entry.path).is_ok() {
-            total = total.saturating_sub(entry.size);
+        match std::fs::remove_file(&entry.path) {
+            Ok(()) => total = total.saturating_sub(entry.size),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                total = total.saturating_sub(entry.size);
+            }
+            Err(_) => {}
         }
     }
 }
@@ -514,9 +557,12 @@ mod tests {
     }
 
     #[test]
-    fn prune_and_clear_skip_in_flight_keys() {
+    fn prune_and_clear_skip_in_flight_keys_and_fresh_tmps() {
         let dir = tempfile::tempdir().unwrap();
         let active = write_entry(dir.path(), "activekey.webp", 100, 500);
+        let active_tmp = write_entry(dir.path(), "activekey.1.tmp", 50, 1200);
+        let fresh_tmp = write_entry(dir.path(), "other.1.tmp", 50, 5);
+        let stale_tmp = write_entry(dir.path(), "abandoned.1.tmp", 50, 1200);
         let other = write_entry(dir.path(), "otherkey.webp", 100, 10);
 
         let cache = AssetCache::with_limit(dir.path().to_path_buf(), 50);
@@ -527,12 +573,19 @@ mod tests {
             .insert("activekey".to_string(), Arc::new(OnceCell::new()));
 
         let status = cache.prune_to_limit();
-        assert!(active.exists(), "in-flight entry must not be evicted");
+        assert!(active.exists(), "in-flight webp must not be evicted");
+        assert!(active_tmp.exists(), "in-flight tmp must not be evicted");
+        assert!(fresh_tmp.exists(), "fresh tmp must not be evicted");
+        assert!(!stale_tmp.exists(), "stale inactive tmp should be removed");
         assert!(!other.exists());
         assert_eq!(status.file_count, 1);
 
+        let stale_tmp2 = write_entry(dir.path(), "abandoned2.1.tmp", 50, 1200);
         let cleared = cache.clear();
-        assert!(active.exists(), "in-flight entry must not be cleared");
+        assert!(active.exists(), "in-flight webp must not be cleared");
+        assert!(active_tmp.exists(), "in-flight tmp must not be cleared");
+        assert!(fresh_tmp.exists(), "fresh tmp must not be cleared");
+        assert!(!stale_tmp2.exists(), "stale inactive tmp should be cleared");
         assert_eq!(cleared.removed_files, 0);
         assert_eq!(cleared.status.file_count, 1);
     }
@@ -542,9 +595,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_entry(dir.path(), "a.webp", 120, 10);
         write_entry(dir.path(), "b.webp", 180, 20);
-        write_entry(dir.path(), "leftover.1.tmp", 40, 20);
+        write_entry(dir.path(), "leftover.1.tmp", 40, 1200);
 
         let cache = AssetCache::with_limit(dir.path().to_path_buf(), 1024);
+        cache
+            .bytes_written_since_prune
+            .store(1000, Ordering::Release);
         let result = cache.clear();
 
         assert_eq!(result.freed_bytes, 300);
@@ -552,6 +608,7 @@ mod tests {
         assert_eq!(result.status.bytes, 0);
         assert_eq!(result.status.file_count, 0);
         assert!(!dir.path().join("leftover.1.tmp").exists());
+        assert_eq!(cache.bytes_written_since_prune.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -567,6 +624,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!old.exists(), "background prune should evict the entry");
+    }
+
+    #[test]
+    fn after_write_triggers_background_prune_above_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = write_entry(dir.path(), "old.webp", 200, 300);
+        let cache = AssetCache::with_limit(dir.path().to_path_buf(), 100);
+        cache.after_write(MIN_PRUNE_THRESHOLD_BYTES);
+        for _ in 0..100 {
+            if !old.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !old.exists(),
+            "after_write above threshold should trigger prune"
+        );
     }
 
     #[test]

@@ -10,8 +10,10 @@ use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 use itsuka_comic_lib::backup::{create_backup, library_path, list_backups};
+use itsuka_comic_lib::commands::maintenance::restore_backup_for;
 use itsuka_comic_lib::library::open_library;
 use itsuka_comic_lib::library_service::LibraryService;
+use itsuka_comic_lib::state::AppState;
 
 fn data_dir() -> (TempDir, PathBuf, Connection) {
     let dir = tempfile::tempdir().unwrap();
@@ -138,4 +140,61 @@ fn library_settings(conn: &Connection, limit: u64) {
         Some(&limit.to_string()),
     )
     .unwrap();
+}
+
+#[test]
+fn restore_migrates_old_schema_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let path = library_path(&data);
+    let v7 = common::build_v7_database(&path);
+    add_series(&v7, "/lib/Old");
+    drop(v7);
+
+    let backup = create_backup(&data, "0.7.0", &BTreeMap::new()).unwrap();
+    let conn = open_library(&path, &data.join("library.json")).unwrap();
+    assert_eq!(series_count(&conn), 1, "live library migrated to v8");
+    let service = LibraryService::new(conn);
+
+    let result = service
+        .restore_backup(
+            data.clone(),
+            backup.path,
+            BTreeMap::new(),
+            "0.7.0".to_string(),
+        )
+        .unwrap();
+    assert_eq!(result.backup.schema_version, 7);
+
+    let snapshot = service.snapshot().unwrap();
+    assert_eq!(snapshot.series.len(), 1);
+    assert_eq!(snapshot.series[0].meta.series_path, "/lib/Old");
+}
+
+#[test]
+fn restore_backup_for_reloads_recent_archives_and_cache_limit() {
+    let (_dir, data, conn) = data_dir();
+    add_series(&conn, "/lib/A");
+    let recent = data.join("recent-archives.json");
+    fs::write(
+        &recent,
+        r#"{"version":1,"entries":[{"path":"/tmp/a.zip","displayName":"a.zip","pageCount":2,"lastPageIndex":1,"lastOpenedAt":"2026-01-01T00:00:00.000Z","size":10,"mtimeMs":1}]}"#,
+    )
+    .unwrap();
+    library_settings(&conn, 1024 * 1024 * 1024);
+
+    let backup = create_backup(&data, "0.7.0", &BTreeMap::new()).unwrap();
+
+    // 备份后改动：清空最近打开、缓存上限设为 0。
+    fs::write(&recent, r#"{"version":1,"entries":[]}"#).unwrap();
+    library_settings(&conn, 0);
+
+    let state = AppState::with_data_dir(conn, data.clone());
+    assert_eq!(state.assets.limit_bytes(), 0);
+    assert!(state.recent_archives.list().is_empty());
+
+    let result = restore_backup_for(&state, backup.path, BTreeMap::new()).unwrap();
+    assert_eq!(result.cache_limit_bytes, 1024 * 1024 * 1024);
+    assert_eq!(state.assets.limit_bytes(), 1024 * 1024 * 1024);
+    assert_eq!(state.recent_archives.list().len(), 1);
 }

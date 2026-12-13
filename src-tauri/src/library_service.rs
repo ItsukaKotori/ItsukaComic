@@ -682,31 +682,48 @@ fn handle_restore_backup(
         .map_err(|error| error.to_string())?;
     let backup_entry = backup::entry_for(Path::new(backup_path), &prepared.manifest);
 
-    // 2. 恢复前安全备份；在线库损坏时退化为原始文件拷贝。
-    let safety = backup::create_safety_backup(data_dir, app_version, preferences)
-        .map_err(|error| error.to_string())?;
-
-    // 3. 停监听 → 换库 → 重启监听，全程串行。
+    // 2. 停监听后，在同一把数据库锁内做安全备份并换库，避免扫描/写入交错。
     watcher.stop();
-    {
+    let (swap_result, safety) = {
         let mut conn = core.lock_db();
-        backup::swap_library(&mut conn, data_dir, &prepared, &safety)
-            .map_err(|error| error.to_string())?;
+        let safety = backup::create_safety_backup_with(&conn, data_dir, app_version, preferences);
+        let swap_result = match &safety {
+            Ok(safety) => backup::swap_library(&mut conn, data_dir, &prepared, safety)
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        (swap_result, safety)
+    };
+
+    // 3. 换库成功后才替换最近打开记录；无论结果如何都要按当前库重启监听。
+    let install_result = if swap_result.is_ok() {
+        backup::install_recent_archives(data_dir, &prepared).map_err(|error| error.to_string())
+    } else {
+        Ok(())
+    };
+    match core.watched_folders() {
+        Ok(roots) => watcher.watch(&roots),
+        Err(error) => eprintln!("failed to restart watcher after restore: {error}"),
     }
-    backup::install_recent_archives(data_dir, &prepared).map_err(|error| error.to_string())?;
+    if let Ok(snapshot) = core.snapshot() {
+        core.emit_change(snapshot);
+    }
 
-    let roots = core.watched_folders()?;
-    watcher.watch(&roots);
-
-    let snapshot = core.snapshot()?;
-    core.emit_change(snapshot);
-
+    swap_result?;
+    if let Err(error) = install_result {
+        return Err(format!("书库已恢复，但最近临时打开记录未能恢复：{error}"));
+    }
+    let safety = safety.map_err(|error| error.to_string())?;
+    let cache_limit_bytes = {
+        let conn = core.lock_db();
+        backup::cache_limit_from(&conn)
+    };
     Ok(RestoreBackupResult {
         backup: backup_entry,
         safety_backup: safety.entry().cloned(),
         safety_backup_dir: safety.raw_dir(),
         preferences: prepared.preferences.clone(),
-        cache_limit_bytes: backup::read_cache_limit(data_dir),
+        cache_limit_bytes,
     })
 }
 

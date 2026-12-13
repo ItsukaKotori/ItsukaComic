@@ -4,9 +4,9 @@
 //! （`itsuka.*` 偏好）、`recent-archives.json`（存在时）与 `manifest.json`。
 //! 恢复先在临时目录完整校验并迁移，再在扫描线程上停监听、换库、重启监听。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -17,10 +17,12 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::clock::{now_iso, now_millis};
+use crate::library::LibraryError;
 use crate::library::migrate::{init_schema, user_version};
-use crate::library::open::open_library;
+use crate::library::open::{open_connection_strict, open_library_strict};
 use crate::library::schema::SCHEMA_VERSION;
 use crate::library::settings::get_setting;
+use crate::library::snapshot::get_snapshot;
 use crate::paths::append;
 
 pub const BACKUP_VERSION: u32 = 1;
@@ -29,6 +31,12 @@ pub const MANIFEST_ENTRY: &str = "manifest.json";
 pub const PREFERENCES_ENTRY: &str = "preferences.json";
 pub const RECENT_ARCHIVES_ENTRY: &str = "recent-archives.json";
 
+const ALLOWED_ENTRIES: [&str; 4] = [
+    MANIFEST_ENTRY,
+    LIBRARY_ENTRY,
+    PREFERENCES_ENTRY,
+    RECENT_ARCHIVES_ENTRY,
+];
 const LIBRARY_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
 const PREFERENCES_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 const JSON_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
@@ -49,7 +57,7 @@ pub enum BackupError {
     Sqlite(#[from] rusqlite::Error),
 
     #[error("{0}")]
-    Library(#[from] crate::library::LibraryError),
+    Library(#[from] LibraryError),
 
     #[error("备份清单无效")]
     InvalidManifest,
@@ -149,26 +157,64 @@ fn backup_file_name(timestamp: &str) -> String {
         .filter(|c| c.is_ascii_digit())
         .take(14)
         .collect();
-    format!("{BACKUP_PREFIX}{compact}.zip")
+    let (date, time) = compact.split_at(compact.len().min(8));
+    if time.is_empty() {
+        format!("{BACKUP_PREFIX}{date}.zip")
+    } else {
+        format!("{BACKUP_PREFIX}{date}-{time}.zip")
+    }
 }
 
-fn unique_path(dir: &Path, base: &str) -> PathBuf {
-    let candidate = dir.join(base);
-    if !candidate.exists() {
-        return candidate;
-    }
+/// 预留一个不冲突的目标文件名（`create_new` 原子占位）。
+fn reserve_path(dir: &Path, base: &str) -> Result<PathBuf, BackupError> {
     let stem = base.trim_end_matches(".zip");
-    for index in 2..1000 {
-        let candidate = dir.join(format!("{stem}-{index}.zip"));
-        if !candidate.exists() {
-            return candidate;
+    for index in 1..1000 {
+        let name = if index == 1 {
+            base.to_string()
+        } else {
+            format!("{stem}-{index}.zip")
+        };
+        let candidate = dir.join(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
         }
     }
-    dir.join(format!("{stem}-{}.zip", now_millis()))
+    let fallback = dir.join(format!("{stem}-{}.zip", now_millis()));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&fallback)?;
+    Ok(fallback)
 }
 
-/// 打包当前数据目录为备份，返回新备份的条目。
-pub fn create_backup(
+fn unique_dir(parent: &Path, base: &str) -> Result<PathBuf, BackupError> {
+    for index in 1..1000 {
+        let name = if index == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{index}")
+        };
+        let candidate = parent.join(name);
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let fallback = parent.join(format!("{base}-{}", now_millis()));
+    fs::create_dir(&fallback)?;
+    Ok(fallback)
+}
+
+/// 打包当前书库为备份（调用方负责持有数据库连接以与扫描串行）。
+pub fn create_backup_with(
+    conn: &Connection,
     data_dir: &Path,
     app_version: &str,
     preferences: &BTreeMap<String, String>,
@@ -176,18 +222,15 @@ pub fn create_backup(
     let dir = backups_dir(data_dir);
     fs::create_dir_all(&dir)?;
     let created_at = now_iso();
-    let target = unique_path(&dir, &backup_file_name(&created_at));
-    let temp_zip = dir.join(format!(".tmp-{}.zip", uuid::Uuid::new_v4()));
     let temp_dir = tempfile::Builder::new()
         .prefix(".snapshot-")
         .tempdir_in(&dir)?;
     let snapshot = temp_dir.path().join(LIBRARY_ENTRY);
 
-    // VACUUM INTO 生成一致快照：包含所有已提交的 WAL 事务，不影响在线读写。
-    {
-        let conn = Connection::open(library_path(data_dir))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+    // VACUUM INTO 生成一致快照：包含所有已提交的 WAL 事务。
+    conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+    if let Ok(file) = fs::File::open(&snapshot) {
+        let _ = file.sync_all();
     }
     let library_bytes = fs::read(&snapshot)?;
     let stats = read_stats(&snapshot)?;
@@ -222,6 +265,8 @@ pub fn create_backup(
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| BackupError::Message(error.to_string()))?;
 
+    let target = reserve_path(&dir, &backup_file_name(&created_at))?;
+    let temp_zip = dir.join(format!(".tmp-{}.zip", uuid::Uuid::new_v4()));
     let write_result = (|| -> Result<(), BackupError> {
         let file = fs::File::create(&temp_zip)?;
         let mut writer = ZipWriter::new(file);
@@ -252,10 +297,12 @@ pub fn create_backup(
     })();
     if let Err(error) = write_result {
         let _ = fs::remove_file(&temp_zip);
+        let _ = fs::remove_file(&target);
         return Err(error);
     }
     if let Err(error) = fs::rename(&temp_zip, &target) {
         let _ = fs::remove_file(&temp_zip);
+        let _ = fs::remove_file(&target);
         return Err(error.into());
     }
 
@@ -275,6 +322,16 @@ pub fn create_backup(
         bookmark_count: stats.bookmark_count,
         is_pre_restore: false,
     })
+}
+
+/// 测试/独立调用用：自己打开一个连接打包。
+pub fn create_backup(
+    data_dir: &Path,
+    app_version: &str,
+    preferences: &BTreeMap<String, String>,
+) -> Result<BackupEntry, BackupError> {
+    let conn = open_connection_strict(&library_path(data_dir))?;
+    create_backup_with(&conn, data_dir, app_version, preferences)
 }
 
 struct LibraryStats {
@@ -301,10 +358,7 @@ fn preferences_payload(
     let mut truncated = false;
     let mut estimate = 32usize;
     for (key, value) in preferences {
-        if !key.starts_with("itsuka.")
-            || key.len() > MAX_PREFERENCE_KEY_BYTES
-            || value.len() > MAX_PREFERENCE_VALUE_BYTES
-        {
+        if !valid_preference(key, value) {
             continue;
         }
         estimate += key.len() + value.len() + 8;
@@ -335,16 +389,21 @@ fn preferences_payload(
     Ok((bytes, count, truncated))
 }
 
+fn valid_preference(key: &str, value: &str) -> bool {
+    key.starts_with("itsuka.")
+        && key.len() <= MAX_PREFERENCE_KEY_BYTES
+        && value.len() <= MAX_PREFERENCE_VALUE_BYTES
+}
+
 fn read_recent_archives(data_dir: &Path) -> Result<Option<Vec<u8>>, BackupError> {
     let path = data_dir.join(RECENT_ARCHIVES_ENTRY);
-    if !path.is_file() {
+    let Ok(metadata) = fs::metadata(&path) else {
+        return Ok(None);
+    };
+    if !metadata.is_file() || metadata.len() > JSON_LIMIT_BYTES {
         return Ok(None);
     }
-    let bytes = fs::read(path)?;
-    if bytes.len() as u64 > JSON_LIMIT_BYTES {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
+    Ok(Some(fs::read(path)?))
 }
 
 fn read_entry_limited(
@@ -368,6 +427,38 @@ fn read_entry_limited(
         return Err(BackupError::Checksum(format!("{name} 超出大小上限")));
     }
     Ok(Some(bytes))
+}
+
+/// 拒绝路径穿越、目录、符号链接、重复条目与未知条目。
+fn validate_entries(archive: &mut ZipArchive<fs::File>) -> Result<(), BackupError> {
+    if archive.len() > ALLOWED_ENTRIES.len() {
+        return Err(BackupError::InvalidManifest);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index(index)
+            .map_err(|error| BackupError::Zip(error.to_string()))?;
+        let name = file
+            .name()
+            .map_err(|error| BackupError::Zip(error.to_string()))?
+            .to_string();
+        if !ALLOWED_ENTRIES.contains(&name.as_str()) || !seen.insert(name.clone()) {
+            return Err(BackupError::InvalidManifest);
+        }
+        let enclosed = file
+            .enclosed_name()
+            .ok_or_else(|| BackupError::Zip(format!("非法条目路径：{name}")))?;
+        if enclosed != Path::new(&name) || file.is_dir() {
+            return Err(BackupError::Zip(format!("非法条目：{name}")));
+        }
+        if let Some(mode) = file.unix_mode()
+            && mode & 0o170000 == 0o120000
+        {
+            return Err(BackupError::Zip(format!("条目是符号链接：{name}")));
+        }
+    }
+    Ok(())
 }
 
 fn read_manifest(archive: &mut ZipArchive<fs::File>) -> Result<BackupManifest, BackupError> {
@@ -420,6 +511,13 @@ pub fn list_backups(data_dir: &Path) -> Vec<BackupEntry> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("zip") {
             continue;
         }
+        if path
+            .file_name()
+            .map(|name| name.to_string_lossy().starts_with('.'))
+            .unwrap_or(true)
+        {
+            continue;
+        }
         let Ok(metadata) = item.metadata() else {
             continue;
         };
@@ -437,7 +535,12 @@ pub fn list_backups(data_dir: &Path) -> Vec<BackupEntry> {
         };
         entries.push(entry_from_manifest(&path, &manifest, metadata.len()));
     }
-    entries.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    entries.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| right.file_name.cmp(&left.file_name))
+    });
     entries
 }
 
@@ -456,20 +559,13 @@ pub struct PreparedRestore {
     pub library: PathBuf,
     pub preferences: BTreeMap<String, String>,
     pub recent_archives: Option<Vec<u8>>,
-    pub stats: RestoreStats,
     _temp: tempfile::TempDir,
-}
-
-pub struct RestoreStats {
-    pub schema_version: i64,
-    pub series_count: i64,
-    pub volume_count: i64,
-    pub bookmark_count: i64,
 }
 
 pub fn prepare_restore(data_dir: &Path, path: &Path) -> Result<PreparedRestore, BackupError> {
     let file = fs::File::open(path)?;
     let mut archive = ZipArchive::new(file).map_err(|error| BackupError::Zip(error.to_string()))?;
+    validate_entries(&mut archive)?;
     let manifest = read_manifest(&mut archive)?;
 
     let Some(library_bytes) = read_entry_limited(&mut archive, LIBRARY_ENTRY, LIBRARY_LIMIT_BYTES)?
@@ -512,6 +608,11 @@ pub fn prepare_restore(data_dir: &Path, path: &Path) -> Result<PreparedRestore, 
     if preferences.version != 1 {
         return Err(BackupError::InvalidManifest);
     }
+    let preferences: BTreeMap<String, String> = preferences
+        .entries
+        .into_iter()
+        .filter(|(key, value)| valid_preference(key, value))
+        .collect();
 
     let staging = backups_dir(data_dir);
     fs::create_dir_all(&staging)?;
@@ -522,37 +623,33 @@ pub fn prepare_restore(data_dir: &Path, path: &Path) -> Result<PreparedRestore, 
     fs::write(&library, &library_bytes)?;
 
     // 严格校验：不隔离损坏文件、不导入 legacy.json。
-    let conn = Connection::open(&library)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = open_connection_strict(&library)?;
     let version = user_version(&conn)?;
-    if version == 0 || version > SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&version) {
         return Err(BackupError::UnsupportedSchema(version));
-    }
-    let check: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
-    if check != "ok" {
-        return Err(BackupError::CorruptLibrary);
     }
     drop(conn);
 
-    let legacy = Path::new("/nonexistent/library.json");
-    let mut conn = Connection::open(&library)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    init_schema(&mut conn, legacy)?;
+    let legacy = temp.path().join("no-legacy.json");
+    let mut conn = open_connection_strict(&library)?;
+    init_schema(&mut conn, &legacy)?;
     conn.pragma_update(None, "journal_mode", "DELETE")?;
-    let stats = RestoreStats {
-        schema_version: user_version(&conn)?,
-        series_count: conn.query_row("SELECT count(*) FROM series", [], |row| row.get(0))?,
-        volume_count: conn.query_row("SELECT count(*) FROM comics", [], |row| row.get(0))?,
-        bookmark_count: conn.query_row("SELECT count(*) FROM bookmarks", [], |row| row.get(0))?,
-    };
+    // 表结构必须能被书库快照读取，避免换库后才发现缺表。
+    get_snapshot(&conn).map_err(|_| BackupError::CorruptLibrary)?;
+    let stats = read_stats(&library)?;
+    if stats.series_count != manifest.series_count
+        || stats.volume_count != manifest.volume_count
+        || stats.bookmark_count != manifest.bookmark_count
+    {
+        return Err(BackupError::Checksum("清单统计与书库不一致".to_string()));
+    }
     drop(conn);
 
     Ok(PreparedRestore {
         manifest,
         library,
-        preferences: preferences.entries,
+        preferences,
         recent_archives: recent,
-        stats,
         _temp: temp,
     })
 }
@@ -579,14 +676,14 @@ impl SafetyBackup {
     }
 }
 
-pub fn create_safety_backup(
+pub fn create_safety_backup_with(
+    conn: &Connection,
     data_dir: &Path,
     app_version: &str,
     preferences: &BTreeMap<String, String>,
 ) -> Result<SafetyBackup, BackupError> {
-    match create_backup(data_dir, app_version, preferences) {
+    match create_backup_with(conn, data_dir, app_version, preferences) {
         Ok(entry) => {
-            // 追加 -pre-restore 标记，便于列表里识别。
             let marked = mark_pre_restore(Path::new(&entry.path))?;
             let mut entry = entry;
             entry.path = marked.to_string_lossy().into_owned();
@@ -606,34 +703,47 @@ pub fn create_safety_backup(
     }
 }
 
+/// 测试/独立调用用：自己打开一个连接做安全备份。
+pub fn create_safety_backup(
+    data_dir: &Path,
+    app_version: &str,
+    preferences: &BTreeMap<String, String>,
+) -> Result<SafetyBackup, BackupError> {
+    let conn = open_connection_strict(&library_path(data_dir))?;
+    create_safety_backup_with(&conn, data_dir, app_version, preferences)
+}
+
 fn mark_pre_restore(path: &Path) -> Result<PathBuf, BackupError> {
     let stem = path
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| BACKUP_PREFIX.to_string());
-    let base = format!("{stem}{PRE_RESTORE_SUFFIX}.zip");
-    let mut target = path.with_file_name(&base);
-    for index in 2..1000 {
+    for index in 1..1000 {
+        let name = if index == 1 {
+            format!("{stem}{PRE_RESTORE_SUFFIX}.zip")
+        } else {
+            format!("{stem}{PRE_RESTORE_SUFFIX}-{index}.zip")
+        };
+        let target = path.with_file_name(name);
         if !target.exists() {
-            break;
+            fs::rename(path, &target)?;
+            return Ok(target);
         }
-        let unique = format!("{stem}{PRE_RESTORE_SUFFIX}-{index}.zip");
-        target = path.with_file_name(unique);
     }
-    fs::rename(path, &target)?;
-    Ok(target)
+    let fallback = path.with_file_name(format!("{stem}{PRE_RESTORE_SUFFIX}-{}.zip", now_millis()));
+    fs::rename(path, &fallback)?;
+    Ok(fallback)
 }
 
 pub fn copy_raw_library(data_dir: &Path) -> Result<PathBuf, BackupError> {
-    let target = backups_dir(data_dir).join(format!(
-        "pre-restore-raw-{}",
-        now_iso()
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .take(14)
-            .collect::<String>()
-    ));
-    fs::create_dir_all(&target)?;
+    let parent = backups_dir(data_dir);
+    fs::create_dir_all(&parent)?;
+    let stamp: String = now_iso()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(14)
+        .collect();
+    let target = unique_dir(&parent, &format!("pre-restore-raw-{stamp}"))?;
     let source = library_path(data_dir);
     fs::copy(&source, target.join(LIBRARY_ENTRY))?;
     for suffix in ["-wal", "-shm"] {
@@ -657,7 +767,11 @@ pub fn swap_library(
     safety: &SafetyBackup,
 ) -> Result<(), BackupError> {
     let target = library_path(data_dir);
-    let legacy = data_dir.join("library.json");
+    let temp = data_dir.join(format!(".library-restore-{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(error) = copy_with_sync(&prepared.library, &temp) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
 
     let placeholder = Connection::open_in_memory()?;
     let old = std::mem::replace(conn, placeholder);
@@ -666,15 +780,25 @@ pub fn swap_library(
         let _ = fs::remove_file(append(&target, suffix));
     }
 
-    fs::rename(&prepared.library, &target)?;
-    match open_library(&target, &legacy) {
+    if let Err(error) = fs::rename(&temp, &target) {
+        let _ = fs::remove_file(&temp);
+        if let Ok(reopened) = open_library_strict(&target) {
+            *conn = reopened;
+        }
+        return Err(error.into());
+    }
+
+    match open_library_strict(&target) {
         Ok(new_conn) => {
             *conn = new_conn;
             Ok(())
         }
         Err(error) => {
             let rollback = restore_safety_library(data_dir, safety);
-            if let Ok(reopened) = open_library(&target, &legacy) {
+            let reopen = open_library_strict(&target).or_else(|_| {
+                crate::library::open::open_library(&target, &data_dir.join("library.json"))
+            });
+            if let Ok(reopened) = reopen {
                 *conn = reopened;
             }
             Err(BackupError::Message(match rollback {
@@ -687,8 +811,19 @@ pub fn swap_library(
     }
 }
 
+fn copy_with_sync(source: &Path, target: &Path) -> Result<(), BackupError> {
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create(target)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    Ok(())
+}
+
 fn restore_safety_library(data_dir: &Path, safety: &SafetyBackup) -> Result<(), BackupError> {
     let target = library_path(data_dir);
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(append(&target, suffix));
+    }
     match safety {
         SafetyBackup::Zip(entry) => {
             let file = fs::File::open(&entry.path)?;
@@ -700,17 +835,21 @@ fn restore_safety_library(data_dir: &Path, safety: &SafetyBackup) -> Result<(), 
             };
             let temp = data_dir.join(format!(".library-restore-{}.tmp", uuid::Uuid::new_v4()));
             fs::write(&temp, &bytes)?;
-            for suffix in ["-wal", "-shm"] {
-                let _ = fs::remove_file(append(&target, suffix));
-            }
             fs::rename(&temp, &target)?;
             Ok(())
         }
         SafetyBackup::RawDir(dir) => {
-            for suffix in ["-wal", "-shm"] {
-                let _ = fs::remove_file(append(&target, suffix));
-            }
             fs::copy(dir.join(LIBRARY_ENTRY), &target)?;
+            // 原始拷贝保存了 -wal/-shm，一并还原才能回到一致状态。
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = append(&target, suffix);
+                let saved = dir.join(format!("{}{suffix}", LIBRARY_ENTRY));
+                if saved.is_file() {
+                    fs::copy(&saved, &sidecar)?;
+                } else {
+                    let _ = fs::remove_file(&sidecar);
+                }
+            }
             Ok(())
         }
     }
@@ -725,21 +864,28 @@ pub fn install_recent_archives(
     match &prepared.recent_archives {
         Some(bytes) => {
             let temp = data_dir.join(format!(".recent-{}.tmp", uuid::Uuid::new_v4()));
-            fs::write(&temp, bytes)?;
-            fs::rename(&temp, &target)?;
+            let result = (|| -> Result<(), BackupError> {
+                let mut file = fs::File::create(&temp)?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                fs::rename(&temp, &target)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+            result
         }
         None => {
             let _ = fs::remove_file(&target);
+            Ok(())
         }
     }
-    Ok(())
 }
 
-pub fn read_cache_limit(data_dir: &Path) -> u64 {
-    let Ok(conn) = Connection::open(library_path(data_dir)) else {
-        return crate::asset_cache::DEFAULT_CACHE_LIMIT_BYTES;
-    };
-    let stored = get_setting(&conn, crate::asset_cache::CACHE_LIMIT_SETTING_KEY)
+/// 从连接读取缓存上限设置。
+pub fn cache_limit_from(conn: &Connection) -> u64 {
+    let stored = get_setting(conn, crate::asset_cache::CACHE_LIMIT_SETTING_KEY)
         .ok()
         .flatten();
     crate::asset_cache::AssetCache::parse_stored_limit(stored.as_deref())
@@ -757,8 +903,11 @@ pub fn ensure_managed_path(data_dir: &Path, path: &Path) -> Result<PathBuf, Back
     let target = fs::canonicalize(path).map_err(|_| BackupError::PathNotAllowed)?;
     if target.parent() != Some(dir.as_path())
         || target.extension().and_then(|ext| ext.to_str()) != Some("zip")
-        || !target.is_file()
     {
+        return Err(BackupError::PathNotAllowed);
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|_| BackupError::PathNotAllowed)?;
+    if !metadata.file_type().is_file() {
         return Err(BackupError::PathNotAllowed);
     }
     Ok(target)
@@ -767,6 +916,7 @@ pub fn ensure_managed_path(data_dir: &Path, path: &Path) -> Result<PathBuf, Back
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::open::open_library;
 
     fn temp_library() -> (tempfile::TempDir, PathBuf, Connection) {
         let dir = tempfile::tempdir().unwrap();
@@ -819,6 +969,20 @@ mod tests {
         serde_json::to_vec(manifest).unwrap()
     }
 
+    fn read_manifest_of(path: &Path) -> BackupManifest {
+        let file = fs::File::open(path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        read_manifest(&mut archive).unwrap()
+    }
+
+    fn read_library_bytes(path: &Path) -> Vec<u8> {
+        let file = fs::File::open(path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        read_entry_limited(&mut archive, LIBRARY_ENTRY, LIBRARY_LIMIT_BYTES)
+            .unwrap()
+            .unwrap()
+    }
+
     #[test]
     fn creates_backup_with_manifest_stats_and_preferences() {
         let (_dir, data_dir, conn) = temp_library();
@@ -829,9 +993,14 @@ mod tests {
         )
         .unwrap();
 
-        let entry = create_backup(&data_dir, "0.7.0", &preferences()).unwrap();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &preferences()).unwrap();
         assert!(Path::new(&entry.path).is_file());
         assert!(entry.file_name.starts_with(BACKUP_PREFIX));
+        assert!(
+            entry.file_name.contains('-') && entry.file_name.ends_with(".zip"),
+            "name keeps date-time separator: {}",
+            entry.file_name
+        );
         assert_eq!(entry.series_count, 1);
         assert_eq!(entry.volume_count, 1);
         assert_eq!(entry.bookmark_count, 1);
@@ -859,7 +1028,6 @@ mod tests {
         );
         assert!(!prepared.preferences.contains_key("other.key"));
         assert!(prepared.recent_archives.is_some());
-        assert_eq!(prepared.stats.series_count, 1);
     }
 
     #[test]
@@ -867,10 +1035,9 @@ mod tests {
         let (_dir, data_dir, conn) = temp_library();
         conn.execute_batch("PRAGMA wal_autocheckpoint = 0").unwrap();
         insert_series(&conn, "/lib/wal-only");
-        // 连接仍开着，行只存在于 WAL 里。
         assert!(data_dir.join("library.sqlite-wal").is_file());
 
-        let entry = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
         let prepared = prepare_restore(&data_dir, Path::new(&entry.path)).unwrap();
         let restored = Connection::open(&prepared.library).unwrap();
         let count: i64 = restored
@@ -883,24 +1050,17 @@ mod tests {
     fn rejects_tampered_checksum_and_missing_library() {
         let (_dir, data_dir, conn) = temp_library();
         insert_series(&conn, "/lib/S");
-        let entry = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let manifest = read_manifest_of(Path::new(&entry.path));
+        let preferences_bytes = br#"{"version":1,"entries":{}}"#.to_vec();
 
-        // 重写 zip：库字节被替换，清单里的 SHA-256 仍是旧的。
-        let file = fs::File::open(&entry.path).unwrap();
-        let mut archive = ZipArchive::new(file).unwrap();
-        let manifest: BackupManifest = serde_json::from_slice(
-            &read_entry_limited(&mut archive, MANIFEST_ENTRY, JSON_LIMIT_BYTES)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
         let tampered = data_dir.join("tampered.zip");
         write_zip(
             &tampered,
             &[
                 (MANIFEST_ENTRY, manifest_bytes(&manifest)),
                 (LIBRARY_ENTRY, b"tampered".to_vec()),
-                (PREFERENCES_ENTRY, br#"{"version":1,"entries":{}}"#.to_vec()),
+                (PREFERENCES_ENTRY, preferences_bytes.clone()),
             ],
         );
         assert!(matches!(
@@ -915,7 +1075,7 @@ mod tests {
             &missing,
             &[
                 (MANIFEST_ENTRY, manifest_bytes(&no_library)),
-                (PREFERENCES_ENTRY, br#"{"version":1,"entries":{}}"#.to_vec()),
+                (PREFERENCES_ENTRY, preferences_bytes),
             ],
         );
         assert!(matches!(
@@ -925,19 +1085,62 @@ mod tests {
     }
 
     #[test]
+    fn rejects_zip_with_path_traversal_entries() {
+        let (_dir, data_dir, conn) = temp_library();
+        insert_series(&conn, "/lib/S");
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let manifest = read_manifest_of(Path::new(&entry.path));
+        let library = read_library_bytes(Path::new(&entry.path));
+
+        let mut evil = manifest.clone();
+        evil.sha256
+            .insert(LIBRARY_ENTRY.to_string(), sha256_hex(&library));
+        let path = data_dir.join("evil.zip");
+        write_zip(
+            &path,
+            &[
+                (MANIFEST_ENTRY, manifest_bytes(&evil)),
+                (LIBRARY_ENTRY, library),
+                (PREFERENCES_ENTRY, br#"{"version":1,"entries":{}}"#.to_vec()),
+                ("../evil.txt", b"x".to_vec()),
+            ],
+        );
+        assert!(matches!(
+            inspect_backup(&data_dir, &path),
+            Err(BackupError::Zip(_)) | Err(BackupError::InvalidManifest)
+        ));
+    }
+
+    #[test]
+    fn rejects_zip_with_unknown_entries() {
+        let (_dir, data_dir, conn) = temp_library();
+        insert_series(&conn, "/lib/S");
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let manifest = read_manifest_of(Path::new(&entry.path));
+        let preferences_bytes = br#"{"version":1,"entries":{}}"#.to_vec();
+
+        let unknown = data_dir.join("unknown.zip");
+        write_zip(
+            &unknown,
+            &[
+                (MANIFEST_ENTRY, manifest_bytes(&manifest)),
+                (PREFERENCES_ENTRY, preferences_bytes),
+                ("extra.bin", b"x".to_vec()),
+            ],
+        );
+        assert!(matches!(
+            inspect_backup(&data_dir, &unknown),
+            Err(BackupError::InvalidManifest)
+        ));
+    }
+
+    #[test]
     fn rejects_corrupt_library_and_unsupported_schema() {
         let (_dir, data_dir, conn) = temp_library();
         insert_series(&conn, "/lib/S");
-        let entry = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
-        let file = fs::File::open(&entry.path).unwrap();
-        let mut archive = ZipArchive::new(file).unwrap();
-        let mut manifest: BackupManifest = serde_json::from_slice(
-            &read_entry_limited(&mut archive, MANIFEST_ENTRY, JSON_LIMIT_BYTES)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        let preferences = br#"{"version":1,"entries":{}}"#.to_vec();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let mut manifest = read_manifest_of(Path::new(&entry.path));
+        let preferences_bytes = br#"{"version":1,"entries":{}}"#.to_vec();
 
         let garbage = b"this is not a sqlite database".to_vec();
         manifest
@@ -949,12 +1152,11 @@ mod tests {
             &[
                 (MANIFEST_ENTRY, manifest_bytes(&manifest)),
                 (LIBRARY_ENTRY, garbage),
-                (PREFERENCES_ENTRY, preferences.clone()),
+                (PREFERENCES_ENTRY, preferences_bytes.clone()),
             ],
         );
         assert!(inspect_backup(&data_dir, &corrupt).is_err());
 
-        // 高版本 schema：复制一份库，把 user_version 改高。
         let high = data_dir.join("high.sqlite");
         fs::copy(library_path(&data_dir), &high).unwrap();
         let high_conn = Connection::open(&high).unwrap();
@@ -972,7 +1174,7 @@ mod tests {
             &[
                 (MANIFEST_ENTRY, manifest_bytes(&manifest)),
                 (LIBRARY_ENTRY, high_bytes),
-                (PREFERENCES_ENTRY, preferences),
+                (PREFERENCES_ENTRY, preferences_bytes),
             ],
         );
         assert!(matches!(
@@ -982,10 +1184,33 @@ mod tests {
     }
 
     #[test]
+    fn rejects_manifest_counts_that_disagree_with_library() {
+        let (_dir, data_dir, conn) = temp_library();
+        insert_series(&conn, "/lib/S");
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let mut manifest = read_manifest_of(Path::new(&entry.path));
+        manifest.series_count = 99;
+        let library = read_library_bytes(Path::new(&entry.path));
+        let path = data_dir.join("mismatch.zip");
+        write_zip(
+            &path,
+            &[
+                (MANIFEST_ENTRY, manifest_bytes(&manifest)),
+                (LIBRARY_ENTRY, library),
+                (PREFERENCES_ENTRY, br#"{"version":1,"entries":{}}"#.to_vec()),
+            ],
+        );
+        assert!(matches!(
+            inspect_backup(&data_dir, &path),
+            Err(BackupError::Checksum(_))
+        ));
+    }
+
+    #[test]
     fn restore_swaps_library_and_creates_safety_backup() {
         let (_dir, data_dir, mut conn) = temp_library();
         insert_series(&conn, "/lib/A");
-        let entry = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
         insert_series(&conn, "/lib/B");
         let before: i64 = conn
             .query_row("SELECT count(*) FROM series", [], |row| row.get(0))
@@ -993,7 +1218,8 @@ mod tests {
         assert_eq!(before, 2);
 
         let prepared = prepare_restore(&data_dir, Path::new(&entry.path)).unwrap();
-        let safety = create_safety_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let safety =
+            create_safety_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
         let safety_entry = safety.entry().cloned().expect("zip safety backup");
         assert!(safety_entry.is_pre_restore);
         swap_library(&mut conn, &data_dir, &prepared, &safety).unwrap();
@@ -1013,25 +1239,27 @@ mod tests {
     }
 
     #[test]
-    fn safety_backup_falls_back_to_raw_copy_when_vacuum_fails() {
+    fn raw_safety_backup_restores_library_and_sidecars() {
         let (_dir, data_dir, conn) = temp_library();
         insert_series(&conn, "/lib/S");
-        drop(conn);
-        fs::write(library_path(&data_dir), b"corrupted").unwrap();
+        let raw = copy_raw_library(&data_dir).unwrap();
+        assert!(raw.join(LIBRARY_ENTRY).is_file());
 
-        let safety = create_safety_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
-        let dir = safety.raw_dir().expect("raw fallback");
-        assert!(Path::new(&dir).join(LIBRARY_ENTRY).is_file());
-        assert_eq!(
-            fs::read(Path::new(&dir).join(LIBRARY_ENTRY)).unwrap(),
-            b"corrupted"
-        );
+        fs::write(library_path(&data_dir), b"corrupted").unwrap();
+        restore_safety_library(&data_dir, &SafetyBackup::RawDir(raw)).unwrap();
+
+        let restored = open_library_strict(&library_path(&data_dir)).unwrap();
+        let count: i64 = restored
+            .query_row("SELECT count(*) FROM series", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(conn);
     }
 
     #[test]
     fn delete_backup_only_accepts_managed_paths() {
-        let (_dir, data_dir, _conn) = temp_library();
-        let entry = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let (_dir, data_dir, conn) = temp_library();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
         delete_backup(&data_dir, Path::new(&entry.path)).unwrap();
         assert!(!Path::new(&entry.path).exists());
 
@@ -1044,13 +1272,31 @@ mod tests {
         assert!(outside.exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn unique_names_avoid_collisions() {
-        let (_dir, data_dir, _conn) = temp_library();
-        let first = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
-        let second = create_backup(&data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+    fn delete_backup_rejects_symlinks() {
+        let (_dir, data_dir, conn) = temp_library();
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let link = backups_dir(&data_dir).join("link.zip");
+        std::os::unix::fs::symlink(&entry.path, &link).unwrap();
+        assert!(matches!(
+            delete_backup(&data_dir, &link),
+            Err(BackupError::PathNotAllowed)
+        ));
+        assert!(Path::new(&entry.path).is_file());
+    }
+
+    #[test]
+    fn unique_names_avoid_collisions_and_dotfiles_are_ignored() {
+        let (_dir, data_dir, conn) = temp_library();
+        let first = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
+        let second = create_backup_with(&conn, &data_dir, "0.7.0", &BTreeMap::new()).unwrap();
         assert_ne!(first.path, second.path);
-        assert_eq!(list_backups(&data_dir).len(), 2);
+
+        let dotfile = backups_dir(&data_dir).join(".tmp-hidden.zip");
+        fs::copy(&first.path, &dotfile).unwrap();
+        let listed = list_backups(&data_dir);
+        assert_eq!(listed.len(), 2, "dotfiles are not listed");
     }
 
     #[test]
@@ -1080,10 +1326,46 @@ mod tests {
     }
 
     #[test]
-    fn reads_cache_limit_from_settings() {
+    fn restore_filters_invalid_preferences() {
         let (_dir, data_dir, conn) = temp_library();
+        insert_series(&conn, "/lib/S");
+        let mut prefs = BTreeMap::new();
+        prefs.insert("itsuka.ok".to_string(), "v".to_string());
+        prefs.insert("other".to_string(), "x".to_string());
+        let entry = create_backup_with(&conn, &data_dir, "0.7.0", &prefs).unwrap();
+
+        let mut manifest = read_manifest_of(Path::new(&entry.path));
+        let malicious = serde_json::to_vec(&PreferencesFile {
+            version: 1,
+            entries: BTreeMap::from([
+                ("itsuka.ok".to_string(), "v".to_string()),
+                ("evil".to_string(), "x".to_string()),
+            ]),
+        })
+        .unwrap();
+        manifest
+            .sha256
+            .insert(PREFERENCES_ENTRY.to_string(), sha256_hex(&malicious));
+        let library = read_library_bytes(Path::new(&entry.path));
+        let path = data_dir.join("prefs.zip");
+        write_zip(
+            &path,
+            &[
+                (MANIFEST_ENTRY, manifest_bytes(&manifest)),
+                (LIBRARY_ENTRY, library),
+                (PREFERENCES_ENTRY, malicious),
+            ],
+        );
+        let prepared = prepare_restore(&data_dir, &path).unwrap();
+        assert_eq!(prepared.preferences.len(), 1);
+        assert!(prepared.preferences.contains_key("itsuka.ok"));
+    }
+
+    #[test]
+    fn reads_cache_limit_from_settings() {
+        let (_dir, _data_dir, conn) = temp_library();
         assert_eq!(
-            read_cache_limit(&data_dir),
+            cache_limit_from(&conn),
             crate::asset_cache::DEFAULT_CACHE_LIMIT_BYTES
         );
         crate::library::settings::set_setting(
@@ -1092,6 +1374,14 @@ mod tests {
             Some("0"),
         )
         .unwrap();
-        assert_eq!(read_cache_limit(&data_dir), 0);
+        assert_eq!(cache_limit_from(&conn), 0);
+    }
+
+    #[test]
+    fn backup_file_name_uses_date_and_time_separator() {
+        assert_eq!(
+            backup_file_name("2026-12-13T14:00:00.000Z"),
+            "ItsukaComic-backup-20261213-140000.zip"
+        );
     }
 }
