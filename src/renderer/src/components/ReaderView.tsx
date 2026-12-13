@@ -23,18 +23,21 @@ import {
 } from '@shared/readerMath'
 import type {
   ComicPageState,
+  ComicSummary,
   OpenComicResult,
   PageSize
 } from '@shared/types'
 import type { HiddenPage } from '@shared/hiddenPages'
 import { isDocRef } from '@shared/pageRef'
 import { saveReaderProgress } from '@shared/readerPersistence'
+import { carryReaderPrefs } from '@shared/readerPrefs'
 import { api, comicUrl } from '../api'
 import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
 import { ReaderPage } from './ReaderPage'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 import { HiddenPagesDialog } from './HiddenPagesDialog'
+import { ReaderVolumeDrawer } from './ReaderVolumeDrawer'
 
 const READING_MODE_KEY = 'itsuka.reading-mode'
 const READING_DIRECTION_KEY = 'itsuka.reading-direction'
@@ -96,10 +99,11 @@ function motionBehavior(): ScrollBehavior {
 
 export function ReaderView(props: {
   detail: OpenComicResult
+  volumes: ComicSummary[]
   onExit(): void
   onOpenVolume(volumePath: string): void
 }) {
-  const { detail, onExit, onOpenVolume } = props
+  const { detail, volumes, onExit, onOpenVolume } = props
   const temporary = detail.temporary === true
   const folderName = volumeFolderName(detail.folderPath)
   const [pages, setPages] = useState<string[]>(() => [...detail.imagePaths])
@@ -129,6 +133,7 @@ export function ReaderView(props: {
     detail.bookmarks.map(item => item.pageIndex)
   )
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
+  const [volumesOpen, setVolumesOpen] = useState(false)
   const [jumpOpen, setJumpOpen] = useState(false)
   const [jumpValue, setJumpValue] = useState('')
   const [jumpPage, setJumpPage] = useState(1)
@@ -447,6 +452,28 @@ export function ReaderView(props: {
       progressRef.current
     )
     void saveReaderProgress(api, detail, index, progressRef.current, finished)
+  }
+
+  function switchVolume(volumePath: string): void {
+    if (volumePath === detail.folderPath) {
+      setVolumesOpen(false)
+      return
+    }
+    flushSave()
+    try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'mode'), mode)
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'zoom'), String(zoom))
+      carryReaderPrefs(localStorage, detail.folderPath, volumePath, [
+        'mode',
+        'direction',
+        'zoom'
+      ])
+    } catch {
+      // localStorage 不可用时仍允许切卷
+    }
+    setVolumesOpen(false)
+    onOpenVolume(volumePath)
   }
 
   async function exitReader(): Promise<void> {
@@ -823,12 +850,25 @@ export function ReaderView(props: {
       const target = e.target instanceof HTMLElement ? e.target : null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
 
-      if (jumpOpen || bookmarksOpen || hiddenOpen) {
+      if (
+        volumesOpen &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'v'
+      ) {
+        e.preventDefault()
+        setVolumesOpen(false)
+        return
+      }
+
+      if (jumpOpen || bookmarksOpen || hiddenOpen || volumesOpen) {
         if (e.key === 'Escape') {
           e.preventDefault()
           setJumpOpen(false)
           setBookmarksOpen(false)
           setHiddenOpen(false)
+          setVolumesOpen(false)
         }
         return
       }
@@ -849,6 +889,11 @@ export function ReaderView(props: {
       }
 
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key.toLowerCase() === 'v') {
+          e.preventDefault()
+          setVolumesOpen(true)
+          return
+        }
         if (e.key.toLowerCase() === 'g') {
           e.preventDefault()
           openJump()
@@ -968,7 +1013,8 @@ export function ReaderView(props: {
     bookmarksOpen,
     hiddenOpen,
     showPrev,
-    showNext
+    showNext,
+    volumesOpen
   ])
 
   // 卸载兜底保存
@@ -1232,9 +1278,14 @@ export function ReaderView(props: {
 
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-display text-[16px] tracking-[.1em]">
+                <button
+                  type="button"
+                  onClick={() => setVolumesOpen(true)}
+                  aria-label="打开卷列表"
+                  className="app-no-drag truncate text-left font-display text-[16px] tracking-[.1em] transition-colors hover:text-tea-soft focus-visible:outline-paper"
+                >
                   {detail.seriesTitle} · {detail.volumeTitle}
-                </span>
+                </button>
                 {temporary && (
                   <span className="flex-none rounded-[2px] border border-tea-soft/40 bg-tea/20 px-1.5 py-0.5 text-[8.5px] tracking-[.1em] text-tea-soft">
                     临时
@@ -1253,6 +1304,15 @@ export function ReaderView(props: {
             </span>
 
             <span className="ml-auto flex flex-none items-center gap-3.5 text-[11.5px]">
+              <button
+                type="button"
+                onClick={() => setVolumesOpen(true)}
+                aria-label="卷列表"
+                title="卷列表（V）"
+                className="app-no-drag rounded-[2px] border border-paper/20 px-2 py-1 text-[9px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+              >
+                卷
+              </button>
               <span
                 role="group"
                 aria-label="阅读模式"
@@ -1651,7 +1711,7 @@ export function ReaderView(props: {
         visible={showPrev || showNext}
         onOpen={folderPath => {
           flushSave()
-          onOpenVolume(folderPath)
+          switchVolume(folderPath)
         }}
         onDismiss={() => {
           if (showPrev) setPrevDismissed(true)
@@ -1699,6 +1759,15 @@ export function ReaderView(props: {
         >
           {coverNotice}
         </div>
+      )}
+      {!temporary && volumes.length > 0 && (
+        <ReaderVolumeDrawer
+          open={volumesOpen}
+          volumes={volumes}
+          currentPath={detail.folderPath}
+          onClose={() => setVolumesOpen(false)}
+          onSwitch={switchVolume}
+        />
       )}
     </div>
   )

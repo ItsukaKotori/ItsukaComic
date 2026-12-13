@@ -11,11 +11,13 @@ import {
   Plus,
   X
 } from 'lucide-react'
-import type { Bookmark, OpenComicResult } from '@shared/types'
+import type { Bookmark, ComicSummary, OpenComicResult } from '@shared/types'
 import { bookmarkDisplayLabel, volumeFolderName } from '@shared/comicMeta'
+import { carryReaderPrefs } from '@shared/readerPrefs'
 import { api } from '../api'
 import { cn } from '../lib/cn'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
+import { ReaderVolumeDrawer } from './ReaderVolumeDrawer'
 
 type TextStyle = 'paper' | 'sepia' | 'night'
 type ReadingDirection = 'rtl' | 'ltr'
@@ -104,10 +106,11 @@ function readerChromeButton(className?: string): string {
 
 export function EpubReaderView(props: {
   detail: OpenComicResult
+  volumes: ComicSummary[]
   onExit(): void
   onOpenVolume(volumePath: string): void
 }) {
-  const { detail, onExit, onOpenVolume } = props
+  const { detail, volumes, onExit, onOpenVolume } = props
   const fixed = detail.epubMode === 'fixed'
   const viewerRef = useRef<HTMLDivElement>(null)
   const bookRef = useRef<Book | null>(null)
@@ -125,6 +128,7 @@ export function EpubReaderView(props: {
   const [errorText, setErrorText] = useState('这本 EPUB 无法打开。')
   const [toc, setToc] = useState<TocEntry[]>([])
   const [tocOpen, setTocOpen] = useState(false)
+  const [volumesOpen, setVolumesOpen] = useState(false)
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
   const [jumpOpen, setJumpOpen] = useState(false)
   const [jumpValue, setJumpValue] = useState('')
@@ -377,6 +381,28 @@ export function EpubReaderView(props: {
     onExit()
   }
 
+  function switchVolume(volumePath: string): void {
+    if (volumePath === detail.folderPath) {
+      setVolumesOpen(false)
+      return
+    }
+    flushSave()
+    try {
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'theme'), theme)
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'font'), String(fontSize))
+      localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
+      carryReaderPrefs(localStorage, detail.folderPath, volumePath, [
+        'theme',
+        'font',
+        'direction'
+      ])
+    } catch {
+      // localStorage 不可用时仍允许切卷
+    }
+    setVolumesOpen(false)
+    onOpenVolume(volumePath)
+  }
+
   async function toggleBookmark(): Promise<void> {
     const cfi = cfiRef.current
     if (!cfi) return
@@ -459,12 +485,25 @@ export function EpubReaderView(props: {
         return
       }
 
-      if (tocOpen || bookmarksOpen || jumpOpen) {
+      if (
+        volumesOpen &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'v'
+      ) {
+        event.preventDefault()
+        setVolumesOpen(false)
+        return
+      }
+
+      if (tocOpen || bookmarksOpen || jumpOpen || volumesOpen) {
         if (event.key === 'Escape') {
           event.preventDefault()
           setTocOpen(false)
           setBookmarksOpen(false)
           setJumpOpen(false)
+          setVolumesOpen(false)
         }
         return
       }
@@ -481,6 +520,11 @@ export function EpubReaderView(props: {
           return
         }
         exit()
+        return
+      }
+      if (key.toLowerCase() === 'v') {
+        event.preventDefault()
+        setVolumesOpen(true)
         return
       }
       if (key.toLowerCase() === 'b') {
@@ -526,6 +570,7 @@ export function EpubReaderView(props: {
     tocOpen,
     bookmarksOpen,
     jumpOpen,
+    volumesOpen,
     direction,
     chapterLabel,
     onExit,
@@ -555,9 +600,14 @@ export function EpubReaderView(props: {
         </button>
 
         <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate font-display text-[16px] tracking-[.1em]">
+          <button
+            type="button"
+            onClick={() => setVolumesOpen(true)}
+            aria-label="打开卷列表"
+            className="app-no-drag truncate text-left font-display text-[16px] tracking-[.1em] transition-colors hover:text-tea-soft focus-visible:outline-paper"
+          >
             {detail.seriesTitle} · {detail.volumeTitle}
-          </span>
+          </button>
           <span className="truncate text-[10px] text-[#B7AA96]">
             {detail.author ? `${detail.author} · ` : ''}
             {typeLabel} · {percent}%{folderName ? ` · ${folderName}` : ''}
@@ -565,6 +615,15 @@ export function EpubReaderView(props: {
         </span>
 
         <span className="ml-auto flex flex-none items-center gap-3.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={() => setVolumesOpen(true)}
+            aria-label="卷列表"
+            title="卷列表（V）"
+            className={cn(ChromeButton, 'size-[26px] text-[9px]')}
+          >
+            卷
+          </button>
           <button
             type="button"
             onClick={openToc}
@@ -942,7 +1001,7 @@ export function EpubReaderView(props: {
         visible={showPrev || showNext}
         onOpen={folderPath => {
           flushSave()
-          onOpenVolume(folderPath)
+          switchVolume(folderPath)
         }}
         onDismiss={() => {
           if (showPrev) setPrevDismissed(true)
@@ -983,6 +1042,15 @@ export function EpubReaderView(props: {
         >
           {notice}
         </div>
+      )}
+      {!detail.temporary && volumes.length > 0 && (
+        <ReaderVolumeDrawer
+          open={volumesOpen}
+          volumes={volumes}
+          currentPath={detail.folderPath}
+          onClose={() => setVolumesOpen(false)}
+          onSwitch={switchVolume}
+        />
       )}
     </div>
   )

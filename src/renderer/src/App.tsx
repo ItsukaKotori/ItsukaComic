@@ -195,6 +195,12 @@ export function App() {
     requestAnimationFrame(() => metadataFocusRef.current?.focus())
   }
 
+  const readerSeries =
+    route.view === 'reader' && !route.detail.temporary
+      ? snapshot?.series.find(item => item.seriesPath === route.detail.seriesPath)
+      : undefined
+  const readerVolumes = readerSeries?.volumes ?? []
+
   return (
     <>
       <div className={route.view === 'reader' ? 'hidden' : 'h-full'}>
@@ -216,6 +222,7 @@ export function App() {
           <EpubReaderView
             key={route.detail.folderPath}
             detail={route.detail}
+            volumes={readerVolumes}
             onExit={closeReader}
             onOpenVolume={folderPath =>
               void openVolume(folderPath, returnFocusRef.current ?? undefined)
@@ -225,6 +232,7 @@ export function App() {
           <ReaderView
             key={route.detail.folderPath}
             detail={route.detail}
+            volumes={readerVolumes}
             onExit={closeReader}
             onOpenVolume={folderPath =>
               void openVolume(folderPath, returnFocusRef.current ?? undefined)
