@@ -177,19 +177,18 @@ pub fn preview_volume_renames(
             ));
             continue;
         }
-        if target != path {
-            if let (Ok(old_meta), Ok(target_meta)) = (fs::metadata(&path), fs::metadata(&target)) {
-                if !same_inode(&old_meta, &target_meta) {
-                    previews.push(error_preview(
-                        &folder,
-                        &name,
-                        Some(title),
-                        VolumeRenameError::TargetExists,
-                        Some(format!("目标目录已存在：{}", target.display())),
-                    ));
-                    continue;
-                }
-            }
+        if target != path
+            && let (Ok(old_meta), Ok(target_meta)) = (fs::metadata(&path), fs::metadata(&target))
+            && !same_inode(&old_meta, &target_meta)
+        {
+            previews.push(error_preview(
+                &folder,
+                &name,
+                Some(title),
+                VolumeRenameError::TargetExists,
+                Some(format!("目标目录已存在：{}", target.display())),
+            ));
+            continue;
         }
         let key = duplicate_key(&title);
         if !seen_targets.insert(key) {
