@@ -13,6 +13,7 @@ pub mod natural_sort;
 pub mod open;
 pub mod open_comic;
 pub mod relink;
+pub mod rename;
 pub mod scan;
 pub mod schema;
 pub mod settings;
@@ -45,6 +46,9 @@ pub use open_comic::{AdjacentVolume, OpenComicResult, open_comic};
 pub use relink::{
     RelinkResult, SeriesRelinkResult, relink_comic, relink_series, remove_comic,
     remove_missing_comics, set_comic_cover,
+};
+pub use rename::{
+    VolumeRenameError, VolumeRenamePreview, VolumeRenameStatus, preview_volume_renames,
 };
 pub use scan::{
     add_watched_folder, apply_scan, has_cover, has_page, recompute_series_auto, remap_series_paths,
