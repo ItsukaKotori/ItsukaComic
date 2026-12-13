@@ -324,3 +324,30 @@ fn apply_runs_on_scan_worker() {
     assert!(paths.iter().any(|path| path.ends_with("/New")));
     assert!(!paths.iter().any(|path| path.ends_with("/old")));
 }
+
+#[test]
+fn applies_case_only_and_unchanged_names() {
+    let (dir, mut conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    add_full_volume(&conn, &series, "vol 1", "Vol 1", 0);
+    add_full_volume(&conn, &series, "Same", "Same", 1);
+
+    let report = apply_volume_renames(&mut conn, &series.to_string_lossy()).unwrap();
+    assert_eq!(report.renamed.len(), 1);
+    assert_eq!(report.unchanged.len(), 1);
+    assert_eq!(report.unchanged[0].current_name, "Same");
+    let names: Vec<String> = fs::read_dir(&series)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(names.iter().any(|name| name == "Vol 1"), "{names:?}");
+    let folder: String = conn
+        .query_row(
+            "SELECT folder_path FROM comics WHERE title = 'Vol 1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(folder.ends_with("/Vol 1"), "{folder}");
+}
