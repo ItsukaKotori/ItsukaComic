@@ -143,8 +143,15 @@ pub fn merge_volume_metadata(
     normalize_volume_metadata(year, Some(author), &tags)
 }
 
+/// ComicInfo.xml 的完整解析结果：标题用于卷目录重命名，其余给自动元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComicInfo {
+    pub title: Option<String>,
+    pub metadata: VolumeMetadata,
+}
+
 /// 读取目录下的 `ComicInfo.xml`（文件名大小写不敏感）。文件缺失或 XML 不合法返回 `None`。
-pub fn read_comic_info_metadata(dir: &Path) -> Option<VolumeMetadata> {
+pub fn read_comic_info(dir: &Path) -> Option<ComicInfo> {
     let entries = fs::read_dir(dir).ok()?;
     let mut file_path = None;
     for entry in entries.flatten() {
@@ -163,8 +170,14 @@ pub fn read_comic_info_metadata(dir: &Path) -> Option<VolumeMetadata> {
     parse_comic_info_xml(xml)
 }
 
+/// 兼容旧调用：只取自动元数据部分。
+pub fn read_comic_info_metadata(dir: &Path) -> Option<VolumeMetadata> {
+    read_comic_info(dir).map(|info| info.metadata)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ComicInfoField {
+    Title,
     Year,
     Writer,
     Genre,
@@ -173,7 +186,9 @@ enum ComicInfoField {
 
 impl ComicInfoField {
     fn from_tag(name: &str) -> Option<Self> {
-        if name.eq_ignore_ascii_case("Year") {
+        if name.eq_ignore_ascii_case("Title") {
+            Some(Self::Title)
+        } else if name.eq_ignore_ascii_case("Year") {
             Some(Self::Year)
         } else if name.eq_ignore_ascii_case("Writer") {
             Some(Self::Writer)
@@ -187,7 +202,7 @@ impl ComicInfoField {
     }
 }
 
-fn parse_comic_info_xml(xml: &str) -> Option<VolumeMetadata> {
+fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_comments = true;
 
@@ -198,6 +213,7 @@ fn parse_comic_info_xml(xml: &str) -> Option<VolumeMetadata> {
     let mut active_text = String::new();
     let mut active_has_child_elements = false;
 
+    let mut title: Option<String> = None;
     let mut year_count: usize = 0;
     let mut year_text: Option<String> = None;
     let mut writers: Vec<String> = Vec::new();
@@ -287,6 +303,14 @@ fn parse_comic_info_xml(xml: &str) -> Option<VolumeMetadata> {
                     if let Some(field) = active_field.take() {
                         let text = std::mem::take(&mut active_text);
                         match field {
+                            ComicInfoField::Title => {
+                                if !active_has_child_elements {
+                                    let trimmed = text.trim();
+                                    if !trimmed.is_empty() && title.is_none() {
+                                        title = Some(trimmed.to_string());
+                                    }
+                                }
+                            }
                             ComicInfoField::Year => {
                                 year_count += 1;
                                 if !active_has_child_elements {
@@ -328,7 +352,10 @@ fn parse_comic_info_xml(xml: &str) -> Option<VolumeMetadata> {
         .flat_map(|value| split_tag_list(value))
         .collect();
 
-    Some(normalize_volume_metadata(year, author, &combined_tags))
+    Some(ComicInfo {
+        title,
+        metadata: normalize_volume_metadata(year, author, &combined_tags),
+    })
 }
 
 pub(crate) fn is_js_whitespace(c: char) -> bool {
@@ -509,6 +536,21 @@ mod tests {
             .year,
             Some(2019)
         );
+    }
+
+    #[test]
+    fn reads_title_and_keeps_metadata() {
+        let dir = write_comic_info(
+            "<ComicInfo>              <Title>  彼女、お借りします 第1巻  </Title>              <Writer>ぽぽちち</Writer>              <Year>2020</Year>              <Genre>同人</Genre>              <Tags>恋爱</Tags>            </ComicInfo>",
+        );
+        let info = read_comic_info(dir.path()).expect("comic info");
+        assert_eq!(info.title.as_deref(), Some("彼女、お借りします 第1巻"));
+        assert_eq!(info.metadata.year, Some(2020));
+        assert_eq!(info.metadata.author, "ぽぽちち");
+        assert_eq!(info.metadata.tags, vec!["同人", "恋爱"]);
+
+        let empty_title = write_comic_info("<ComicInfo><Title>  </Title></ComicInfo>");
+        assert_eq!(read_comic_info(empty_title.path()).unwrap().title, None);
     }
 
     #[test]

@@ -7,7 +7,8 @@ import {
   seriesDisplayAuthor,
   seriesKindLabel,
   seriesDisplayTitle,
-  volumeDisplayTitle
+  volumeDisplayTitle,
+  volumeFolderName
 } from '@shared/comicMeta'
 
 describe('comicDisplayTitle', () => {
@@ -96,5 +97,16 @@ describe('seriesKindLabel', () => {
       } as never)
     ).toBe('PDF / EPUB')
     expect(seriesKindLabel({ volumes: [{ kind: 'images' }] } as never)).toBe('')
+  })
+})
+
+describe('volumeFolderName', () => {
+  it('uses the last path segment for folders and file names for documents', () => {
+    expect(volumeFolderName('/comics/Series/1243230')).toBe('1243230')
+    expect(volumeFolderName('/comics/Series/1243230/')).toBe('1243230')
+    expect(volumeFolderName('/comics/Series/第2卷.pdf')).toBe('第2卷.pdf')
+    expect(volumeFolderName('/comics/Series/第3卷.epub')).toBe('第3卷.epub')
+    expect(volumeFolderName('')).toBe('')
+    expect(volumeFolderName('/')).toBe('')
   })
 })

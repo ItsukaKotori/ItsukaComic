@@ -30,6 +30,14 @@ export function volumeDisplayTitle(
   return custom && custom.length > 0 ? custom : `第 ${index + 1} 卷`
 }
 
+/** 卷目录/文件的实际名字；用于在界面展示磁盘上的目录名。 */
+export function volumeFolderName(folderPath: string): string {
+  const trimmed = folderPath.replace(/[\\/]+$/, '')
+  if (!trimmed) return ''
+  const segments = trimmed.split(/[\\/]/)
+  return segments[segments.length - 1] ?? ''
+}
+
 export function bookmarkDisplayLabel(
   chapter: string,
   percentage: number
