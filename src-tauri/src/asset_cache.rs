@@ -123,7 +123,8 @@ impl AssetCache {
         let in_flight = Arc::clone(&self.in_flight);
         let running = Arc::clone(&self.prune_running);
         let written = Arc::clone(&self.bytes_written_since_prune);
-        tokio::task::spawn_blocking(move || {
+        // 启动时（Tauri setup）没有 Tokio 运行时，用普通线程即可。
+        std::thread::spawn(move || {
             prune_dir(&dir, limit, &in_flight);
             written.store(0, Ordering::Release);
             running.store(false, Ordering::Release);
@@ -551,6 +552,21 @@ mod tests {
         assert_eq!(result.status.bytes, 0);
         assert_eq!(result.status.file_count, 0);
         assert!(!dir.path().join("leftover.1.tmp").exists());
+    }
+
+    #[test]
+    fn prune_in_background_works_without_a_tokio_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = write_entry(dir.path(), "old.webp", 200, 300);
+        let cache = AssetCache::with_limit(dir.path().to_path_buf(), 100);
+        cache.prune_in_background();
+        for _ in 0..100 {
+            if !old.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!old.exists(), "background prune should evict the entry");
     }
 
     #[test]
