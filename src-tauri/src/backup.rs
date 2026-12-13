@@ -611,7 +611,15 @@ fn mark_pre_restore(path: &Path) -> Result<PathBuf, BackupError> {
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| BACKUP_PREFIX.to_string());
-    let target = path.with_file_name(format!("{stem}{PRE_RESTORE_SUFFIX}.zip"));
+    let base = format!("{stem}{PRE_RESTORE_SUFFIX}.zip");
+    let mut target = path.with_file_name(&base);
+    for index in 2..1000 {
+        if !target.exists() {
+            break;
+        }
+        let unique = format!("{stem}{PRE_RESTORE_SUFFIX}-{index}.zip");
+        target = path.with_file_name(unique);
+    }
     fs::rename(path, &target)?;
     Ok(target)
 }
