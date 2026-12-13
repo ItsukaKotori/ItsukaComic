@@ -253,6 +253,10 @@ fn rename_directory(old: &Path, new: &Path) -> std::io::Result<()> {
             }
             return Ok(());
         }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("目标目录已存在：{}", new.display()),
+        ));
     }
     fs::rename(old, new)
 }

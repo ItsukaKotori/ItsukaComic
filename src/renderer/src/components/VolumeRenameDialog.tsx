@@ -119,7 +119,14 @@ export function VolumeRenameDialog(props: {
             ) : report ? (
               <RenameReportView report={report} />
             ) : (
-              <PreviewList previews={previews ?? []} />
+              <>
+                <PreviewList previews={previews ?? []} />
+                {error && (
+                  <p role="alert" className="mt-3 text-[11px] text-tea">
+                    {error}
+                  </p>
+                )}
+              </>
             )}
           </div>
 
