@@ -48,7 +48,8 @@ pub use relink::{
     remove_missing_comics, set_comic_cover,
 };
 pub use rename::{
-    VolumeRenameError, VolumeRenamePreview, VolumeRenameStatus, preview_volume_renames,
+    VolumeRenameError, VolumeRenamePreview, VolumeRenameReport, VolumeRenameResult,
+    VolumeRenameStatus, apply_volume_renames, preview_volume_renames,
 };
 pub use scan::{
     add_watched_folder, apply_scan, has_cover, has_page, recompute_series_auto, remap_series_paths,

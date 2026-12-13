@@ -16,8 +16,9 @@ use std::thread::{self, JoinHandle};
 use rusqlite::Connection;
 
 use crate::library::{
-    LibrarySnapshot, add_watched_folder as db_add_watched_folder, apply_scan, get_setting,
-    get_snapshot, remove_watched_folder as db_remove_watched_folder, set_setting,
+    LibrarySnapshot, VolumeRenameReport, add_watched_folder as db_add_watched_folder, apply_scan,
+    apply_volume_renames, get_setting, get_snapshot,
+    remove_watched_folder as db_remove_watched_folder, set_setting,
 };
 use crate::paths::resolve_path;
 use crate::scanner::{ScannedComic, rescan_dirs, scan_watched_root};
@@ -25,6 +26,7 @@ use crate::watcher::WatcherService;
 
 type ChangeListener = Arc<dyn Fn(LibrarySnapshot) + Send + Sync>;
 type ReplySender = mpsc::SyncSender<Result<(), String>>;
+type RenameReplySender = mpsc::SyncSender<Result<VolumeRenameReport, String>>;
 
 enum ScanJob {
     AddWatchedFolder {
@@ -45,6 +47,10 @@ enum ScanJob {
     },
     SyncWatcher {
         reply: ReplySender,
+    },
+    RenameVolumes {
+        series_path: String,
+        reply: RenameReplySender,
     },
     #[cfg(test)]
     Custom(Box<dyn FnOnce() + Send + 'static>),
@@ -207,6 +213,23 @@ impl LibraryService {
     }
 
     /// 窗口重新聚焦时的兜底刷新：非阻塞入队一次可折叠的后台全量刷新，并重新注册当前监控根目录以重试此前失败的根。
+    /// 在扫描工作线程上按 ComicInfo 重命名卷目录，避免 watcher 重扫读到半改名状态。
+    pub fn rename_volumes(&self, series_path: String) -> Result<VolumeRenameReport, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("library service is shutting down".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.queue_tx
+            .send(ScanJob::RenameVolumes {
+                series_path,
+                reply: reply_tx,
+            })
+            .map_err(|_| "library scan worker stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "library scan worker stopped".to_string())?
+    }
+
     pub fn refresh_on_focus(&self) {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
@@ -390,6 +413,10 @@ fn run_scan_worker(
                 let result = handle_sync_watcher(&core, &watcher, &shutting_down);
                 let _ = reply.send(result);
             }
+            ScanJob::RenameVolumes { series_path, reply } => {
+                let result = handle_rename_volumes(&core, &series_path);
+                let _ = reply.send(result);
+            }
             #[cfg(test)]
             ScanJob::Custom(task) => task(),
             ScanJob::Shutdown => break,
@@ -420,6 +447,9 @@ fn respond_shutdown(job: ScanJob) {
         | ScanJob::SyncWatcher { reply } => {
             let _ = reply.send(err);
         }
+        ScanJob::RenameVolumes { reply, .. } => {
+            let _ = reply.send(Err("library service is shutting down".to_string()));
+        }
         ScanJob::RefreshAll {
             reply: Some(reply), ..
         }
@@ -434,6 +464,18 @@ fn respond_shutdown(job: ScanJob) {
         #[cfg(test)]
         ScanJob::Custom(_) => {}
     }
+}
+
+fn handle_rename_volumes(
+    core: &LibraryCore,
+    series_path: &str,
+) -> Result<VolumeRenameReport, String> {
+    let mut conn = core.lock_db();
+    let report = apply_volume_renames(&mut conn, series_path).map_err(|error| error.to_string())?;
+    let snapshot = get_snapshot(&conn).map_err(|error| error.to_string())?;
+    drop(conn);
+    core.emit_change(snapshot);
+    Ok(report)
 }
 
 fn handle_sync_watcher(

@@ -119,3 +119,208 @@ fn rejects_existing_and_duplicate_targets() {
     assert_eq!(rows[1].status, VolumeRenameStatus::Rename);
     assert_eq!(rows[2].error, Some(VolumeRenameError::DuplicateTarget));
 }
+
+use itsuka_comic_lib::library::rename::apply_volume_renames;
+use itsuka_comic_lib::library_service::LibraryService;
+
+fn add_full_volume(
+    conn: &Connection,
+    series: &Path,
+    name: &str,
+    title: &str,
+    sort: i64,
+) -> PathBuf {
+    let folder = add_volume(conn, series, name, sort, Some(title));
+    fs::write(folder.join("001.webp"), b"1").unwrap();
+    fs::write(folder.join("002.webp"), b"2").unwrap();
+    let folder_str = folder.to_string_lossy().into_owned();
+    conn.execute(
+        "UPDATE comics SET page_count = 2, last_page_index = 1, progress = 0.5,
+                cover_path = ?1, sort_order = ?2
+         WHERE folder_path = ?3",
+        params![folder.join("001.webp").to_string_lossy(), sort, folder_str],
+    )
+    .unwrap();
+    for (index, page) in ["001.webp", "002.webp"].iter().enumerate() {
+        conn.execute(
+            "INSERT INTO comic_pages(folder_path, page_index, path) VALUES (?1, ?2, ?3)",
+            params![
+                folder_str,
+                index as i64,
+                folder.join(page).to_string_lossy()
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO bookmarks(volume_path, page_index, created_at) VALUES (?1, 0, '2026-01-01')",
+        params![folder_str],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tags(name) VALUES ('tag') ON CONFLICT(name) DO NOTHING",
+        [],
+    )
+    .unwrap();
+    let tag_id: i64 = conn
+        .query_row("SELECT id FROM tags WHERE name = 'tag'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO comic_tags(volume_path, tag_id) VALUES (?1, ?2)",
+        params![folder_str, tag_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO hidden_pages(volume_path, page_ref, hidden_at)
+         VALUES (?1, ?2, '2026-01-01')",
+        params![folder_str, folder.join("002.webp").to_string_lossy()],
+    )
+    .unwrap();
+    folder
+}
+
+#[test]
+fn renames_and_updates_all_path_refs() {
+    let (dir, mut conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    conn.execute(
+        "INSERT INTO series(series_path, title, author, author_auto, tags_manual)
+         VALUES (?1, 'Series', '', '', 0)",
+        params![series.to_string_lossy()],
+    )
+    .unwrap();
+    let old = add_full_volume(&conn, &series, "old", "新名字", 7);
+    let old_str = old.to_string_lossy().into_owned();
+    let new = series.join("新名字");
+
+    let report = apply_volume_renames(&mut conn, &series.to_string_lossy()).unwrap();
+    assert_eq!(report.renamed.len(), 1);
+    assert!(report.failed.is_empty());
+    assert!(report.unchanged.is_empty());
+    assert!(!old.exists());
+    assert!(new.is_dir());
+
+    let new_str = new.to_string_lossy().into_owned();
+    let (folder, title, cover, progress, sort): (String, String, String, f64, i64) = conn
+        .query_row(
+            "SELECT folder_path, title, cover_path, progress, sort_order FROM comics",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(folder, new_str);
+    assert_eq!(title, "新名字");
+    assert_eq!(cover, new.join("001.webp").to_string_lossy());
+    assert_eq!(progress, 0.5);
+    assert_eq!(sort, 7);
+    assert_eq!(
+        conn.query_row(
+            "SELECT group_concat(path, '|') FROM comic_pages ORDER BY page_index",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        format!(
+            "{}|{}",
+            new.join("001.webp").display(),
+            new.join("002.webp").display()
+        )
+    );
+    assert_eq!(
+        conn.query_row("SELECT volume_path FROM bookmarks", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        new_str
+    );
+    assert_eq!(
+        conn.query_row("SELECT volume_path FROM comic_tags", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        new_str
+    );
+    let (hidden_path, hidden_ref): (String, String) = conn
+        .query_row(
+            "SELECT volume_path, page_ref FROM hidden_pages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(hidden_path, new_str);
+    assert_eq!(hidden_ref, new.join("002.webp").to_string_lossy());
+    let _ = old_str;
+}
+
+#[test]
+fn partial_failure_keeps_other_volumes() {
+    let (dir, mut conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    add_full_volume(&conn, &series, "good", "Good", 0);
+    let missing = add_volume(&conn, &series, "missing", 1, None);
+
+    let report = apply_volume_renames(&mut conn, &series.to_string_lossy()).unwrap();
+    assert_eq!(report.renamed.len(), 1);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(
+        report.failed[0].error,
+        Some(VolumeRenameError::MissingComicInfo)
+    );
+    assert!(series.join("Good").is_dir());
+    assert!(missing.is_dir());
+}
+
+#[test]
+fn rollback_when_database_update_fails() {
+    let (dir, mut conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    let old = add_full_volume(&conn, &series, "old", "New", 0);
+    conn.execute_batch(
+        "CREATE TRIGGER fail_rename BEFORE UPDATE OF folder_path ON comics
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    )
+    .unwrap();
+
+    let report = apply_volume_renames(&mut conn, &series.to_string_lossy()).unwrap();
+    assert!(report.renamed.is_empty());
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(
+        report.failed[0].error,
+        Some(VolumeRenameError::DatabaseFailed)
+    );
+    assert!(old.is_dir());
+    assert!(!series.join("New").exists());
+}
+
+#[test]
+fn apply_runs_on_scan_worker() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    add_full_volume(&conn, &series, "old", "New", 0);
+    let service = LibraryService::new(conn);
+    service.scan_paths(vec![series.clone()]).unwrap();
+    let report = service
+        .rename_volumes(series.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(report.renamed.len(), 1);
+    let snapshot = service.snapshot().unwrap();
+    let paths: Vec<&str> = snapshot
+        .comics
+        .iter()
+        .map(|comic| comic.folder_path.as_str())
+        .collect();
+    assert!(paths.iter().any(|path| path.ends_with("/New")));
+    assert!(!paths.iter().any(|path| path.ends_with("/old")));
+}

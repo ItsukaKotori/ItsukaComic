@@ -777,7 +777,7 @@ fn select_hidden_rows(
     rows.collect()
 }
 
-fn move_hidden_pages(
+pub(crate) fn move_hidden_pages(
     conn: &Connection,
     from_path: &str,
     to_path: &str,

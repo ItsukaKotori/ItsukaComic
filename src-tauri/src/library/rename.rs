@@ -218,3 +218,172 @@ pub fn preview_volume_renames(
     }
     Ok(previews)
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeRenameResult {
+    pub folder_path: String,
+    pub old_name: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeRenameReport {
+    pub renamed: Vec<VolumeRenameResult>,
+    pub failed: Vec<VolumeRenamePreview>,
+    pub unchanged: Vec<VolumeRenamePreview>,
+}
+
+fn rename_directory(old: &Path, new: &Path) -> std::io::Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    if new.exists() {
+        let old_meta = fs::metadata(old)?;
+        let new_meta = fs::metadata(new)?;
+        if same_inode(&old_meta, &new_meta) {
+            // 仅大小写/Unicode 规范化不同：先改到临时名，再改成目标名。
+            let parent = old.parent().unwrap_or(Path::new("."));
+            let temp = parent.join(format!(".itsuka-rename-{}", uuid::Uuid::new_v4()));
+            fs::rename(old, &temp)?;
+            if let Err(error) = fs::rename(&temp, new) {
+                let _ = fs::rename(&temp, old);
+                return Err(error);
+            }
+            return Ok(());
+        }
+    }
+    fs::rename(old, new)
+}
+
+fn rename_one(
+    conn: &mut Connection,
+    preview: &VolumeRenamePreview,
+    new_name: &str,
+) -> Result<VolumeRenameResult, (VolumeRenameError, String)> {
+    let old = PathBuf::from(&preview.folder_path);
+    let Some(parent) = old.parent() else {
+        return Err((
+            VolumeRenameError::InvalidName,
+            "卷目录没有父目录".to_string(),
+        ));
+    };
+    let new = parent.join(new_name);
+    rename_directory(&old, &new).map_err(|error| {
+        (
+            VolumeRenameError::RenameFailed,
+            format!("无法重命名目录：{error}"),
+        )
+    })?;
+
+    let old_str = preview.folder_path.clone();
+    let new_str = new.to_string_lossy().into_owned();
+    let cover = {
+        let conn: &Connection = conn;
+        conn.query_row(
+            "SELECT cover_path FROM comics WHERE folder_path = ?1",
+            params![old_str],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+    };
+    let new_cover = cover.map(|value| super::scan::rewrite_page_ref(&value, &old_str, &new_str));
+    let result = super::scan::with_immediate_tx(conn, |tx| {
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        super::scan::move_hidden_pages(tx, &old_str, &new_str, |page_ref| {
+            super::scan::rewrite_page_ref(page_ref, &old_str, &new_str)
+        })?;
+        tx.execute(
+            "UPDATE comics SET folder_path = ?1, title = ?2, cover_path = ?3 WHERE folder_path = ?4",
+            params![new_str, new_name, new_cover, old_str],
+        )?;
+        let pages: Vec<(i64, String)> = {
+            let mut statement =
+                tx.prepare("SELECT page_index, path FROM comic_pages WHERE folder_path = ?1")?;
+            let rows =
+                statement.query_map(params![old_str], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (page_index, page_path) in pages {
+            let rewritten = super::scan::rewrite_page_ref(&page_path, &old_str, &new_str);
+            tx.execute(
+                "UPDATE comic_pages SET folder_path = ?1, path = ?2
+                 WHERE folder_path = ?3 AND page_index = ?4",
+                params![new_str, rewritten, old_str, page_index],
+            )?;
+        }
+        tx.execute(
+            "UPDATE bookmarks SET volume_path = ?1 WHERE volume_path = ?2",
+            params![new_str, old_str],
+        )?;
+        tx.execute(
+            "UPDATE comic_tags SET volume_path = ?1 WHERE volume_path = ?2",
+            params![new_str, old_str],
+        )?;
+        Ok(())
+    });
+    match result {
+        Ok(()) => Ok(VolumeRenameResult {
+            folder_path: new_str,
+            old_name: preview.current_name.clone(),
+            new_name: new_name.to_string(),
+        }),
+        Err(error) => {
+            if fs::rename(&new, &old).is_err() {
+                Err((
+                    VolumeRenameError::RollbackFailed,
+                    format!(
+                        "数据库更新失败且目录回滚失败；目录现在是 {}，请手动改回。原始错误：{error}",
+                        new.display()
+                    ),
+                ))
+            } else {
+                Err((
+                    VolumeRenameError::DatabaseFailed,
+                    format!("数据库更新失败，已回滚目录名：{error}"),
+                ))
+            }
+        }
+    }
+}
+
+pub fn apply_volume_renames(
+    conn: &mut Connection,
+    series_path: &str,
+) -> Result<VolumeRenameReport, LibraryError> {
+    let previews = preview_volume_renames(conn, series_path)?;
+    let mut report = VolumeRenameReport {
+        renamed: Vec::new(),
+        failed: Vec::new(),
+        unchanged: Vec::new(),
+    };
+    for preview in previews {
+        match preview.status {
+            VolumeRenameStatus::Error => report.failed.push(preview),
+            VolumeRenameStatus::Unchanged => report.unchanged.push(preview),
+            VolumeRenameStatus::Rename => {
+                let Some(new_name) = preview.new_name.clone() else {
+                    report.failed.push(VolumeRenamePreview {
+                        status: VolumeRenameStatus::Error,
+                        error: Some(VolumeRenameError::InvalidName),
+                        message: Some("缺少新目录名".to_string()),
+                        ..preview
+                    });
+                    continue;
+                };
+                match rename_one(conn, &preview, &new_name) {
+                    Ok(result) => report.renamed.push(result),
+                    Err((error, message)) => report.failed.push(VolumeRenamePreview {
+                        status: VolumeRenameStatus::Error,
+                        error: Some(error),
+                        message: Some(message),
+                        ..preview
+                    }),
+                }
+            }
+        }
+    }
+    Ok(report)
+}
