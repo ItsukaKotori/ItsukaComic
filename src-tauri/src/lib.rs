@@ -194,7 +194,9 @@ fn run_app(state: AppState) {
             commands::update::cancel_update_download,
             commands::update::set_auto_check_updates,
             commands::update::open_update_release,
-            commands::update::show_downloaded_update
+            commands::update::show_downloaded_update,
+            commands::volumes::preview_volume_renames_command,
+            commands::volumes::apply_volume_renames_command
         ])
         .build(app_context())
         .expect("error while building tauri application")

@@ -94,6 +94,40 @@ export type PageVisibilityResult =
   | { ok: true; state: ComicPageState }
   | { ok: false; reason: 'invalid' | 'not-found' | 'last-page' }
 
+export type VolumeRenameError =
+  | 'missing-comic-info'
+  | 'empty-title'
+  | 'invalid-name'
+  | 'target-exists'
+  | 'duplicate-target'
+  | 'rename-failed'
+  | 'database-failed'
+  | 'rollback-failed'
+
+export type VolumeRenameStatus = 'rename' | 'unchanged' | 'error'
+
+export interface VolumeRenamePreview {
+  folderPath: string
+  currentName: string
+  title: string | null
+  newName: string | null
+  status: VolumeRenameStatus
+  error: VolumeRenameError | null
+  message: string | null
+}
+
+export interface VolumeRenameResult {
+  folderPath: string
+  oldName: string
+  newName: string
+}
+
+export interface VolumeRenameReport {
+  renamed: VolumeRenameResult[]
+  failed: VolumeRenamePreview[]
+  unchanged: VolumeRenamePreview[]
+}
+
 export interface RecentArchive {
   path: string
   displayName: string
@@ -241,6 +275,8 @@ export interface ComicApi {
   getRecentArchives(): Promise<RecentArchive[]>
   removeRecentArchive(path: string): Promise<void>
   clearRecentArchives(): Promise<void>
+  previewVolumeRenames(seriesPath: string): Promise<VolumeRenamePreview[]>
+  applyVolumeRenames(seriesPath: string): Promise<VolumeRenameReport>
   onArchiveCommand(listener: (command: 'open' | 'recent') => void): () => void
   onFileDrop(listener: (paths: string[]) => void): () => void
   onFileDragActive(listener: (active: boolean) => void): () => void

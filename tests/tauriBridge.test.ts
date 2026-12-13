@@ -458,3 +458,20 @@ describe('installTauriBridge updates', () => {
     expect(unlistenSpy).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('installTauriBridge volume renames', () => {
+  it('routes preview and apply through their commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    await bridge().previewVolumeRenames('/comics/Series')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('preview_volume_renames_command', {
+      seriesPath: '/comics/Series'
+    })
+
+    await bridge().applyVolumeRenames('/comics/Series')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('apply_volume_renames_command', {
+      seriesPath: '/comics/Series'
+    })
+  })
+})

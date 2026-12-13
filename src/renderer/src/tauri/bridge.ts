@@ -9,7 +9,9 @@ import type {
   OpenArchiveResponse,
   OpenComicResult,
   RecentArchive,
-  SeriesMetadataUpdate
+  SeriesMetadataUpdate,
+  VolumeRenamePreview,
+  VolumeRenameReport
 } from '@shared/types'
 import type { UpdateStatus } from '@shared/update'
 
@@ -129,6 +131,10 @@ export async function installTauriBridge(): Promise<void> {
     removeRecentArchive: (path: string) =>
       invoke<void>('remove_recent_archive', { path }),
     clearRecentArchives: () => invoke<void>('clear_recent_archives'),
+    previewVolumeRenames: (seriesPath: string) =>
+      invoke<VolumeRenamePreview[]>('preview_volume_renames_command', { seriesPath }),
+    applyVolumeRenames: (seriesPath: string) =>
+      invoke<VolumeRenameReport>('apply_volume_renames_command', { seriesPath }),
     onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) =>
       subscribe('library:changed', listener),
     onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>
