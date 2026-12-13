@@ -4,6 +4,10 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ArchivePageFailure,
   ComicApi,
+  ComicInfoForm,
+  ComicInfoPatch,
+  ComicInfoWritePreview,
+  ComicInfoWriteReport,
   ComicMetadata,
   LibrarySnapshot,
   OpenArchiveResponse,
@@ -138,6 +142,30 @@ export async function installTauriBridge(): Promise<void> {
       invoke<VolumeRenamePreview[]>('preview_volume_renames_command', { seriesPath }),
     applyVolumeRenames: (seriesPath: string) =>
       invoke<VolumeRenameReport>('apply_volume_renames_command', { seriesPath }),
+    readComicInfoForm: (folderPath: string) =>
+      invoke<ComicInfoForm>('read_comic_info_form', { folderPath }),
+    writeComicInfo: (folderPath: string, patch: ComicInfoPatch) =>
+      invoke<ComicInfoWriteReport>('write_comic_info', { folderPath, patch }),
+    previewSeriesComicInfo: (
+      seriesPath: string,
+      patch: ComicInfoPatch,
+      autoNumber: boolean
+    ) =>
+      invoke<ComicInfoWritePreview[]>('preview_series_comic_info', {
+        seriesPath,
+        patch,
+        autoNumber
+      }),
+    writeSeriesComicInfo: (
+      seriesPath: string,
+      patch: ComicInfoPatch,
+      autoNumber: boolean
+    ) =>
+      invoke<ComicInfoWriteReport>('write_series_comic_info', {
+        seriesPath,
+        patch,
+        autoNumber
+      }),
     onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) =>
       subscribe('library:changed', listener),
     onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>

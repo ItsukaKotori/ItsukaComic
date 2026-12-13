@@ -1,5 +1,6 @@
 //! 书库扫描器：发现图片卷与 PDF/EPUB 文档卷、解析卷元数据。
 
+pub mod comic_info_xml;
 pub mod document;
 pub mod images;
 pub mod metadata;

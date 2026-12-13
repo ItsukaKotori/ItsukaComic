@@ -2,6 +2,7 @@
 
 pub mod bookmarks;
 pub mod collation;
+pub mod comic_info;
 pub mod error;
 pub mod first_run;
 pub mod hidden;
@@ -24,6 +25,11 @@ pub use bookmarks::{
     Bookmark, ComicPageState, get_bookmarks, get_page_state, save_progress, toggle_bookmark,
 };
 pub use collation::compare_paths;
+pub use comic_info::{
+    ComicInfoChange, ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest,
+    ComicInfoWriteStatus, apply_series_writes, error_code, preview_series_writes,
+    preview_volume_write, series_write_requests,
+};
 pub use error::LibraryError;
 pub use first_run::{FirstRunReport, LocalStorageMigration, run_first_run};
 pub use hidden::{

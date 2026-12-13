@@ -22,4 +22,7 @@ pub enum LibraryError {
 
     #[error("{0}")]
     Migration(String),
+
+    #[error("{0}")]
+    InvalidInput(String),
 }

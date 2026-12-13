@@ -160,6 +160,81 @@ export interface VolumeRenameReport {
   unchanged: VolumeRenamePreview[]
 }
 
+export type ComicInfoWriteError =
+  | 'invalid-value'
+  | 'invalid-year'
+  | 'invalid-character'
+  | 'malformed-xml'
+  | 'unsupported-encoding'
+  | 'too-large'
+  | 'volume-missing'
+  | 'not-image-volume'
+  | 'write-failed'
+
+export type ComicInfoWriteStatus = 'write' | 'unchanged' | 'error'
+
+/** 写入补丁：null = 保持不变；"" / [] = 删除；其它 = 设为该值。 */
+export interface ComicInfoPatch {
+  title: string | null
+  series: string | null
+  number: string | null
+  count: string | null
+  volume: string | null
+  writer: string | null
+  penciller: string | null
+  publisher: string | null
+  year: string | null
+  summary: string | null
+  genres: string[] | null
+  tags: string[] | null
+  language: string | null
+  status: string | null
+  format: string | null
+}
+
+/** 卷目录下 ComicInfo.xml 的原始字段值。 */
+export interface ComicInfoForm {
+  present: boolean
+  error: ComicInfoWriteError | null
+  title: string
+  series: string
+  number: string
+  count: string
+  volume: string
+  writer: string
+  penciller: string
+  publisher: string
+  year: string
+  summary: string
+  genre: string
+  tags: string
+  language: string
+  status: string
+  format: string
+}
+
+export interface ComicInfoChange {
+  field: string
+  from: string | null
+  to: string | null
+}
+
+export interface ComicInfoWritePreview {
+  folderPath: string
+  folderName: string
+  status: ComicInfoWriteStatus
+  created: boolean
+  changes: ComicInfoChange[]
+  error: ComicInfoWriteError | null
+  message: string | null
+}
+
+export interface ComicInfoWriteReport {
+  written: ComicInfoWritePreview[]
+  unchanged: ComicInfoWritePreview[]
+  failed: ComicInfoWritePreview[]
+}
+
 export interface RecentArchive {
   path: string
   displayName: string
@@ -310,6 +385,18 @@ export interface ComicApi {
   clearRecentArchives(): Promise<void>
   previewVolumeRenames(seriesPath: string): Promise<VolumeRenamePreview[]>
   applyVolumeRenames(seriesPath: string): Promise<VolumeRenameReport>
+  readComicInfoForm(folderPath: string): Promise<ComicInfoForm>
+  writeComicInfo(folderPath: string, patch: ComicInfoPatch): Promise<ComicInfoWriteReport>
+  previewSeriesComicInfo(
+    seriesPath: string,
+    patch: ComicInfoPatch,
+    autoNumber: boolean
+  ): Promise<ComicInfoWritePreview[]>
+  writeSeriesComicInfo(
+    seriesPath: string,
+    patch: ComicInfoPatch,
+    autoNumber: boolean
+  ): Promise<ComicInfoWriteReport>
   onArchiveCommand(listener: (command: 'open' | 'recent') => void): () => void
   onFileDrop(listener: (paths: string[]) => void): () => void
   onFileDragActive(listener: (active: boolean) => void): () => void

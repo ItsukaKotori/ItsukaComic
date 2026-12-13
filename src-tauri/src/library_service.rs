@@ -14,19 +14,23 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 
 use crate::library::{
+    ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest, ComicInfoWriteStatus,
     LibrarySnapshot, VolumeRenameReport, add_watched_folder as db_add_watched_folder, apply_scan,
-    apply_volume_renames, get_setting, get_snapshot,
+    apply_volume_renames, get_setting, get_snapshot, preview_volume_write,
     remove_watched_folder as db_remove_watched_folder, set_setting,
 };
 use crate::paths::resolve_path;
-use crate::scanner::{ScannedComic, rescan_dirs, scan_watched_root};
+use crate::scanner::comic_info_xml::write_comic_info_file;
+use crate::scanner::{ScannedComic, rescan_dirs, scan_comic_folder, scan_watched_root};
 use crate::watcher::WatcherService;
 
 type ChangeListener = Arc<dyn Fn(LibrarySnapshot) + Send + Sync>;
 type ReplySender = mpsc::SyncSender<Result<(), String>>;
 type RenameReplySender = mpsc::SyncSender<Result<VolumeRenameReport, String>>;
+type WriteComicInfoReplySender = mpsc::SyncSender<Result<ComicInfoWriteReport, String>>;
 
 enum ScanJob {
     AddWatchedFolder {
@@ -51,6 +55,10 @@ enum ScanJob {
     RenameVolumes {
         series_path: String,
         reply: RenameReplySender,
+    },
+    WriteComicInfo {
+        requests: Vec<ComicInfoWriteRequest>,
+        reply: WriteComicInfoReplySender,
     },
     #[cfg(test)]
     Custom(Box<dyn FnOnce() + Send + 'static>),
@@ -221,6 +229,27 @@ impl LibraryService {
         self.queue_tx
             .send(ScanJob::RenameVolumes {
                 series_path,
+                reply: reply_tx,
+            })
+            .map_err(|_| "library scan worker stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "library scan worker stopped".to_string())?
+    }
+
+    /// 在扫描工作线程上写入 ComicInfo.xml 并刷新受影响卷的自动元数据，
+    /// 与目录监听触发的重扫串行，避免读到半写入状态。
+    pub fn write_comic_info(
+        &self,
+        requests: Vec<ComicInfoWriteRequest>,
+    ) -> Result<ComicInfoWriteReport, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("library service is shutting down".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.queue_tx
+            .send(ScanJob::WriteComicInfo {
+                requests,
                 reply: reply_tx,
             })
             .map_err(|_| "library scan worker stopped".to_string())?;
@@ -417,6 +446,10 @@ fn run_scan_worker(
                 let result = handle_rename_volumes(&core, &series_path);
                 let _ = reply.send(result);
             }
+            ScanJob::WriteComicInfo { requests, reply } => {
+                let result = handle_write_comic_info(&core, requests);
+                let _ = reply.send(result);
+            }
             #[cfg(test)]
             ScanJob::Custom(task) => task(),
             ScanJob::Shutdown => break,
@@ -450,6 +483,9 @@ fn respond_shutdown(job: ScanJob) {
         ScanJob::RenameVolumes { reply, .. } => {
             let _ = reply.send(Err("library service is shutting down".to_string()));
         }
+        ScanJob::WriteComicInfo { reply, .. } => {
+            let _ = reply.send(Err("library service is shutting down".to_string()));
+        }
         ScanJob::RefreshAll {
             reply: Some(reply), ..
         }
@@ -480,6 +516,106 @@ fn handle_rename_volumes(
         Err(error) => eprintln!("failed to snapshot after volume rename: {error}"),
     }
     Ok(report)
+}
+
+/// 逐卷写入 ComicInfo.xml，然后刷新写过的卷：监控根内的卷走增量重扫，
+/// 监控根外（重新定位过）的卷按数据库里的系列路径显式重扫。
+fn handle_write_comic_info(
+    core: &LibraryCore,
+    requests: Vec<ComicInfoWriteRequest>,
+) -> Result<ComicInfoWriteReport, String> {
+    let mut report = ComicInfoWriteReport {
+        written: Vec::new(),
+        unchanged: Vec::new(),
+        failed: Vec::new(),
+    };
+    let mut written_dirs: Vec<PathBuf> = Vec::new();
+    for request in &requests {
+        let preview = {
+            let conn = core.lock_db();
+            preview_volume_write(&conn, &request.folder_path, &request.patch)
+        };
+        match preview.status {
+            ComicInfoWriteStatus::Error => report.failed.push(preview),
+            ComicInfoWriteStatus::Unchanged => report.unchanged.push(preview),
+            ComicInfoWriteStatus::Write => {
+                let path = Path::new(&request.folder_path);
+                match write_comic_info_file(path, &request.patch) {
+                    Ok(outcome) => {
+                        written_dirs.push(path.to_path_buf());
+                        report.written.push(ComicInfoWritePreview {
+                            created: outcome.created,
+                            ..preview
+                        });
+                    }
+                    Err(error) => report.failed.push(ComicInfoWritePreview {
+                        status: ComicInfoWriteStatus::Error,
+                        error: Some(error),
+                        message: Some(crate::library::comic_info::error_message(error)),
+                        ..preview
+                    }),
+                }
+            }
+        }
+    }
+
+    if !written_dirs.is_empty() {
+        let roots = core.watched_folders()?;
+        let mut inside = Vec::new();
+        let mut outside = Vec::new();
+        for dir in written_dirs {
+            let resolved = resolve_path(&dir.to_string_lossy());
+            let is_inside = roots
+                .iter()
+                .any(|root| is_inside_or_equal(&resolved, &resolve_path(&root.to_string_lossy())));
+            if is_inside {
+                inside.push(dir);
+            } else {
+                outside.push(dir);
+            }
+        }
+        handle_scan_paths(core, &inside)?;
+        refresh_explicit_volumes(core, &outside)?;
+    }
+    Ok(report)
+}
+
+/// 重扫监控根之外的卷：沿用数据库里的 `series_path`，避免把卷目录当成新的系列根。
+fn refresh_explicit_volumes(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), String> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let mut scanned: Vec<ScannedComic> = Vec::new();
+    {
+        let conn = core.lock_db();
+        for dir in dirs {
+            let series_path: Option<String> = conn
+                .query_row(
+                    "SELECT series_path FROM comics WHERE folder_path = ?1",
+                    [dir.to_string_lossy().into_owned()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            let Some(series_path) = series_path else {
+                continue;
+            };
+            if let Some(mut comic) = scan_comic_folder(dir) {
+                comic.series_path = PathBuf::from(series_path);
+                scanned.push(comic);
+            }
+        }
+    }
+    if scanned.is_empty() {
+        return Ok(());
+    }
+    let snapshot = {
+        let mut conn = core.lock_db();
+        apply_scan(&mut conn, &scanned, &[]).map_err(|error| error.to_string())?;
+        get_snapshot(&conn).map_err(|error| error.to_string())?
+    };
+    core.emit_change(snapshot);
+    Ok(())
 }
 
 fn handle_sync_watcher(

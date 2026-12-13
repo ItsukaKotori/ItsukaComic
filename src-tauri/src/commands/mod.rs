@@ -1,6 +1,7 @@
 //! 暴露给前端的 Tauri 命令。
 
 pub mod archive;
+pub mod comic_info;
 pub mod interactions;
 pub mod library;
 pub mod pages;

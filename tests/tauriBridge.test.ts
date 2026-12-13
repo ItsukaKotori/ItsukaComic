@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { ComicApi, LibrarySnapshot } from '@shared/types'
+import type { ComicApi, ComicInfoPatch, LibrarySnapshot } from '@shared/types'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -472,6 +472,55 @@ describe('installTauriBridge volume renames', () => {
     await bridge().applyVolumeRenames('/comics/Series')
     expect(mocks.invoke).toHaveBeenLastCalledWith('apply_volume_renames_command', {
       seriesPath: '/comics/Series'
+    })
+  })
+})
+
+describe('installTauriBridge comic info editing', () => {
+  it('routes the form, single write and series write commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    await bridge().readComicInfoForm('/comics/Series/Vol 1')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('read_comic_info_form', {
+      folderPath: '/comics/Series/Vol 1'
+    })
+
+    const patch: ComicInfoPatch = {
+      title: 'New',
+      series: null,
+      number: null,
+      count: null,
+      volume: null,
+      writer: null,
+      penciller: null,
+      publisher: null,
+      year: null,
+      summary: null,
+      genres: null,
+      tags: ['a'],
+      language: null,
+      status: null,
+      format: null
+    }
+    await bridge().writeComicInfo('/comics/Series/Vol 1', patch)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('write_comic_info', {
+      folderPath: '/comics/Series/Vol 1',
+      patch
+    })
+
+    await bridge().previewSeriesComicInfo('/comics/Series', patch, true)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('preview_series_comic_info', {
+      seriesPath: '/comics/Series',
+      patch,
+      autoNumber: true
+    })
+
+    await bridge().writeSeriesComicInfo('/comics/Series', patch, false)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('write_series_comic_info', {
+      seriesPath: '/comics/Series',
+      patch,
+      autoNumber: false
     })
   })
 })

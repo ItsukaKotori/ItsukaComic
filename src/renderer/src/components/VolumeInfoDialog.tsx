@@ -1,9 +1,39 @@
 import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { VolumeInfo } from '@shared/types'
+import type { ComicInfoForm, VolumeInfo } from '@shared/types'
+import {
+  buildComicInfoPatch,
+  patchIsEmpty,
+  pickSingleWrite,
+  previewErrorText,
+  writeErrorText,
+  yearError,
+  type ComicInfoFormValues
+} from '@shared/comicInfoEdit'
 import { api } from '../api'
+import { ComicInfoFieldsForm } from './ComicInfoFieldsForm'
 import { Button } from './ui/Button'
+
+function formValues(form: ComicInfoForm): ComicInfoFormValues {
+  return {
+    title: form.title,
+    series: form.series,
+    number: form.number,
+    count: form.count,
+    volume: form.volume,
+    writer: form.writer,
+    penciller: form.penciller,
+    publisher: form.publisher,
+    year: form.year,
+    summary: form.summary,
+    genre: form.genre,
+    tags: form.tags,
+    language: form.language,
+    status: form.status,
+    format: form.format
+  }
+}
 
 function Field(props: { label: string; value: string | null | undefined }) {
   if (!props.value) return null
@@ -24,6 +54,12 @@ export function VolumeInfoDialog(props: {
   const [info, setInfo] = useState<VolumeInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [initialForm, setInitialForm] = useState<ComicInfoFormValues | null>(null)
+  const [form, setForm] = useState<ComicInfoFormValues | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -46,6 +82,65 @@ export function VolumeInfoDialog(props: {
     }
   }, [folderPath])
 
+  async function startEditing(): Promise<void> {
+    setFormError(null)
+    setNotice(null)
+    try {
+      const values = await api.readComicInfoForm(folderPath)
+      if (values.error) {
+        setFormError(writeErrorText(values.error))
+        return
+      }
+      const next = formValues(values)
+      setInitialForm(next)
+      setForm(next)
+      setEditing(true)
+    } catch {
+      setFormError('无法读取 ComicInfo.xml。')
+    }
+  }
+
+  function cancelEditing(): void {
+    setEditing(false)
+    setForm(null)
+    setInitialForm(null)
+    setFormError(null)
+  }
+
+  async function save(): Promise<void> {
+    if (!form || !initialForm || saving) return
+    const yearMessage = yearError(form.year)
+    if (yearMessage) {
+      setFormError(yearMessage)
+      return
+    }
+    const patch = buildComicInfoPatch(initialForm, form)
+    if (patchIsEmpty(patch)) {
+      setFormError('没有需要写入的改动。')
+      return
+    }
+    setSaving(true)
+    setFormError(null)
+    try {
+      const report = await api.writeComicInfo(folderPath, patch)
+      const result = pickSingleWrite(report)
+      if (!result || result.status === 'error') {
+        setFormError(result ? previewErrorText(result) : '写入失败。')
+        return
+      }
+      const next = await api.getVolumeInfo(folderPath)
+      setInfo(next)
+      setEditing(false)
+      setForm(null)
+      setInitialForm(null)
+      setNotice(result.status === 'unchanged' ? '没有需要写入的改动。' : '已写入 ComicInfo.xml。')
+    } catch {
+      setFormError('写入失败，请重试。')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const number =
     info && (info.number || info.count || info.volume)
       ? [
@@ -57,6 +152,7 @@ export function VolumeInfoDialog(props: {
           .join(' · ')
       : null
   const disabled = Boolean(info?.isMissing || info?.issue)
+  const editable = info?.kind === 'images' && !disabled
   const readLabel = info?.isFinished
     ? '重读这一卷'
     : info && info.progress > 0
@@ -93,7 +189,16 @@ export function VolumeInfoDialog(props: {
           </div>
 
           <div className="mt-5 min-h-0 flex-1 overflow-y-auto border-t border-line pt-4">
-            {loading ? (
+            {editing && form ? (
+              <div className="space-y-3">
+                <ComicInfoFieldsForm values={form} onChange={setForm} mode="single" />
+                {formError && (
+                  <p role="alert" className="rounded-[3px] border border-tea/35 bg-tea/10 px-3 py-2 text-[10.5px] text-tea">
+                    {formError}
+                  </p>
+                )}
+              </div>
+            ) : loading ? (
               <p className="py-10 text-center text-[12px] text-muted">正在读取卷信息…</p>
             ) : error ? (
               <p role="alert" className="py-10 text-center text-[12px] text-tea">
@@ -182,15 +287,38 @@ export function VolumeInfoDialog(props: {
             ) : null}
           </div>
 
-          <div className="mt-4 flex justify-end gap-2 border-t border-line pt-4">
-            <Button variant="ghost" onClick={onClose}>
-              关闭
-            </Button>
-            {!disabled && (
-              <Button variant="ink" onClick={() => onRead(folderPath)}>
-                {readLabel}
-              </Button>
-            )}
+          <div className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-4">
+            <span role="status" className="min-w-0 truncate text-[10px] text-muted">
+              {notice ?? (editing ? '只写入改动过的字段，其它元素原样保留。' : '')}
+            </span>
+            <div className="flex flex-none items-center gap-2">
+              {editing ? (
+                <>
+                  <Button variant="ghost" onClick={cancelEditing} disabled={saving}>
+                    取消
+                  </Button>
+                  <Button variant="ink" onClick={() => void save()} disabled={saving}>
+                    {saving ? '保存中…' : '保存'}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button variant="ghost" onClick={onClose}>
+                    关闭
+                  </Button>
+                  {editable && (
+                    <Button variant="ghost" onClick={() => void startEditing()}>
+                      编辑
+                    </Button>
+                  )}
+                  {!disabled && (
+                    <Button variant="ink" onClick={() => onRead(folderPath)}>
+                      {readLabel}
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

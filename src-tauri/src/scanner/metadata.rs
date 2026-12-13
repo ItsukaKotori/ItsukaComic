@@ -258,7 +258,7 @@ fn set_first(target: &mut Option<String>, text: &str, has_child_elements: bool) 
     }
 }
 
-fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
+pub(crate) fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_comments = true;
 

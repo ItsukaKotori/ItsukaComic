@@ -10,6 +10,7 @@ import { api } from '../api'
 import { cn } from '../lib/cn'
 import { Button } from './ui/Button'
 import { TagInput, type TagInputHandle } from './TagInput'
+import { ComicInfoBatchDialog } from './ComicInfoBatchDialog'
 import { VolumeRenameDialog } from './VolumeRenameDialog'
 
 const YEAR_MIN = 1900
@@ -44,6 +45,7 @@ export function MetadataDialog(props: {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
   const tagInputRef = useRef<TagInputHandle>(null)
 
   useEffect(() => {
@@ -352,7 +354,7 @@ export function MetadataDialog(props: {
               </div>
 
               <div className="rounded-[3px] border border-line bg-paper/70 px-3 py-2.5">
-                <div className="text-[10px] tracking-[.12em] text-muted">卷目录</div>
+                <div className="text-[10px] tracking-[.12em] text-muted">卷目录与 ComicInfo</div>
                 <p className="mt-1 text-[10px] leading-[1.7] text-muted">
                   按每卷 ComicInfo.xml 的 &lt;Title&gt; 重命名；缺少 Title 或目录名冲突的卷会报错。
                 </p>
@@ -362,6 +364,16 @@ export function MetadataDialog(props: {
                   onClick={() => setRenameOpen(true)}
                 >
                   全部卷按 ComicInfo 重命名…
+                </Button>
+                <p className="mt-1.5 text-[10px] leading-[1.7] text-muted">
+                  也可以把系列名、作者、出版社、年份等字段一次写进每卷的 ComicInfo.xml。
+                </p>
+                <Button
+                  variant="ghost"
+                  className="mt-1 h-8 px-0 text-[10.5px] text-tea hover:bg-transparent hover:text-tea-hi"
+                  onClick={() => setBatchOpen(true)}
+                >
+                  把元数据写入全部卷…
                 </Button>
               </div>
 
@@ -388,6 +400,12 @@ export function MetadataDialog(props: {
             <VolumeRenameDialog
               seriesPath={series.seriesPath}
               onClose={() => setRenameOpen(false)}
+            />
+          )}
+          {batchOpen && (
+            <ComicInfoBatchDialog
+              seriesPath={series.seriesPath}
+              onClose={() => setBatchOpen(false)}
             />
           )}
         </Dialog.Content>

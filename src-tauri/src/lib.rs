@@ -195,6 +195,10 @@ fn run_app(state: AppState) {
             commands::update::set_auto_check_updates,
             commands::update::open_update_release,
             commands::update::show_downloaded_update,
+            commands::comic_info::read_comic_info_form,
+            commands::comic_info::write_comic_info,
+            commands::comic_info::preview_series_comic_info,
+            commands::comic_info::write_series_comic_info,
             commands::volumes::get_volume_info,
             commands::volumes::preview_volume_renames_command,
             commands::volumes::apply_volume_renames_command
