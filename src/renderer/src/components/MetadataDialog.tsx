@@ -10,6 +10,7 @@ import { api } from '../api'
 import { cn } from '../lib/cn'
 import { Button } from './ui/Button'
 import { TagInput, type TagInputHandle } from './TagInput'
+import { VolumeRenameDialog } from './VolumeRenameDialog'
 
 const YEAR_MIN = 1900
 const YEAR_MAX = 2100
@@ -42,6 +43,7 @@ export function MetadataDialog(props: {
   const [yearError, setYearError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
   const tagInputRef = useRef<TagInputHandle>(null)
 
   useEffect(() => {
@@ -349,6 +351,20 @@ export function MetadataDialog(props: {
                 )}
               </div>
 
+              <div className="rounded-[3px] border border-line bg-paper/70 px-3 py-2.5">
+                <div className="text-[10px] tracking-[.12em] text-muted">卷目录</div>
+                <p className="mt-1 text-[10px] leading-[1.7] text-muted">
+                  按每卷 ComicInfo.xml 的 &lt;Title&gt; 重命名；缺少 Title 或目录名冲突的卷会报错。
+                </p>
+                <Button
+                  variant="ghost"
+                  className="mt-1.5 h-8 px-0 text-[10.5px] text-tea hover:bg-transparent hover:text-tea-hi"
+                  onClick={() => setRenameOpen(true)}
+                >
+                  全部卷按 ComicInfo 重命名…
+                </Button>
+              </div>
+
               {saveError && (
                 <p
                   role="alert"
@@ -368,6 +384,12 @@ export function MetadataDialog(props: {
               </div>
             </form>
           ) : null}
+          {renameOpen && (
+            <VolumeRenameDialog
+              seriesPath={series.seriesPath}
+              onClose={() => setRenameOpen(false)}
+            />
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
