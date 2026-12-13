@@ -17,6 +17,7 @@ import {
   issueDisplayLabel,
   seriesDisplayTitle,
   volumeDisplayTitle,
+  volumeFolderName,
   volumeKindLabel
 } from '@shared/comicMeta'
 import { api } from '../api'
@@ -286,8 +287,14 @@ export function SeriesVolumesDialog({
                         <div className="truncate font-display text-[13px] font-semibold tracking-[.03em] text-ink">
                           {volumeDisplayTitle(volume, index)}
                         </div>
-                        <div className="mt-0.5 text-[9.5px] text-muted">
-                          {volumeStatus(volume)}
+                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[9.5px] text-muted">
+                          <span className="flex-none">{volumeStatus(volume)}</span>
+                          <span
+                            className="truncate font-mono text-[9px] text-muted/75"
+                            title={volume.folderPath}
+                          >
+                            {volumeFolderName(volume.folderPath)}
+                          </span>
                         </div>
                       </div>
                       <button
@@ -392,6 +399,12 @@ export function SeriesVolumesDialog({
                         {volumeKindLabel(selected.kind)}
                       </span>
                     )}
+                    <span
+                      className="max-w-[220px] truncate font-mono text-[9.5px] tracking-[.04em] text-muted"
+                      title={selected.folderPath}
+                    >
+                      {volumeFolderName(selected.folderPath)}
+                    </span>
                     <span className="font-mono text-[9.5px] tracking-[.06em] text-muted">
                       {selectedIndex + 1} / {series.volumes.length}
                     </span>

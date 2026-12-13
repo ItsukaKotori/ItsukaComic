@@ -30,6 +30,7 @@ import type { HiddenPage } from '@shared/hiddenPages'
 import { isDocRef } from '@shared/pageRef'
 import { saveReaderProgress } from '@shared/readerPersistence'
 import { api, comicUrl } from '../api'
+import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
 import { ReaderPage } from './ReaderPage'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
@@ -1246,6 +1247,7 @@ export function ReaderView(props: {
                   : mode === 'page'
                     ? '单页 · 每划一下翻一页'
                     : `双页 · ${direction === 'rtl' ? '右开本' : '左开本'}`}
+                {` · ${volumeFolderName(detail.folderPath)}`}
               </span>
             </span>
 

@@ -13,7 +13,8 @@ import {
   seriesDisplayAuthor,
   seriesDisplayTitle,
   seriesKindLabel,
-  volumeDisplayTitle
+  volumeDisplayTitle,
+  volumeFolderName
 } from '@shared/comicMeta'
 import { useImageFallback } from '../lib/useImageFallback'
 import { cn } from '../lib/cn'
@@ -167,6 +168,14 @@ export function SeriesCard({
       >
         {title}
       </button>
+      {target && (
+        <div
+          className="mt-1 max-w-[230px] truncate font-mono text-[9px] tracking-[.04em] text-muted/80"
+          title={target.volume.folderPath}
+        >
+          {volumeFolderName(target.volume.folderPath)}
+        </div>
+      )}
       <div className="mt-1 flex w-full max-w-[240px] items-center justify-center gap-1.5 text-[10.5px] text-muted">
         {kindLabel && (
           <span className="flex-none rounded-[2px] border border-line px-1 py-0.5 font-mono text-[8px] leading-none tracking-[.06em]">

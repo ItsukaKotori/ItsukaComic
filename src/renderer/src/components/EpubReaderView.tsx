@@ -14,6 +14,7 @@ import {
 import type { Bookmark, OpenComicResult } from '@shared/types'
 import { bookmarkDisplayLabel } from '@shared/comicMeta'
 import { api } from '../api'
+import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 
@@ -559,7 +560,7 @@ export function EpubReaderView(props: {
           </span>
           <span className="truncate text-[10px] text-[#B7AA96]">
             {detail.author ? `${detail.author} · ` : ''}
-            {typeLabel} · {percent}%
+            {typeLabel} · {percent}% · {volumeFolderName(detail.folderPath)}
           </span>
         </span>
 
