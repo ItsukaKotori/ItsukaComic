@@ -75,3 +75,33 @@ fn returns_comic_info_details_and_database_state() {
     assert_eq!(info.last_page_index, 1);
     assert_eq!(info.progress, 0.5);
 }
+
+#[test]
+fn falls_back_to_series_auto_author_and_year_without_comic_info() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    let folder = series.join("Vol 1");
+    fs::create_dir_all(&folder).unwrap();
+    conn.execute(
+        "INSERT INTO series(series_path, title, author, author_auto, year, year_auto, tags_manual)
+         VALUES (?1, '系列', '', '自动作者', NULL, 2021, 0)",
+        params![series.to_string_lossy()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO comics(folder_path, series_path, title, custom_title, author, kind,
+                            page_count, last_page_index, progress, is_finished, added_at,
+                            sort_order, is_missing)
+         VALUES (?1, ?2, 'Vol 1', NULL, '', 'images', 2, 0, 0.0, 0,
+                 '2026-01-01', 0, 0)",
+        params![folder.to_string_lossy(), series.to_string_lossy()],
+    )
+    .unwrap();
+
+    let info = get_volume_info(&conn, &folder.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert!(!info.comic_info_present);
+    assert_eq!(info.writer, "自动作者");
+    assert_eq!(info.year, Some(2021));
+}

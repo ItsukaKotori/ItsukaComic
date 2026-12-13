@@ -58,7 +58,9 @@ struct Row {
     series_title: Option<String>,
     series_custom_title: Option<String>,
     series_author: String,
+    series_author_auto: String,
     series_year: Option<i64>,
+    series_year_auto: Option<i64>,
 }
 
 fn display(value: Option<&str>, fallback: &str) -> String {
@@ -83,7 +85,9 @@ pub fn get_volume_info(
         .query_row(
             "SELECT c.folder_path, c.series_path, c.title, c.custom_title, c.kind,
                     c.page_count, c.last_page_index, c.progress, c.is_finished,
-                    c.is_missing, c.issue, s.title, s.custom_title, s.author, s.year
+                    c.is_missing, c.issue, s.title, s.custom_title,
+                    COALESCE(s.author, ''), COALESCE(s.author_auto, ''),
+                    s.year, s.year_auto
              FROM comics c
              LEFT JOIN series s ON s.series_path = c.series_path
              WHERE c.folder_path = ?1",
@@ -104,7 +108,9 @@ pub fn get_volume_info(
                     series_title: row.get(11)?,
                     series_custom_title: row.get(12)?,
                     series_author: row.get(13)?,
-                    series_year: row.get(14)?,
+                    series_author_auto: row.get(14)?,
+                    series_year: row.get(15)?,
+                    series_year_auto: row.get(16)?,
                 })
             },
         )
@@ -116,6 +122,12 @@ pub fn get_volume_info(
         row.series_custom_title.as_deref(),
         row.series_title.as_deref().unwrap_or(&row.series_path),
     );
+    let series_author = if row.series_author.trim().is_empty() {
+        row.series_author_auto
+    } else {
+        row.series_author
+    };
+    let series_year = row.series_year.or(row.series_year_auto);
     let folder_name = folder_name(path);
 
     let mut info = VolumeInfo {
@@ -137,10 +149,10 @@ pub fn get_volume_info(
         number: None,
         count: None,
         volume: None,
-        writer: row.series_author.clone(),
+        writer: series_author.clone(),
         penciller: None,
         publisher: None,
-        year: row.series_year,
+        year: series_year,
         summary: None,
         genres: Vec::new(),
         tags: Vec::new(),
@@ -159,13 +171,13 @@ pub fn get_volume_info(
             info.count = comic.count;
             info.volume = comic.volume;
             info.writer = if comic.metadata.author.trim().is_empty() {
-                row.series_author
+                series_author
             } else {
                 comic.metadata.author
             };
             info.penciller = comic.penciller;
             info.publisher = comic.publisher;
-            info.year = comic.metadata.year.or(row.series_year);
+            info.year = comic.metadata.year.or(series_year);
             info.summary = comic.summary;
             info.genres = comic.genres;
             info.tags = comic.tags;
@@ -176,11 +188,11 @@ pub fn get_volume_info(
         }
     } else if let Some(scanned) = scan_volume_path(path) {
         info.writer = if scanned.metadata.author.trim().is_empty() {
-            row.series_author
+            series_author
         } else {
             scanned.metadata.author
         };
-        info.year = scanned.metadata.year.or(row.series_year);
+        info.year = scanned.metadata.year.or(series_year);
         info.tags = scanned.metadata.tags;
         info.format = Some(row.kind.to_uppercase());
     }
