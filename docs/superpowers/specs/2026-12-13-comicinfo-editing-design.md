@@ -58,13 +58,15 @@
 
 - 文件写入：在卷目录内写 `ComicInfo.xml.<uuid>.tmp`，`fs::rename` 覆盖目标；任何一步失败都删除临时文件并返回 `write-failed`，原文件不变。
 - 文件名沿用现有大小写不敏感匹配；新建时用 `ComicInfo.xml`。
-- 写入作为扫描工作线程上的一个串行 job 执行（与目录监听触发的重扫互斥），流程：逐卷写文件 → 对写过的卷目录做一次增量重扫（等价于监听到文件变化）→ 推送书库快照。
+- 写入作为扫描工作线程上的一个串行 job 执行（与目录监听触发的重扫互斥），流程：逐卷写文件 → 刷新写过的卷 → 推送书库快照。
+- 监控根内的卷走增量重扫（等价于监听到文件变化）；监控根之外的卷（曾重新定位到别处）按数据库里的 `series_path` 显式重扫，避免把卷目录当成新的系列根。
 - 重扫只更新 `year_auto` / `author_auto` / 自动标签并重算系列自动元数据；手动值不动。
 - 监听器随后收到的同一路径事件是幂等的空操作。
 
 ## 命令与契约
 
-- `write_comic_info(folderPath, patch)` → 单卷结果。
+- `read_comic_info_form(folderPath)` → 表单原值（`present` / `error` + 15 个文本字段）。
+- `write_comic_info(folderPath, patch)` → 单卷结果（report 里只有一条）。
 - `preview_series_comic_info(seriesPath, patch, autoNumber)` → 每卷预览（改动字段列表 / 无需修改 / 错误）。
 - `write_series_comic_info(seriesPath, patch, autoNumber)` → 报告（成功 / 无需修改 / 失败三组）。
 - 批量范围：该系列 `kind = 'images'` 的卷，按 `sort_order` 排序；目录缺失 → `volume-missing`；非图片卷不参与。
@@ -78,6 +80,7 @@
 ### 卷信息弹窗
 
 - 图片卷弹窗底部增加「编辑」；PDF/EPUB 不显示。
+- 进入编辑模式时通过 `read_comic_info_form` 读取**文件原值**（未经规范化/回退；多出的同名元素以逗号连接；带子元素的简介显示为空），文件缺失时表单为空；文件无法解析或非 UTF-8 时显示原因且不进入编辑。
 - 编辑模式：两列表单（标题/系列通栏；编号/总数/卷号；作者/作画；出版社/年份；语言/状态/格式；类型/标签逗号文本；简介多行），底部「取消 / 保存」。
 - 状态下拉：未设置、Unknown、Ongoing、Completed、Hiatus、Cancelled。
 - 保存成功回到查看模式并刷新；失败在弹窗内显示原因，不离开编辑模式。
