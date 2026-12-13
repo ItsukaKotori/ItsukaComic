@@ -7,8 +7,8 @@ use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 use itsuka_comic_lib::library::{
-    ComicInfoWriteRequest, ComicInfoWriteStatus, apply_series_writes, open_library,
-    preview_series_writes, preview_volume_write,
+    ComicInfoWriteRequest, ComicInfoWriteStatus, image_volumes, open_library,
+    preview_series_writes, preview_volume_write, series_write_requests,
 };
 use itsuka_comic_lib::library_service::LibraryService;
 use itsuka_comic_lib::scanner::comic_info_xml::{ComicInfoPatch, ComicInfoWriteError};
@@ -203,9 +203,9 @@ fn batch_preview_numbers_volumes_and_skips_pdf() {
     add_volume(&conn, &series, "c", 2, "images", None);
     add_volume(&conn, &series, "d.pdf", 3, "pdf", None);
 
+    let volumes = image_volumes(&conn, &series.to_string_lossy()).unwrap();
     let previews = preview_series_writes(
-        &conn,
-        &series.to_string_lossy(),
+        &volumes,
         &ComicInfoPatch {
             series: Some("S".into()),
             writer: Some("W".into()),
@@ -237,25 +237,33 @@ fn batch_preview_numbers_volumes_and_skips_pdf() {
     );
 }
 
+fn apply_series(
+    service: &LibraryService,
+    series: &Path,
+    patch: &ComicInfoPatch,
+    auto_number: bool,
+) -> itsuka_comic_lib::library::ComicInfoWriteReport {
+    let requests = {
+        let conn = service.lock();
+        series_write_requests(&conn, &series.to_string_lossy(), patch, auto_number).unwrap()
+    };
+    service.write_comic_info(requests).unwrap()
+}
+
 #[test]
 fn batch_apply_writes_all_and_reports() {
     let (dir, conn) = database();
     let series = dir.path().join("Series");
     let a = add_volume(&conn, &series, "a", 0, "images", None);
     let b = add_volume(&conn, &series, "b", 1, "images", None);
+    let service = LibraryService::new(conn);
 
-    let report = apply_series_writes(
-        &conn,
-        &series.to_string_lossy(),
-        &ComicInfoPatch {
-            series: Some("S".into()),
-            year: Some("2017".into()),
-            ..ComicInfoPatch::default()
-        },
-        false,
-    )
-    .unwrap();
-
+    let patch = ComicInfoPatch {
+        series: Some("S".into()),
+        year: Some("2017".into()),
+        ..ComicInfoPatch::default()
+    };
+    let report = apply_series(&service, &series, &patch, false);
     assert_eq!(report.written.len(), 2);
     assert!(report.failed.is_empty());
     for folder in [&a, &b] {
@@ -264,17 +272,7 @@ fn batch_apply_writes_all_and_reports() {
         assert!(xml.contains("<Year>2017</Year>"), "{xml}");
     }
 
-    let again = apply_series_writes(
-        &conn,
-        &series.to_string_lossy(),
-        &ComicInfoPatch {
-            series: Some("S".into()),
-            year: Some("2017".into()),
-            ..ComicInfoPatch::default()
-        },
-        false,
-    )
-    .unwrap();
+    let again = apply_series(&service, &series, &patch, false);
     assert!(again.written.is_empty());
     assert_eq!(again.unchanged.len(), 2);
 }
@@ -287,17 +285,17 @@ fn batch_apply_continues_after_a_failure() {
     let broken = add_volume(&conn, &series, "b", 1, "images", None);
     fs::write(broken.join("ComicInfo.xml"), "<ComicInfo>").unwrap();
     add_volume(&conn, &series, "c", 2, "images", None);
+    let service = LibraryService::new(conn);
 
-    let report = apply_series_writes(
-        &conn,
-        &series.to_string_lossy(),
+    let report = apply_series(
+        &service,
+        &series,
         &ComicInfoPatch {
             series: Some("S".into()),
             ..ComicInfoPatch::default()
         },
         false,
-    )
-    .unwrap();
+    );
 
     assert_eq!(report.written.len(), 2);
     assert_eq!(report.failed.len(), 1);
@@ -317,7 +315,7 @@ fn batch_apply_rejects_invalid_year() {
     let (dir, conn) = database();
     let series = dir.path().join("Series");
     add_volume(&conn, &series, "a", 0, "images", None);
-    let error = apply_series_writes(
+    let error = series_write_requests(
         &conn,
         &series.to_string_lossy(),
         &ComicInfoPatch {
@@ -328,6 +326,126 @@ fn batch_apply_rejects_invalid_year() {
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "invalid-year");
+}
+
+#[test]
+fn preview_marks_whitespace_only_differences_as_write() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    let folder = add_volume(
+        &conn,
+        &series,
+        "vol",
+        0,
+        "images",
+        Some("<ComicInfo><Tags> a </Tags></ComicInfo>"),
+    );
+    let preview = preview_volume_write(
+        &conn,
+        &folder.to_string_lossy(),
+        &ComicInfoPatch {
+            tags: Some(vec!["a".into()]),
+            ..ComicInfoPatch::default()
+        },
+    );
+    assert_eq!(preview.status, ComicInfoWriteStatus::Write);
+    assert!(preview.changes.is_empty());
+}
+
+#[test]
+fn batch_apply_keeps_manual_series_metadata() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    add_volume(&conn, &series, "vol", 0, "images", None);
+    conn.execute(
+        "INSERT INTO series(series_path, title, author, author_auto, year, year_auto, tags_manual)
+         VALUES (?1, 'Series', '手动作者', '旧自动作者', 2000, 1999, 0)",
+        params![series.to_string_lossy()],
+    )
+    .unwrap();
+    let service = LibraryService::new(conn);
+
+    let report = apply_series(
+        &service,
+        &series,
+        &ComicInfoPatch {
+            writer: Some("新自动作者".into()),
+            year: Some("2019".into()),
+            ..ComicInfoPatch::default()
+        },
+        false,
+    );
+    assert_eq!(report.written.len(), 1);
+
+    let (author, year, author_auto, year_auto): (String, i64, String, i64) = service
+        .lock()
+        .query_row(
+            "SELECT author, year, author_auto, year_auto FROM series WHERE series_path = ?1",
+            params![series.to_string_lossy()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(author, "手动作者");
+    assert_eq!(year, 2000);
+    assert_eq!(author_auto, "新自动作者");
+    assert_eq!(year_auto, 2019);
+}
+
+#[test]
+fn write_job_refreshes_relinked_volume_inside_watched_root() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    add_volume(&conn, &series, "inside", 0, "images", None);
+    let relinked = dir.path().join("elsewhere").join("vol");
+    fs::create_dir_all(&relinked).unwrap();
+    fs::write(relinked.join("001.webp"), b"1").unwrap();
+    conn.execute(
+        "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                            last_page_index, progress, is_finished, added_at, sort_order, is_missing)
+         VALUES (?1, ?2, 'vol', '', 'images', 1, 0, 0, 0,
+                 '2026-01-01T00:00:00.000Z', 1, 0)",
+        params![relinked.to_string_lossy(), series.to_string_lossy()],
+    )
+    .unwrap();
+    let service = LibraryService::new(conn);
+    service
+        .add_watched_folder(dir.path().to_path_buf())
+        .unwrap();
+    let series_count_before: i64 = service
+        .lock()
+        .query_row("SELECT COUNT(*) FROM series", [], |row| row.get(0))
+        .unwrap();
+
+    let report = service
+        .write_comic_info(vec![ComicInfoWriteRequest {
+            folder_path: relinked.to_string_lossy().into_owned(),
+            patch: ComicInfoPatch {
+                series: Some("S".into()),
+                writer: Some("W".into()),
+                year: Some("2019".into()),
+                ..ComicInfoPatch::default()
+            },
+        }])
+        .unwrap();
+    assert_eq!(report.written.len(), 1);
+
+    let conn = service.lock();
+    let series_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM series", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        series_count, series_count_before,
+        "write adds no series row"
+    );
+    let (author_auto, year_auto): (String, i64) = conn
+        .query_row(
+            "SELECT author_auto, year_auto FROM series WHERE series_path = ?1",
+            params![series.to_string_lossy()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(author_auto, "W");
+    assert_eq!(year_auto, 2019);
 }
 
 #[test]

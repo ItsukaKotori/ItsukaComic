@@ -27,7 +27,7 @@ pub use bookmarks::{
 pub use collation::compare_paths;
 pub use comic_info::{
     ComicInfoChange, ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest,
-    ComicInfoWriteStatus, apply_series_writes, error_code, preview_series_writes,
+    ComicInfoWriteStatus, error_code, image_volumes, preview_image_volume, preview_series_writes,
     preview_volume_write, series_write_requests,
 };
 pub use error::LibraryError;

@@ -206,6 +206,14 @@ export function VolumeInfoDialog(props: {
               </p>
             ) : info ? (
               <div className="space-y-4">
+                {formError && (
+                  <p
+                    role="alert"
+                    className="rounded-[3px] border border-tea/35 bg-tea/10 px-3 py-2 text-[10.5px] text-tea"
+                  >
+                    {formError}
+                  </p>
+                )}
                 <dl className="grid grid-cols-2 gap-x-6 gap-y-3">
                   <Field label="系列" value={info.series} />
                   <Field label="编号" value={number} />
@@ -297,7 +305,17 @@ export function VolumeInfoDialog(props: {
                   <Button variant="ghost" onClick={cancelEditing} disabled={saving}>
                     取消
                   </Button>
-                  <Button variant="ink" onClick={() => void save()} disabled={saving}>
+                  <Button
+                    variant="ink"
+                    onClick={() => void save()}
+                    disabled={
+                      saving ||
+                      !form ||
+                      !initialForm ||
+                      patchIsEmpty(buildComicInfoPatch(initialForm, form)) ||
+                      Boolean(yearError(form.year))
+                    }
+                  >
                     {saving ? '保存中…' : '保存'}
                   </Button>
                 </>

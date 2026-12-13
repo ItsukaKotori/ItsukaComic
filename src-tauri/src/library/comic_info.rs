@@ -10,7 +10,7 @@ pub use crate::scanner::comic_info_xml::ComicInfoWriteStatus;
 
 use crate::scanner::comic_info_xml::{
     ComicInfoPatch, ComicInfoWriteError, check_comic_info_xml, find_comic_info_file,
-    write_comic_info_file,
+    patch_comic_info_xml,
 };
 use crate::scanner::metadata::{ComicInfo, parse_comic_info_xml};
 
@@ -40,19 +40,6 @@ pub struct ComicInfoWriteReport {
     pub written: Vec<ComicInfoWritePreview>,
     pub unchanged: Vec<ComicInfoWritePreview>,
     pub failed: Vec<ComicInfoWritePreview>,
-}
-
-impl ComicInfoWriteReport {
-    /// 单卷请求的结果：成功/无需修改/失败里的那一条。
-    pub fn into_single(mut self) -> Option<ComicInfoWritePreview> {
-        if let Some(item) = self.written.pop() {
-            return Some(item);
-        }
-        if let Some(item) = self.unchanged.pop() {
-            return Some(item);
-        }
-        self.failed.pop()
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -145,19 +132,23 @@ pub fn preview_volume_write(
     folder_path: &str,
     patch: &ComicInfoPatch,
 ) -> ComicInfoWritePreview {
-    if let Err(error) = patch.validate() {
-        return error_preview(folder_path, error, None);
-    }
-
-    let kind: Option<String> = conn
+    let kind: Option<String> = match conn
         .query_row(
             "SELECT kind FROM comics WHERE folder_path = ?1",
             params![folder_path],
             |row| row.get(0),
         )
         .optional()
-        .ok()
-        .flatten();
+    {
+        Ok(kind) => kind,
+        Err(error) => {
+            return error_preview(
+                folder_path,
+                ComicInfoWriteError::WriteFailed,
+                Some(format!("无法查询卷状态：{error}")),
+            );
+        }
+    };
     let Some(kind) = kind else {
         return error_preview(
             folder_path,
@@ -168,12 +159,61 @@ pub fn preview_volume_write(
     if kind != "images" {
         return error_preview(folder_path, ComicInfoWriteError::NotImageVolume, None);
     }
+    preview_image_volume(folder_path, patch)
+}
 
+pub fn image_volumes(conn: &Connection, series_path: &str) -> Result<Vec<String>, LibraryError> {
+    let mut statement = conn.prepare(
+        "SELECT folder_path FROM comics
+         WHERE series_path = ?1 AND kind = 'images'
+         ORDER BY sort_order, folder_path",
+    )?;
+    let rows = statement.query_map(params![series_path], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn effective_patch(
+    patch: &ComicInfoPatch,
+    auto_number: bool,
+    index: usize,
+    total: usize,
+) -> ComicInfoPatch {
+    let mut effective = patch.clone();
+    if auto_number {
+        effective.number = Some((index + 1).to_string());
+        effective.count = Some(total.to_string());
+    }
+    effective
+}
+
+/// 批量预览：只读文件，不碰数据库；卷列表由调用方在锁内取好。
+pub fn preview_series_writes(
+    volumes: &[String],
+    patch: &ComicInfoPatch,
+    auto_number: bool,
+) -> Result<Vec<ComicInfoWritePreview>, LibraryError> {
+    patch
+        .validate()
+        .map_err(|error| LibraryError::InvalidInput(error_code(error).to_string()))?;
+    let total = volumes.len();
+    Ok(volumes
+        .iter()
+        .enumerate()
+        .map(|(index, folder)| {
+            preview_image_volume(folder, &effective_patch(patch, auto_number, index, total))
+        })
+        .collect())
+}
+
+/// 预览一个已知图片卷（不查数据库）。
+pub fn preview_image_volume(folder_path: &str, patch: &ComicInfoPatch) -> ComicInfoWritePreview {
+    if let Err(error) = patch.validate() {
+        return error_preview(folder_path, error, None);
+    }
     let dir = Path::new(folder_path);
     if !dir.is_dir() {
         return error_preview(folder_path, ComicInfoWriteError::VolumeMissing, None);
     }
-
     let existing = match read_existing(dir) {
         Ok(existing) => existing,
         Err(error) => return error_preview(folder_path, error, None),
@@ -199,11 +239,14 @@ pub fn preview_volume_write(
         });
     }
 
-    let status = if changes.is_empty() {
-        ComicInfoWriteStatus::Unchanged
-    } else {
-        ComicInfoWriteStatus::Write
+    let status = match patch_comic_info_xml(existing.as_deref(), patch) {
+        Ok(None) => ComicInfoWriteStatus::Unchanged,
+        Ok(Some(_)) => ComicInfoWriteStatus::Write,
+        Err(error) => return error_preview(folder_path, error, None),
     };
+    if status == ComicInfoWriteStatus::Unchanged {
+        changes.clear();
+    }
 
     ComicInfoWritePreview {
         folder_path: folder_path.to_string(),
@@ -217,95 +260,6 @@ pub fn preview_volume_write(
         error: None,
         message: None,
     }
-}
-
-fn image_volumes(conn: &Connection, series_path: &str) -> Result<Vec<String>, LibraryError> {
-    let mut statement = conn.prepare(
-        "SELECT folder_path FROM comics
-         WHERE series_path = ?1 AND kind = 'images'
-         ORDER BY sort_order, folder_path",
-    )?;
-    let rows = statement.query_map(params![series_path], |row| row.get::<_, String>(0))?;
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
-}
-
-fn effective_patch(
-    patch: &ComicInfoPatch,
-    auto_number: bool,
-    index: usize,
-    total: usize,
-) -> ComicInfoPatch {
-    let mut effective = patch.clone();
-    if auto_number {
-        effective.number = Some((index + 1).to_string());
-        effective.count = Some(total.to_string());
-    }
-    effective
-}
-
-pub fn preview_series_writes(
-    conn: &Connection,
-    series_path: &str,
-    patch: &ComicInfoPatch,
-    auto_number: bool,
-) -> Result<Vec<ComicInfoWritePreview>, LibraryError> {
-    patch
-        .validate()
-        .map_err(|error| LibraryError::InvalidInput(error_code(error).to_string()))?;
-    let volumes = image_volumes(conn, series_path)?;
-    let total = volumes.len();
-    Ok(volumes
-        .iter()
-        .enumerate()
-        .map(|(index, folder)| {
-            preview_volume_write(
-                conn,
-                folder,
-                &effective_patch(patch, auto_number, index, total),
-            )
-        })
-        .collect())
-}
-
-pub fn apply_series_writes(
-    conn: &Connection,
-    series_path: &str,
-    patch: &ComicInfoPatch,
-    auto_number: bool,
-) -> Result<ComicInfoWriteReport, LibraryError> {
-    patch
-        .validate()
-        .map_err(|error| LibraryError::InvalidInput(error_code(error).to_string()))?;
-    let volumes = image_volumes(conn, series_path)?;
-    let total = volumes.len();
-    let mut report = ComicInfoWriteReport {
-        written: Vec::new(),
-        unchanged: Vec::new(),
-        failed: Vec::new(),
-    };
-    for (index, folder) in volumes.iter().enumerate() {
-        let effective = effective_patch(patch, auto_number, index, total);
-        let preview = preview_volume_write(conn, folder, &effective);
-        match preview.status {
-            ComicInfoWriteStatus::Error => report.failed.push(preview),
-            ComicInfoWriteStatus::Unchanged => report.unchanged.push(preview),
-            ComicInfoWriteStatus::Write => {
-                match write_comic_info_file(Path::new(folder), &effective) {
-                    Ok(outcome) => report.written.push(ComicInfoWritePreview {
-                        created: outcome.created,
-                        ..preview
-                    }),
-                    Err(error) => report.failed.push(ComicInfoWritePreview {
-                        status: ComicInfoWriteStatus::Error,
-                        error: Some(error),
-                        message: Some(error_message(error)),
-                        ..preview
-                    }),
-                }
-            }
-        }
-    }
-    Ok(report)
 }
 
 pub fn error_code(error: ComicInfoWriteError) -> &'static str {

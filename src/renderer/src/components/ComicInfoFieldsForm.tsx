@@ -28,6 +28,9 @@ export function ComicInfoFieldsForm(props: {
   const placeholder = batch ? '保持不变' : undefined
   const set = (patch: Partial<ComicInfoFormValues>): void => onChange({ ...values, ...patch })
   const yearMessage = yearError(values.year)
+  const statusKnown =
+    values.status === '' ||
+    (COMIC_INFO_STATUS_OPTIONS as readonly string[]).includes(values.status)
 
   return (
     <div className="space-y-3">
@@ -144,6 +147,7 @@ export function ComicInfoFieldsForm(props: {
             aria-label="ComicInfo 状态"
           >
             <option value="">{batch ? '保持不变' : '未设置'}</option>
+            {!statusKnown && <option value={values.status}>{values.status}</option>}
             {COMIC_INFO_STATUS_OPTIONS.map(option => (
               <option key={option} value={option}>
                 {option}

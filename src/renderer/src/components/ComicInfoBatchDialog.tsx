@@ -50,8 +50,8 @@ export function ComicInfoBatchDialog(props: {
     try {
       setPreviews(await api.previewSeriesComicInfo(seriesPath, patch, autoNumber))
       setStep('preview')
-    } catch {
-      setError('无法读取卷信息。')
+    } catch (reason) {
+      setError(writeErrorText(String(reason)))
     } finally {
       setBusy(false)
     }
@@ -224,7 +224,7 @@ function PreviewList(props: { previews: ComicInfoWritePreview[] }) {
             >
               {row.status === 'write' &&
                 (row.changes.length === 0
-                  ? '写入'
+                  ? '写入（整理重复或空白元素）'
                   : row.changes.map(change => formatChange(change)).join(' · '))}
               {row.status === 'unchanged' && '无需修改'}
               {row.status === 'error' && (errorText ?? '无法写入')}

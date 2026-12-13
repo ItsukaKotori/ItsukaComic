@@ -1,10 +1,11 @@
 //! ComicInfo.xml 编辑命令：读取表单、单卷写入、系列批量预览/写入。
 
+use rusqlite::OptionalExtension;
 use tauri::State;
 
 use crate::library::{
-    ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest, preview_series_writes,
-    series_write_requests,
+    ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest, image_volumes,
+    preview_series_writes, series_write_requests,
 };
 use crate::scanner::comic_info_xml::{ComicInfoPatch, ComicInfoWriteError};
 use crate::state::AppState;
@@ -21,7 +22,8 @@ fn check_image_volume(state: &AppState, folder_path: &str) -> Result<(), String>
             [folder_path],
             |row| row.get(0),
         )
-        .ok();
+        .optional()
+        .map_err(|error| error.to_string())?;
     match kind.as_deref() {
         Some("images") => Ok(()),
         Some(_) => Err(not_image_error()),
@@ -56,9 +58,11 @@ pub fn preview_series_comic_info_for(
     patch: ComicInfoPatch,
     auto_number: bool,
 ) -> Result<Vec<ComicInfoWritePreview>, String> {
-    let conn = state.lock();
-    preview_series_writes(&conn, series_path, &patch, auto_number)
-        .map_err(|error| error.to_string())
+    let volumes = {
+        let conn = state.lock();
+        image_volumes(&conn, series_path).map_err(|error| error.to_string())?
+    };
+    preview_series_writes(&volumes, &patch, auto_number).map_err(|error| error.to_string())
 }
 
 pub fn write_series_comic_info_for(

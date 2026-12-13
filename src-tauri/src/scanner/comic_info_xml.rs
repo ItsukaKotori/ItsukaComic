@@ -1,6 +1,7 @@
 //! ComicInfo.xml 写入：保留未知内容，只改已知字段。
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use quick_xml::events::Event;
@@ -185,6 +186,15 @@ impl ComicInfoPatch {
                 entries.push(ComicInfoPatchEntry { tag, text });
             }
         };
+        let raw = |value: &Option<String>| {
+            value.as_ref().map(|value| {
+                if value.trim().is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            })
+        };
         push("Title", text(&self.title));
         push("Series", text(&self.series));
         push("Number", text(&self.number));
@@ -194,7 +204,7 @@ impl ComicInfoPatch {
         push("Penciller", text(&self.penciller));
         push("Publisher", text(&self.publisher));
         push("Year", text(&self.year));
-        push("Summary", text(&self.summary));
+        push("Summary", raw(&self.summary));
         push("Genre", list(&self.genres));
         push("Tags", list(&self.tags));
         push("LanguageISO", text(&self.language));
@@ -549,8 +559,13 @@ fn remove_with_leading_whitespace(children: &mut Vec<Node>, index: usize) {
 
 fn insert_field(root: &mut Element, node: Node) {
     if root.close.is_none() {
-        // 自闭合根元素：展开后按两空格缩进插入。
-        root.open = format!("<{}>", root.name);
+        // 自闭合根元素：保留开标签里的属性，展开后按两空格缩进插入。
+        let inner = root
+            .open
+            .trim_end_matches('>')
+            .trim_end_matches('/')
+            .trim_end();
+        root.open = format!("{inner}>");
         root.close = Some(format!("</{}>", root.name));
         root.children = vec![
             Node::Text("\n  ".to_string()),
@@ -561,13 +576,14 @@ fn insert_field(root: &mut Element, node: Node) {
     }
 
     let indent = child_indent(root);
+    let newline = child_newline(root);
     let insert_at = match root.children.last() {
         Some(Node::Text(text)) if text.trim().is_empty() => root.children.len() - 1,
         _ => root.children.len(),
     };
     let mut inserted = Vec::new();
     if let Some(indent) = indent {
-        inserted.push(Node::Text(format!("\n{indent}")));
+        inserted.push(Node::Text(format!("{newline}{indent}")));
     }
     inserted.push(node);
     for (offset, node) in inserted.into_iter().enumerate() {
@@ -622,6 +638,10 @@ pub fn read_comic_info_form(dir: &Path) -> ComicInfoForm {
     let Some(path) = find_comic_info_file(dir) else {
         return form;
     };
+    if let Err(error) = oversized(&path) {
+        form.error = Some(error);
+        return form;
+    }
     let Ok(bytes) = fs::read(path) else {
         form.error = Some(ComicInfoWriteError::WriteFailed);
         return form;
@@ -683,6 +703,28 @@ pub fn read_comic_info_form(dir: &Path) -> ComicInfoForm {
     form
 }
 
+/// 现有子元素使用的换行符：CRLF 文件追加字段时保持 CRLF。
+fn child_newline(root: &Element) -> &'static str {
+    let whitespace = root.children.iter().find_map(|node| match node {
+        Node::Text(text) if text.contains('\n') => Some(text.as_str()),
+        _ => None,
+    });
+    match whitespace {
+        Some(text) if text.contains("\r\n") => "\r\n",
+        _ => "\n",
+    }
+}
+
+fn oversized(path: &Path) -> Result<(), ComicInfoWriteError> {
+    let len = fs::metadata(path)
+        .map_err(|_| ComicInfoWriteError::WriteFailed)?
+        .len();
+    if len > MAX_XML_BYTES as u64 {
+        return Err(ComicInfoWriteError::TooLarge);
+    }
+    Ok(())
+}
+
 /// 查找卷目录下的 ComicInfo.xml（文件名大小写不敏感）。
 pub fn find_comic_info_file(dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
@@ -706,6 +748,7 @@ pub fn write_comic_info_file(
     let existing_path = find_comic_info_file(dir);
     let (existing, bom) = match &existing_path {
         Some(path) => {
+            oversized(path)?;
             let bytes = fs::read(path).map_err(|_| ComicInfoWriteError::WriteFailed)?;
             let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
             let body = if bom { &bytes[3..] } else { &bytes[..] };
@@ -731,7 +774,11 @@ pub fn write_comic_info_file(
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     }
     bytes.extend_from_slice(rendered.as_bytes());
-    if fs::write(&temp, &bytes).is_err() {
+    let written = fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    });
+    if written.is_err() {
         let _ = fs::remove_file(&temp);
         return Err(ComicInfoWriteError::WriteFailed);
     }
@@ -874,6 +921,87 @@ mod tests {
             },
         );
         assert_eq!(out, "<ComicInfo>\n  <Title>T</Title>\n</ComicInfo>");
+    }
+
+    #[test]
+    fn keeps_root_attributes_when_expanding_self_closing_root() {
+        let out = apply(
+            "<ComicInfo xmlns=\"http://www.w3.org/2001/xmlns\" />",
+            &ComicInfoPatch {
+                title: Some("T".into()),
+                ..patch()
+            },
+        );
+        assert_eq!(
+            out,
+            "<ComicInfo xmlns=\"http://www.w3.org/2001/xmlns\">\n  <Title>T</Title>\n</ComicInfo>"
+        );
+    }
+
+    #[test]
+    fn appends_with_crlf_in_crlf_files() {
+        let out = apply(
+            "<ComicInfo>\r\n  <Title>T</Title>\r\n</ComicInfo>\r\n",
+            &ComicInfoPatch {
+                series: Some("S".into()),
+                ..patch()
+            },
+        );
+        assert_eq!(
+            out,
+            "<ComicInfo>\r\n  <Title>T</Title>\r\n  <Series>S</Series>\r\n</ComicInfo>\r\n"
+        );
+    }
+
+    #[test]
+    fn keeps_summary_whitespace_but_treats_blank_as_delete() {
+        let out = apply(
+            "<ComicInfo><Title>T</Title><Summary>old</Summary></ComicInfo>",
+            &ComicInfoPatch {
+                summary: Some("  line 1\nline 2  ".into()),
+                ..patch()
+            },
+        );
+        assert!(
+            out.contains("<Summary>  line 1\nline 2  </Summary>"),
+            "{out}"
+        );
+        let out = apply(
+            "<ComicInfo><Title>T</Title><Summary>old</Summary></ComicInfo>",
+            &ComicInfoPatch {
+                summary: Some("   ".into()),
+                ..patch()
+            },
+        );
+        assert_eq!(out, "<ComicInfo><Title>T</Title></ComicInfo>");
+    }
+
+    #[test]
+    fn removing_first_element_keeps_indentation() {
+        let out = apply(
+            "<ComicInfo>\n  <Tags>a</Tags>\n  <Title>T</Title>\n</ComicInfo>\n",
+            &ComicInfoPatch {
+                tags: Some(Vec::new()),
+                ..patch()
+            },
+        );
+        assert_eq!(out, "<ComicInfo>\n  <Title>T</Title>\n</ComicInfo>\n");
+    }
+
+    #[test]
+    fn rejects_oversized_existing_files() {
+        let padding = "x".repeat(MAX_XML_BYTES + 1);
+        let existing = format!("<ComicInfo><Summary>{padding}</Summary></ComicInfo>");
+        assert_eq!(
+            patch_comic_info_xml(
+                Some(existing.as_str()),
+                &ComicInfoPatch {
+                    title: Some("T".into()),
+                    ..patch()
+                }
+            ),
+            Err(ComicInfoWriteError::TooLarge)
+        );
     }
 
     #[test]
@@ -1123,6 +1251,33 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn rejects_real_non_utf8_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        // Shift_JIS encoded bytes are not valid UTF-8.
+        fs::write(
+            dir.path().join("ComicInfo.xml"),
+            [
+                0x3C, 0x43, 0x6F, 0x6D, 0x69, 0x63, 0x49, 0x6E, 0x66, 0x6F, 0x3E, 0x93, 0xFA, 0x3C,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            write_comic_info_file(
+                dir.path(),
+                &ComicInfoPatch {
+                    title: Some("T".into()),
+                    ..patch()
+                }
+            ),
+            Err(ComicInfoWriteError::UnsupportedEncoding)
+        );
+        assert_eq!(
+            read_comic_info_form(dir.path()).error,
+            Some(ComicInfoWriteError::UnsupportedEncoding)
+        );
     }
 
     #[test]

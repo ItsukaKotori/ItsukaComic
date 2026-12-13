@@ -518,8 +518,8 @@ fn handle_rename_volumes(
     Ok(report)
 }
 
-/// 逐卷写入 ComicInfo.xml，然后刷新写过的卷：监控根内的卷走增量重扫，
-/// 监控根外（重新定位过）的卷按数据库里的系列路径显式重扫。
+/// 逐卷写入 ComicInfo.xml，然后按数据库里的 `series_path` 刷新写过的卷：
+/// 统一走显式重扫，避免把重新定位过的卷目录当成新的系列根。
 fn handle_write_comic_info(
     core: &LibraryCore,
     requests: Vec<ComicInfoWriteRequest>,
@@ -541,13 +541,18 @@ fn handle_write_comic_info(
             ComicInfoWriteStatus::Write => {
                 let path = Path::new(&request.folder_path);
                 match write_comic_info_file(path, &request.patch) {
-                    Ok(outcome) => {
+                    Ok(outcome) if outcome.changed => {
                         written_dirs.push(path.to_path_buf());
                         report.written.push(ComicInfoWritePreview {
                             created: outcome.created,
                             ..preview
                         });
                     }
+                    Ok(_) => report.unchanged.push(ComicInfoWritePreview {
+                        status: ComicInfoWriteStatus::Unchanged,
+                        changes: Vec::new(),
+                        ..preview
+                    }),
                     Err(error) => report.failed.push(ComicInfoWritePreview {
                         status: ComicInfoWriteStatus::Error,
                         error: Some(error),
@@ -559,35 +564,20 @@ fn handle_write_comic_info(
         }
     }
 
-    if !written_dirs.is_empty() {
-        let roots = core.watched_folders()?;
-        let mut inside = Vec::new();
-        let mut outside = Vec::new();
-        for dir in written_dirs {
-            let resolved = resolve_path(&dir.to_string_lossy());
-            let is_inside = roots
-                .iter()
-                .any(|root| is_inside_or_equal(&resolved, &resolve_path(&root.to_string_lossy())));
-            if is_inside {
-                inside.push(dir);
-            } else {
-                outside.push(dir);
-            }
-        }
-        handle_scan_paths(core, &inside)?;
-        refresh_explicit_volumes(core, &outside)?;
+    // 文件已写盘；刷新失败只记日志，不把命令变成失败（重试会得到「无需修改」）。
+    if !written_dirs.is_empty()
+        && let Err(error) = refresh_written_volumes(core, &written_dirs)
+    {
+        eprintln!("failed to refresh volumes after ComicInfo write: {error}");
     }
     Ok(report)
 }
 
-/// 重扫监控根之外的卷：沿用数据库里的 `series_path`，避免把卷目录当成新的系列根。
-fn refresh_explicit_volumes(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), String> {
-    if dirs.is_empty() {
-        return Ok(());
-    }
-    let mut scanned: Vec<ScannedComic> = Vec::new();
-    {
+/// 重扫写过的卷：锁内只读系列路径，锁外扫盘，最后一次性合并并推送快照。
+fn refresh_written_volumes(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), String> {
+    let targets: Vec<(PathBuf, String)> = {
         let conn = core.lock_db();
+        let mut targets = Vec::new();
         for dir in dirs {
             let series_path: Option<String> = conn
                 .query_row(
@@ -597,18 +587,24 @@ fn refresh_explicit_volumes(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), 
                 )
                 .optional()
                 .map_err(|error| error.to_string())?;
-            let Some(series_path) = series_path else {
-                continue;
-            };
-            if let Some(mut comic) = scan_comic_folder(dir) {
-                comic.series_path = PathBuf::from(series_path);
-                scanned.push(comic);
+            if let Some(series_path) = series_path {
+                targets.push((dir.clone(), series_path));
             }
+        }
+        targets
+    };
+
+    let mut scanned: Vec<ScannedComic> = Vec::new();
+    for (dir, series_path) in targets {
+        if let Some(mut comic) = scan_comic_folder(&dir) {
+            comic.series_path = PathBuf::from(series_path);
+            scanned.push(comic);
         }
     }
     if scanned.is_empty() {
         return Ok(());
     }
+
     let snapshot = {
         let mut conn = core.lock_db();
         apply_scan(&mut conn, &scanned, &[]).map_err(|error| error.to_string())?;
