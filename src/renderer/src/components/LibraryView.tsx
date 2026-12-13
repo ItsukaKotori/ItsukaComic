@@ -43,13 +43,26 @@ import { cn } from '../lib/cn'
 import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
 import { activeFilterCount } from './FilterChips'
+import { flattenVolumes } from '@shared/libraryFlat'
 import { FilterSidebar } from './FilterSidebar'
+import { FlatVolumeGrid } from './FlatVolumeGrid'
 import { SeriesGrid } from './SeriesGrid'
 import { SeriesVolumesDialog } from './SeriesVolumesDialog'
 import { Button } from './ui/Button'
 
 const FILTER_STORAGE_KEY = 'itsuka.library-filters'
 const SIDEBAR_STORAGE_KEY = 'itsuka.library-filters-collapsed'
+const VIEW_STORAGE_KEY = 'itsuka.library-view'
+
+type LibraryViewMode = 'series' | 'flat'
+
+function loadStoredViewMode(): LibraryViewMode {
+  try {
+    return localStorage.getItem(VIEW_STORAGE_KEY) === 'flat' ? 'flat' : 'series'
+  } catch {
+    return 'series'
+  }
+}
 
 const READING_VALUES = ['unread', 'reading', 'finished'] as const
 const FORMAT_VALUES = ['images', 'pdf', 'epub', 'mixed'] as const
@@ -339,6 +352,7 @@ export function LibraryView(props: {
   } = props
   const [filters, setFilters] = useState<SeriesFilterState>(loadStoredFilters)
   const [sort, setSort] = useState<SeriesSortKey>('lastRead')
+  const [viewMode, setViewMode] = useState<LibraryViewMode>(loadStoredViewMode)
   const [collapsed, setCollapsed] = useState(loadStoredCollapsed)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -363,6 +377,11 @@ export function LibraryView(props: {
     () => getShelfView(series, { filters, sort }),
     [series, filters, sort]
   )
+  const flatItems = useMemo(
+    () => (viewMode === 'flat' ? flattenVolumes(series, filters, sort) : []),
+    [series, filters, sort, viewMode]
+  )
+  const resultCount = viewMode === 'flat' ? flatItems.length : visibleCount
   const counts = useMemo(() => filterCounts(visible), [visible])
   const allCounts = useMemo(() => filterCounts(series), [series])
   const shelfCounts = useMemo(() => getSeriesCounts(series), [series])
@@ -370,6 +389,14 @@ export function LibraryView(props: {
     () => series.reduce((sum, item) => sum + item.volumes.length, 0),
     [series]
   )
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, viewMode)
+    } catch {
+      // localStorage 不可用时只保留本次会话的展示方式
+    }
+  }, [viewMode])
+
   const filterCount = activeFilterCount(filters)
   const filtersActive = filterCount > 0 || filters.query.trim().length > 0
   const pickerSeries = picker
@@ -539,10 +566,18 @@ export function LibraryView(props: {
     ? '正在整理书架…'
     : !hasAny
       ? '还没有系列'
-      : filtersActive
-        ? `${visibleCount} 个系列 · 共 ${shelfCounts.total} 个`
-        : `${shelfCounts.total} 个系列 · ${totalVolumes} 卷 · ${shelfCounts.reading} 个在读`
-  const sectionTitle = filtersActive ? '筛选结果' : '全部系列'
+      : viewMode === 'flat'
+        ? filtersActive
+          ? `${flatItems.length} 卷筛选结果`
+          : `${flatItems.length} 卷平铺展示`
+        : filtersActive
+          ? `${visibleCount} 个系列 · 共 ${shelfCounts.total} 个`
+          : `${shelfCounts.total} 个系列 · ${totalVolumes} 卷 · ${shelfCounts.reading} 个在读`
+  const sectionTitle = filtersActive
+    ? '筛选结果'
+    : viewMode === 'flat'
+      ? '全部卷'
+      : '全部系列'
 
   return (
     <div className="flex h-full animate-enter overflow-hidden bg-paper">
@@ -689,6 +724,39 @@ export function LibraryView(props: {
                   </kbd>
                 </label>
 
+                <span
+                  role="group"
+                  aria-label="书架展示方式"
+                  className="flex h-9 flex-none items-center rounded-[2px] border border-line-2 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'series'}
+                    onClick={() => setViewMode('series')}
+                    className={cn(
+                      'h-full rounded-[1px] px-2 text-[9px] transition-colors',
+                      viewMode === 'series'
+                        ? 'bg-ink text-paper-2'
+                        : 'text-muted hover:text-ink'
+                    )}
+                  >
+                    系列
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'flat'}
+                    onClick={() => setViewMode('flat')}
+                    className={cn(
+                      'h-full rounded-[1px] px-2 text-[9px] transition-colors',
+                      viewMode === 'flat'
+                        ? 'bg-ink text-paper-2'
+                        : 'text-muted hover:text-ink'
+                    )}
+                  >
+                    平铺
+                  </button>
+                </span>
+
                 <DropdownMenu.Root>
                   <DropdownMenu.Trigger asChild>
                     <button
@@ -765,7 +833,9 @@ export function LibraryView(props: {
                 <h2 className="font-display text-[19px] font-semibold tracking-[.05em] text-ink">
                   {sectionTitle}
                 </h2>
-                <span className="text-[11px] text-muted">{visibleCount} 个系列</span>
+                <span className="text-[11px] text-muted">
+                  {viewMode === 'flat' ? `${flatItems.length} 卷` : `${visibleCount} 个系列`}
+                </span>
               </div>
             )}
 
@@ -800,10 +870,10 @@ export function LibraryView(props: {
                   </div>
                 </div>
               </div>
-            ) : visibleCount === 0 ? (
+            ) : resultCount === 0 ? (
               <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 text-center">
                 <span className="font-display text-[22px] font-semibold tracking-[.06em] text-ink">
-                  没有符合条件的系列
+                  没有符合条件的{viewMode === 'flat' ? '卷' : '系列'}
                 </span>
                 <p className="text-[11.5px] leading-[1.7] text-muted">
                   试试减少筛选条件，或清空全部筛选。
@@ -812,6 +882,12 @@ export function LibraryView(props: {
                   清空筛选
                 </Button>
               </div>
+            ) : viewMode === 'flat' ? (
+              <FlatVolumeGrid
+                items={flatItems}
+                scrollParent={scrollEl}
+                onOpenVolume={path => onOpenVolume(path)}
+              />
             ) : (
               <SeriesGrid
                 series={visible}
