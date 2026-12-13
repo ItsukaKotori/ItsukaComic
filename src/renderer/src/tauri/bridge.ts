@@ -3,6 +3,10 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ArchivePageFailure,
+  BackupEntry,
+  BackupInspection,
+  CacheClearResult,
+  CacheStatus,
   ComicApi,
   ComicInfoForm,
   ComicInfoPatch,
@@ -13,6 +17,7 @@ import type {
   OpenArchiveResponse,
   OpenComicResult,
   RecentArchive,
+  RestoreBackupResult,
   SeriesMetadataUpdate,
   VolumeInfo,
   VolumeRenamePreview,
@@ -142,6 +147,23 @@ export async function installTauriBridge(): Promise<void> {
       invoke<VolumeRenamePreview[]>('preview_volume_renames_command', { seriesPath }),
     applyVolumeRenames: (seriesPath: string) =>
       invoke<VolumeRenameReport>('apply_volume_renames_command', { seriesPath }),
+    listBackups: () => invoke<BackupEntry[]>('list_backups_command'),
+    createBackup: (preferences: Record<string, string>) =>
+      invoke<BackupEntry>('create_backup_command', { preferences }),
+    pickBackupFile: () =>
+      invoke<BackupInspection | null>('pick_backup_file'),
+    restoreBackup: (backupPath: string, preferences: Record<string, string>) =>
+      invoke<RestoreBackupResult>('restore_backup_command', {
+        backupPath,
+        preferences
+      }),
+    deleteBackup: (path: string) =>
+      invoke<void>('delete_backup_command', { path }),
+    revealBackup: (path: string) => invoke<void>('reveal_backup', { path }),
+    getCacheStatus: () => invoke<CacheStatus>('get_cache_status'),
+    setCacheLimit: (limitBytes: number) =>
+      invoke<CacheStatus>('set_cache_limit', { limitBytes }),
+    clearCache: () => invoke<CacheClearResult>('clear_cache'),
     readComicInfoForm: (folderPath: string) =>
       invoke<ComicInfoForm>('read_comic_info_form', { folderPath }),
     writeComicInfo: (folderPath: string, patch: ComicInfoPatch) =>

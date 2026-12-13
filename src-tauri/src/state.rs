@@ -1,15 +1,22 @@
 //! Tauri 共享状态：持有 [`LibraryService`]，统一管理数据库连接、监听与串行扫描队列。
 
+use std::path::Path;
 use std::sync::{Arc, MutexGuard};
 
 use rusqlite::Connection;
 
 use crate::archive::recent::RecentArchivesStore;
 use crate::archive::session::ArchiveSessionManager;
-use crate::asset_cache::AssetCache;
+use crate::asset_cache::{AssetCache, CACHE_LIMIT_SETTING_KEY};
 use crate::commands::update::{default_service, service_for_data_dir};
+use crate::library::settings::get_setting;
 use crate::library_service::LibraryService;
 use crate::update::service::UpdateService;
+
+fn stored_cache_limit(db: &Connection) -> u64 {
+    let stored = get_setting(db, CACHE_LIMIT_SETTING_KEY).ok().flatten();
+    AssetCache::parse_stored_limit(stored.as_deref())
+}
 
 /// 命令共享的应用状态。
 pub struct AppState {
@@ -18,6 +25,7 @@ pub struct AppState {
     pub archive: ArchiveSessionManager,
     pub recent_archives: RecentArchivesStore,
     pub update: Arc<UpdateService>,
+    pub data_dir: std::path::PathBuf,
 }
 
 fn default_archive_dir() -> std::path::PathBuf {
@@ -26,46 +34,61 @@ fn default_archive_dir() -> std::path::PathBuf {
 
 impl AppState {
     pub fn new(db: Connection) -> Self {
+        let data_dir = std::env::temp_dir().join("itsuka-data");
         Self {
             library: LibraryService::new(db),
-            assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
+            assets: AssetCache::with_limit(
+                std::env::temp_dir().join("itsuka-asset-cache"),
+                AssetCache::parse_stored_limit(None),
+            ),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::in_memory(),
             update: default_service(),
+            data_dir,
         }
     }
 
     pub fn with_data_dir(db: Connection, data_dir: std::path::PathBuf) -> Self {
+        let limit = stored_cache_limit(&db);
         Self {
             library: LibraryService::new(db),
-            assets: AssetCache::new(data_dir.join("page-cache")),
+            assets: AssetCache::with_limit(data_dir.join("page-cache"), limit),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::new(data_dir.join("recent-archives.json")),
             update: service_for_data_dir(&data_dir),
+            data_dir,
         }
     }
 
     pub fn with_cache(db: Connection, cache_dir: std::path::PathBuf) -> Self {
-        let recent_file = cache_dir
+        let limit = stored_cache_limit(&db);
+        let data_dir = cache_dir
             .parent()
-            .map(|data_dir| data_dir.join("recent-archives.json"))
-            .unwrap_or_else(|| std::env::temp_dir().join("recent-archives.json"));
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let recent_file = data_dir.join("recent-archives.json");
         Self {
             library: LibraryService::new(db),
-            assets: AssetCache::new(cache_dir),
+            assets: AssetCache::with_limit(cache_dir, limit),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::new(recent_file),
             update: default_service(),
+            data_dir,
         }
     }
 
     pub fn with_library(library: LibraryService) -> Self {
+        let data_dir = std::env::temp_dir().join("itsuka-data");
         Self {
             library,
-            assets: AssetCache::new(std::env::temp_dir().join("itsuka-asset-cache")),
+            assets: AssetCache::with_limit(
+                std::env::temp_dir().join("itsuka-asset-cache"),
+                AssetCache::parse_stored_limit(None),
+            ),
             archive: ArchiveSessionManager::new(default_archive_dir()),
             recent_archives: RecentArchivesStore::in_memory(),
             update: default_service(),
+            data_dir,
         }
     }
 

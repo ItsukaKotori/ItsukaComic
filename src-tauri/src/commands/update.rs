@@ -119,7 +119,7 @@ pub fn show_downloaded_update(app: AppHandle, state: State<'_, AppState>) -> Res
         .map_err(|error| error.to_string())
 }
 
-fn package_version() -> String {
+pub(crate) fn package_version() -> String {
     crate::app_context().package_info().version.to_string()
 }
 

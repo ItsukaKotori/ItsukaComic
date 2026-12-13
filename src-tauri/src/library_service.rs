@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 
+use crate::backup::{self, RestoreBackupResult};
 use crate::library::{
     ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest, ComicInfoWriteStatus,
     LibrarySnapshot, VolumeRenameReport, add_watched_folder as db_add_watched_folder, apply_scan,
@@ -31,6 +32,7 @@ type ChangeListener = Arc<dyn Fn(LibrarySnapshot) + Send + Sync>;
 type ReplySender = mpsc::SyncSender<Result<(), String>>;
 type RenameReplySender = mpsc::SyncSender<Result<VolumeRenameReport, String>>;
 type WriteComicInfoReplySender = mpsc::SyncSender<Result<ComicInfoWriteReport, String>>;
+type RestoreBackupReplySender = mpsc::SyncSender<Result<RestoreBackupResult, String>>;
 
 enum ScanJob {
     AddWatchedFolder {
@@ -59,6 +61,13 @@ enum ScanJob {
     WriteComicInfo {
         requests: Vec<ComicInfoWriteRequest>,
         reply: WriteComicInfoReplySender,
+    },
+    RestoreBackup {
+        data_dir: PathBuf,
+        backup_path: String,
+        preferences: std::collections::BTreeMap<String, String>,
+        app_version: String,
+        reply: RestoreBackupReplySender,
     },
     #[cfg(test)]
     Custom(Box<dyn FnOnce() + Send + 'static>),
@@ -250,6 +259,32 @@ impl LibraryService {
         self.queue_tx
             .send(ScanJob::WriteComicInfo {
                 requests,
+                reply: reply_tx,
+            })
+            .map_err(|_| "library scan worker stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "library scan worker stopped".to_string())?
+    }
+
+    /// 在扫描工作线程上恢复备份：校验 → 安全备份 → 停监听 → 换库 → 重启监听 → 推送快照。
+    pub fn restore_backup(
+        &self,
+        data_dir: PathBuf,
+        backup_path: String,
+        preferences: std::collections::BTreeMap<String, String>,
+        app_version: String,
+    ) -> Result<RestoreBackupResult, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("library service is shutting down".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.queue_tx
+            .send(ScanJob::RestoreBackup {
+                data_dir,
+                backup_path,
+                preferences,
+                app_version,
                 reply: reply_tx,
             })
             .map_err(|_| "library scan worker stopped".to_string())?;
@@ -450,6 +485,23 @@ fn run_scan_worker(
                 let result = handle_write_comic_info(&core, requests);
                 let _ = reply.send(result);
             }
+            ScanJob::RestoreBackup {
+                data_dir,
+                backup_path,
+                preferences,
+                app_version,
+                reply,
+            } => {
+                let result = handle_restore_backup(
+                    &core,
+                    &watcher,
+                    &data_dir,
+                    &backup_path,
+                    &preferences,
+                    &app_version,
+                );
+                let _ = reply.send(result);
+            }
             #[cfg(test)]
             ScanJob::Custom(task) => task(),
             ScanJob::Shutdown => break,
@@ -484,6 +536,9 @@ fn respond_shutdown(job: ScanJob) {
             let _ = reply.send(Err("library service is shutting down".to_string()));
         }
         ScanJob::WriteComicInfo { reply, .. } => {
+            let _ = reply.send(Err("library service is shutting down".to_string()));
+        }
+        ScanJob::RestoreBackup { reply, .. } => {
             let _ = reply.send(Err("library service is shutting down".to_string()));
         }
         ScanJob::RefreshAll {
@@ -612,6 +667,47 @@ fn refresh_written_volumes(core: &LibraryCore, dirs: &[PathBuf]) -> Result<(), S
     };
     core.emit_change(snapshot);
     Ok(())
+}
+
+fn handle_restore_backup(
+    core: &LibraryCore,
+    watcher: &WatcherService,
+    data_dir: &Path,
+    backup_path: &str,
+    preferences: &std::collections::BTreeMap<String, String>,
+    app_version: &str,
+) -> Result<RestoreBackupResult, String> {
+    // 1. 校验并迁移到当前 schema（只动临时目录）。
+    let prepared = backup::prepare_restore(data_dir, Path::new(backup_path))
+        .map_err(|error| error.to_string())?;
+    let backup_entry = backup::entry_for(Path::new(backup_path), &prepared.manifest);
+
+    // 2. 恢复前安全备份；在线库损坏时退化为原始文件拷贝。
+    let safety = backup::create_safety_backup(data_dir, app_version, preferences)
+        .map_err(|error| error.to_string())?;
+
+    // 3. 停监听 → 换库 → 重启监听，全程串行。
+    watcher.stop();
+    {
+        let mut conn = core.lock_db();
+        backup::swap_library(&mut conn, data_dir, &prepared, &safety)
+            .map_err(|error| error.to_string())?;
+    }
+    backup::install_recent_archives(data_dir, &prepared).map_err(|error| error.to_string())?;
+
+    let roots = core.watched_folders()?;
+    watcher.watch(&roots);
+
+    let snapshot = core.snapshot()?;
+    core.emit_change(snapshot);
+
+    Ok(RestoreBackupResult {
+        backup: backup_entry,
+        safety_backup: safety.entry().cloned(),
+        safety_backup_dir: safety.raw_dir(),
+        preferences: prepared.preferences.clone(),
+        cache_limit_bytes: backup::read_cache_limit(data_dir),
+    })
 }
 
 fn handle_sync_watcher(

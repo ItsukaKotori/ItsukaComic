@@ -43,6 +43,7 @@ export function App() {
   const [volumeInfoPath, setVolumeInfoPath] = useState<string | null>(null)
   const [dropActive, setDropActive] = useState(false)
   const [openNotice, setOpenNotice] = useState<string | null>(null)
+  const [libraryRevision, setLibraryRevision] = useState(0)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
@@ -207,6 +208,7 @@ export function App() {
     <>
       <div className={route.view === 'reader' ? 'hidden' : 'h-full'}>
         <LibraryView
+          key={libraryRevision}
           series={snapshot?.series ?? []}
           loading={snapshot === null}
           settingsOpen={settingsOpen}
@@ -247,6 +249,7 @@ export function App() {
           snapshot={snapshot}
           update={update}
           onClose={() => setSettingsOpen(false)}
+          onLibraryRestored={() => setLibraryRevision(revision => revision + 1)}
         />
       )}
       {volumeInfoPath && (

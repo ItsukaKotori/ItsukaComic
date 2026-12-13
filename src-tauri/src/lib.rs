@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod asset_cache;
+pub mod backup;
 mod clock;
 pub mod commands;
 pub mod epub;
@@ -114,6 +115,7 @@ fn run_app(state: AppState) {
                     eprintln!("failed to emit update:changed: {error}");
                 }
             }));
+            app.state::<AppState>().assets.prune_in_background();
             let auto_update = app.state::<AppState>().update.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -195,6 +197,15 @@ fn run_app(state: AppState) {
             commands::update::set_auto_check_updates,
             commands::update::open_update_release,
             commands::update::show_downloaded_update,
+            commands::maintenance::list_backups_command,
+            commands::maintenance::create_backup_command,
+            commands::maintenance::pick_backup_file,
+            commands::maintenance::restore_backup_command,
+            commands::maintenance::delete_backup_command,
+            commands::maintenance::reveal_backup,
+            commands::maintenance::get_cache_status,
+            commands::maintenance::set_cache_limit,
+            commands::maintenance::clear_cache,
             commands::comic_info::read_comic_info_form,
             commands::comic_info::write_comic_info,
             commands::comic_info::preview_series_comic_info,

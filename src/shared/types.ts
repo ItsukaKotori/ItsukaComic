@@ -235,6 +235,58 @@ export interface ComicInfoWriteReport {
   failed: ComicInfoWritePreview[]
 }
 
+export interface BackupManifest {
+  version: number
+  appVersion: string
+  createdAt: string
+  schemaVersion: number
+  seriesCount: number
+  volumeCount: number
+  bookmarkCount: number
+  hasRecentArchives: boolean
+  preferencesCount: number
+  preferencesTruncated: boolean
+  sha256: Record<string, string>
+}
+
+export interface BackupEntry {
+  path: string
+  fileName: string
+  createdAt: string
+  appVersion: string
+  sizeBytes: number
+  schemaVersion: number
+  seriesCount: number
+  volumeCount: number
+  bookmarkCount: number
+  isPreRestore: boolean
+}
+
+export interface BackupInspection {
+  path: string
+  manifest: BackupManifest
+}
+
+export interface RestoreBackupResult {
+  backup: BackupEntry
+  safetyBackup: BackupEntry | null
+  safetyBackupDir: string | null
+  preferences: Record<string, string>
+  cacheLimitBytes: number
+}
+
+export interface CacheStatus {
+  bytes: number
+  fileCount: number
+  limitBytes: number
+}
+
+export interface CacheClearResult {
+  freedBytes: number
+  removedFiles: number
+  status: CacheStatus
+}
+
 export interface RecentArchive {
   path: string
   displayName: string
@@ -375,6 +427,18 @@ export interface ComicApi {
     isFinished: boolean,
     locator?: string | null
   ): Promise<void>
+  listBackups(): Promise<BackupEntry[]>
+  createBackup(preferences: Record<string, string>): Promise<BackupEntry>
+  pickBackupFile(): Promise<BackupInspection | null>
+  restoreBackup(
+    backupPath: string,
+    preferences: Record<string, string>
+  ): Promise<RestoreBackupResult>
+  deleteBackup(path: string): Promise<void>
+  revealBackup(path: string): Promise<void>
+  getCacheStatus(): Promise<CacheStatus>
+  setCacheLimit(limitBytes: number): Promise<CacheStatus>
+  clearCache(): Promise<CacheClearResult>
   onLibraryChanged(listener: (snapshot: LibrarySnapshot) => void): () => void
   openArchiveDialog(): Promise<OpenArchiveResponse>
   openArchivePath(path: string): Promise<OpenArchiveResponse>

@@ -8,14 +8,31 @@ import {
 } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
+  Archive,
   Download,
   Folder,
   FolderOpen,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Trash2,
   X
 } from 'lucide-react'
-import type { LibrarySnapshot } from '@shared/types'
+import type {
+  BackupEntry,
+  CacheStatus,
+  LibrarySnapshot
+} from '@shared/types'
+import {
+  CACHE_LIMIT_OPTIONS,
+  applyPreferences,
+  backupStats,
+  cacheLimitLabel,
+  collectPreferences,
+  formatBackupDate,
+  formatBytes,
+  isPreRestoreBackup
+} from '@shared/backup'
 import { countSeriesByFolder } from '@shared/seriesView'
 import { parseReleaseNotes } from '@shared/releaseNotes'
 import changelogText from '../../../../CHANGELOG.md?raw'
@@ -23,8 +40,19 @@ import { api } from '../api'
 import { cn } from '../lib/cn'
 import type { UpdateController } from '../lib/useUpdateStatus'
 import { CatStamp } from './CatStamp'
+import { ConfirmDialog } from './ConfirmDialog'
 import { ReleaseNotesDialog } from './ReleaseNotesDialog'
 import { Button } from './ui/Button'
+
+interface PendingRestore {
+  path: string
+  createdAt: string
+  appVersion: string
+  seriesCount: number
+  volumeCount: number
+  bookmarkCount: number
+  preRestore: boolean
+}
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
@@ -47,8 +75,9 @@ export function SettingsView(props: {
   snapshot: LibrarySnapshot | null
   update: UpdateController
   onClose(): void
+  onLibraryRestored(): void
 }) {
-  const { snapshot, update, onClose } = props
+  const { snapshot, update, onClose, onLibraryRestored } = props
   const folders = snapshot?.watchedFolders ?? []
   const updateStatus = update.status
   const latest = updateStatus?.latest
@@ -88,6 +117,17 @@ export function SettingsView(props: {
   const [confirmingFolder, setConfirmingFolder] = useState<string | null>(null)
   const [confirmingMissing, setConfirmingMissing] = useState(false)
   const [notesView, setNotesView] = useState<'release' | 'changelog' | null>(null)
+  const [backups, setBackups] = useState<BackupEntry[] | null>(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupError, setBackupError] = useState<string | null>(null)
+  const [backupNotice, setBackupNotice] = useState<string | null>(null)
+  const [showAllBackups, setShowAllBackups] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null)
+  const [cache, setCache] = useState<CacheStatus | null>(null)
+  const [cacheBusy, setCacheBusy] = useState(false)
+  const [cacheError, setCacheError] = useState<string | null>(null)
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
@@ -115,6 +155,175 @@ export function SettingsView(props: {
       if (closeTimer.current) clearTimeout(closeTimer.current)
     }
   }, [])
+
+  async function refreshBackups(): Promise<void> {
+    try {
+      setBackups(await api.listBackups())
+    } catch {
+      setBackupError('无法读取备份列表。')
+    }
+  }
+
+  async function refreshCache(): Promise<void> {
+    try {
+      setCache(await api.getCacheStatus())
+    } catch {
+      setCacheError('无法读取缓存状态。')
+    }
+  }
+
+  useEffect(() => {
+    void refreshBackups()
+    void refreshCache()
+  }, [])
+
+  function currentPreferences(): Record<string, string> {
+    try {
+      return collectPreferences(localStorage)
+    } catch {
+      return {}
+    }
+  }
+
+  async function createBackup(): Promise<void> {
+    if (backupBusy) return
+    setBackupBusy(true)
+    setBackupError(null)
+    setBackupNotice(null)
+    try {
+      const entry = await api.createBackup(currentPreferences())
+      setBackupNotice(`已创建备份 ${entry.fileName}`)
+      await refreshBackups()
+    } catch {
+      setBackupError('创建备份失败，请重试。')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function pickRestore(): Promise<void> {
+    if (backupBusy) return
+    setBackupError(null)
+    setBackupNotice(null)
+    try {
+      const inspection = await api.pickBackupFile()
+      if (!inspection) return
+      const manifest = inspection.manifest
+      setPendingRestore({
+        path: inspection.path,
+        createdAt: manifest.createdAt,
+        appVersion: manifest.appVersion,
+        seriesCount: manifest.seriesCount,
+        volumeCount: manifest.volumeCount,
+        bookmarkCount: manifest.bookmarkCount,
+        preRestore: false
+      })
+    } catch {
+      setBackupError('这个备份无法读取或校验失败。')
+    }
+  }
+
+  function askRestore(entry: BackupEntry): void {
+    setBackupError(null)
+    setBackupNotice(null)
+    setPendingRestore({
+      path: entry.path,
+      createdAt: entry.createdAt,
+      appVersion: entry.appVersion,
+      seriesCount: entry.seriesCount,
+      volumeCount: entry.volumeCount,
+      bookmarkCount: entry.bookmarkCount,
+      preRestore: isPreRestoreBackup(entry)
+    })
+  }
+
+  async function restore(pending: PendingRestore): Promise<void> {
+    if (backupBusy) return
+    setBackupBusy(true)
+    setBackupError(null)
+    setBackupNotice(null)
+    try {
+      const result = await api.restoreBackup(pending.path, currentPreferences())
+      try {
+        applyPreferences(localStorage, result.preferences)
+      } catch {
+        // localStorage 不可用时仅保留本次会话状态
+      }
+      onLibraryRestored()
+      const safety = result.safetyBackup
+        ? `安全备份 ${result.safetyBackup.fileName}`
+        : result.safetyBackupDir
+          ? '安全备份（原始文件）'
+          : ''
+      setBackupNotice(
+        `已恢复备份${safety ? `；${safety}` : ''}`
+      )
+      await Promise.all([refreshBackups(), refreshCache()])
+    } catch {
+      setBackupError('恢复失败，当前书库未被替换。')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function removeBackup(path: string): Promise<void> {
+    if (backupBusy) return
+    setBackupBusy(true)
+    setBackupError(null)
+    try {
+      await api.deleteBackup(path)
+      setConfirmDelete(null)
+      await refreshBackups()
+    } catch {
+      setBackupError('删除备份失败。')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function revealBackup(path: string): Promise<void> {
+    try {
+      await api.revealBackup(path)
+    } catch {
+      setBackupError('无法在 Finder 中显示。')
+    }
+  }
+
+  async function changeCacheLimit(limitBytes: number): Promise<void> {
+    if (cacheBusy) return
+    setCacheBusy(true)
+    setCacheError(null)
+    setCacheNotice(null)
+    try {
+      const status = await api.setCacheLimit(limitBytes)
+      setCache(status)
+      setCacheNotice(`容量上限已设为 ${cacheLimitLabel(limitBytes)}`)
+    } catch {
+      setCacheError('无法修改缓存上限。')
+    } finally {
+      setCacheBusy(false)
+    }
+  }
+
+  async function clearCache(): Promise<void> {
+    if (cacheBusy) return
+    setCacheBusy(true)
+    setCacheError(null)
+    setCacheNotice(null)
+    try {
+      const result = await api.clearCache()
+      setCache(result.status)
+      setCacheNotice(
+        result.removedFiles > 0
+          ? `已清理 ${result.removedFiles} 个文件，释放 ${formatBytes(result.freedBytes)}`
+          : '缓存已经是空的'
+      )
+    } catch {
+      setCacheError('清空缓存失败。')
+    } finally {
+      setCacheBusy(false)
+    }
+  }
 
   // 记录更新区里最后获得焦点的控件,状态切换导致它消失时把焦点接回来
   const trackFocus = (event: FocusEvent<HTMLDivElement>): void => {
@@ -332,6 +541,216 @@ export function SettingsView(props: {
             </div>
 
             <section
+              aria-labelledby="settings-backup-heading"
+              className="mt-7 border-t border-line pt-5"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <h2
+                  id="settings-backup-heading"
+                  className="font-display text-[16px] font-semibold tracking-[.08em] text-ink"
+                >
+                  备份与恢复
+                </h2>
+                <span className="font-mono text-[9px] text-muted">
+                  {backups ? `${backups.length} 份备份` : ''}
+                </span>
+              </div>
+              <p className="mt-2 text-[10px] leading-5 text-muted">
+                备份阅读进度、标签、书签、隐藏页、卷顺序和偏好设置；漫画文件本身不在备份里。
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button
+                  variant="ink"
+                  className="h-8 gap-1.5 px-2.5 text-[10.5px]"
+                  disabled={backupBusy}
+                  onClick={() => void createBackup()}
+                >
+                  <Archive aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                  {backupBusy ? '处理中…' : '立即备份'}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="h-8 gap-1.5 border border-line px-2.5 text-[10.5px]"
+                  disabled={backupBusy}
+                  onClick={() => void pickRestore()}
+                >
+                  <RotateCcw aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                  从文件恢复…
+                </Button>
+              </div>
+              {(backupError || backupNotice) && (
+                <p
+                  role="status"
+                  className={cn(
+                    'mt-2 rounded-[3px] border px-2.5 py-2 text-[10px] leading-[1.7]',
+                    backupError
+                      ? 'border-tea/30 bg-tea/[.05] text-tea'
+                      : 'border-line bg-paper-3 text-muted'
+                  )}
+                >
+                  {backupError ?? backupNotice}
+                </p>
+              )}
+
+              <ul className="mt-3 divide-y divide-line border-y border-line">
+                {(showAllBackups ? backups : backups?.slice(0, 5))?.map(entry => (
+                  <li key={entry.path} className="py-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <span className="flex flex-wrap items-baseline gap-2 text-[10.5px] text-ink-2">
+                        {formatBackupDate(entry.createdAt)}
+                        {isPreRestoreBackup(entry) && (
+                          <span className="rounded-[2px] border border-line px-1 py-0.5 font-mono text-[8px] tracking-[.04em] text-muted">
+                            恢复前自动备份
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-[9px] text-muted">
+                        {formatBytes(entry.sizeBytes)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[9.5px] text-muted">
+                        {backupStats(entry)} · v{entry.appVersion}
+                      </span>
+                      <span className="flex flex-none items-center gap-2.5 text-[9.5px]">
+                        <button
+                          type="button"
+                          onClick={() => void revealBackup(entry.path)}
+                          className="text-muted transition-colors hover:text-ink"
+                        >
+                          定位
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => askRestore(entry)}
+                          className="text-muted transition-colors hover:text-ink"
+                        >
+                          恢复
+                        </button>
+                        {confirmDelete === entry.path ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void removeBackup(entry.path)}
+                              className="text-tea transition-colors hover:text-tea-hi"
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className="text-muted transition-colors hover:text-ink"
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(entry.path)}
+                            aria-label={`删除备份 ${entry.fileName}`}
+                            className="text-muted transition-colors hover:text-tea"
+                          >
+                            <Trash2 aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+                {backups?.length === 0 && (
+                  <li className="py-4 text-center text-[10.5px] text-muted">
+                    还没有备份
+                  </li>
+                )}
+                {!backups && (
+                  <li className="py-4 text-center text-[10.5px] text-muted">
+                    正在读取备份…
+                  </li>
+                )}
+              </ul>
+              {backups && backups.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllBackups(value => !value)}
+                  className="mt-1.5 text-[9.5px] text-muted transition-colors hover:text-tea"
+                >
+                  {showAllBackups ? '收起备份列表' : `显示全部 ${backups.length} 份`}
+                </button>
+              )}
+            </section>
+
+            <section
+              aria-labelledby="settings-cache-heading"
+              className="mt-7 border-t border-line pt-5"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <h2
+                  id="settings-cache-heading"
+                  className="font-display text-[16px] font-semibold tracking-[.08em] text-ink"
+                >
+                  页面缓存
+                </h2>
+                <span className="font-mono text-[9px] text-muted">
+                  {cache ? formatBytes(cache.bytes) : ''}
+                </span>
+              </div>
+              <p className="mt-2 text-[10px] leading-5 text-muted">
+                PDF 渲染页、超长图切片和 EPUB 图片缓存；可随时清空，阅读时会重新生成。
+              </p>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-[10px] text-muted">
+                  容量上限
+                  <select
+                    value={cache?.limitBytes ?? 0}
+                    disabled={cacheBusy || !cache}
+                    onChange={event => void changeCacheLimit(Number(event.target.value))}
+                    className="h-7 rounded-[2px] border border-line bg-paper px-2 text-[10px] text-ink-2 outline-none focus:border-tea"
+                  >
+                    {CACHE_LIMIT_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                    {cache &&
+                      !CACHE_LIMIT_OPTIONS.some(option => option.value === cache.limitBytes) && (
+                        <option value={cache.limitBytes}>
+                          {cacheLimitLabel(cache.limitBytes)}
+                        </option>
+                      )}
+                  </select>
+                </label>
+                <Button
+                  variant="ghost"
+                  className="h-7 gap-1.5 px-2 text-[10px]"
+                  disabled={cacheBusy || !cache || cache.bytes === 0}
+                  onClick={() => void clearCache()}
+                >
+                  <Trash2 aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                  清空缓存
+                </Button>
+              </div>
+              <p className="mt-1.5 text-[9px] text-muted">
+                {cache
+                  ? `${cache.fileCount} 个文件 · ${formatBytes(cache.bytes)} / ${cacheLimitLabel(cache.limitBytes)}`
+                  : '正在读取缓存…'}
+              </p>
+              {(cacheError || cacheNotice) && (
+                <p
+                  role="status"
+                  className={cn(
+                    'mt-2 rounded-[3px] border px-2.5 py-2 text-[10px] leading-[1.7]',
+                    cacheError
+                      ? 'border-tea/30 bg-tea/[.05] text-tea'
+                      : 'border-line bg-paper-3 text-muted'
+                  )}
+                >
+                  {cacheError ?? cacheNotice}
+                </p>
+              )}
+            </section>
+
+            <section
               aria-labelledby="settings-update-heading"
               className="mt-7 border-t border-line pt-5"
             >
@@ -543,6 +962,27 @@ export function SettingsView(props: {
                 )}
               </div>
             </section>
+
+            {pendingRestore && (
+              <ConfirmDialog
+                title="恢复这个备份？"
+                description={
+                  <>
+                    备份时间 {formatBackupDate(pendingRestore.createdAt)} · v
+                    {pendingRestore.appVersion} · {pendingRestore.seriesCount} 系列 ·{' '}
+                    {pendingRestore.volumeCount} 卷 · {pendingRestore.bookmarkCount} 书签。
+                    <br />
+                    恢复会用备份里的书库替换当前书库；替换前会自动为当前书库生成一份
+                    {pendingRestore.preRestore ? '新的' : ''}安全备份。漫画文件不会被改动。
+                  </>
+                }
+                confirmLabel="恢复"
+                onConfirm={async () => {
+                  await restore(pendingRestore)
+                }}
+                onClose={() => setPendingRestore(null)}
+              />
+            )}
 
             <ReleaseNotesDialog
               open={notesView !== null}

@@ -4,6 +4,7 @@ pub mod archive;
 pub mod comic_info;
 pub mod interactions;
 pub mod library;
+pub mod maintenance;
 pub mod pages;
 pub mod settings;
 pub mod update;

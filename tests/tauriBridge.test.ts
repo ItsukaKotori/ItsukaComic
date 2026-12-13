@@ -476,6 +476,52 @@ describe('installTauriBridge volume renames', () => {
   })
 })
 
+describe('installTauriBridge maintenance', () => {
+  it('routes backup and cache commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+
+    const preferences = { 'itsuka.library-view': 'flat' }
+    await bridge().listBackups()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('list_backups_command')
+
+    await bridge().createBackup(preferences)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('create_backup_command', {
+      preferences
+    })
+
+    await bridge().pickBackupFile()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('pick_backup_file')
+
+    await bridge().restoreBackup('/data/backups/a.zip', preferences)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('restore_backup_command', {
+      backupPath: '/data/backups/a.zip',
+      preferences
+    })
+
+    await bridge().deleteBackup('/data/backups/a.zip')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('delete_backup_command', {
+      path: '/data/backups/a.zip'
+    })
+
+    await bridge().revealBackup('/data/backups/a.zip')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('reveal_backup', {
+      path: '/data/backups/a.zip'
+    })
+
+    await bridge().getCacheStatus()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_cache_status')
+
+    await bridge().setCacheLimit(1024)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('set_cache_limit', {
+      limitBytes: 1024
+    })
+
+    await bridge().clearCache()
+    expect(mocks.invoke).toHaveBeenLastCalledWith('clear_cache')
+  })
+})
+
 describe('installTauriBridge comic info editing', () => {
   it('routes the form, single write and series write commands', async () => {
     mocks.invoke.mockResolvedValue(undefined)

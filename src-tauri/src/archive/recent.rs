@@ -197,6 +197,16 @@ impl RecentArchivesStore {
         self.flush();
     }
 
+    /// 从磁盘重新加载（恢复备份后调用）。
+    pub fn reload(&self) {
+        {
+            let mut state = lock(&self.state);
+            state.entries.clear();
+            state.flush_pending = false;
+        }
+        self.load();
+    }
+
     /// 立即把当前内存状态写盘（测试与退出时使用）。
     pub fn flush(&self) {
         if let Some(file_path) = &self.file_path {
