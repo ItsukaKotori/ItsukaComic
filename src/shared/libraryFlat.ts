@@ -1,9 +1,22 @@
 import type { ComicSummary, SeriesSummary } from './types'
-import { seriesDisplayTitle, volumeDisplayTitle } from './comicMeta'
+import {
+  seriesDisplayAuthor,
+  seriesDisplayTitle,
+  volumeDisplayTitle,
+  volumeFolderName
+} from './comicMeta'
 import { naturalCompare } from './naturalSort'
 import {
-  filterSeries,
+  compileFilters,
+  countEntry,
+  countRecord,
+  matchesSeriesMetaFilters,
+  matchesSeriesQueryMeta,
+  normalizeKey,
+  type CountEntry,
+  type SeriesFilterCounts,
   type SeriesFilterState,
+  type SeriesReadingState,
   type SeriesSortKey
 } from './libraryFilters'
 
@@ -13,17 +26,68 @@ export interface FlatVolume {
   index: number
 }
 
-/** 把筛选后的系列摊平成卷列表；每卷保留所属系列与在系列内的序号。 */
+export function volumeReadingState(volume: ComicSummary): SeriesReadingState | null {
+  if (volume.isMissing) return null
+  if (volume.isFinished) return 'finished'
+  if (volume.progress > 0 || volume.lastReadAt !== null) return 'reading'
+  return 'unread'
+}
+
+function matchesVolumeQuery(volume: ComicSummary, index: number, query: string): boolean {
+  if (volume.title.toLowerCase().includes(query)) return true
+  const custom = volume.customTitle?.trim().toLowerCase() ?? ''
+  if (custom.length > 0 && custom.includes(query)) return true
+  if (volumeDisplayTitle(volume, index).toLowerCase().includes(query)) return true
+  const folder = volumeFolderName(volume.folderPath).toLowerCase()
+  if (folder.length > 0 && folder.includes(query)) return true
+  const author = volume.author?.trim().toLowerCase() ?? ''
+  return author.length > 0 && author.includes(query)
+}
+
+/** 展开全部卷（不筛选、不排序），用于平铺视图下的全库筛选统计。 */
+export function allVolumes(series: readonly SeriesSummary[]): FlatVolume[] {
+  const items: FlatVolume[] = []
+  for (const item of series) {
+    for (let index = 0; index < item.volumes.length; index++) {
+      items.push({ series: item, volume: item.volumes[index], index })
+    }
+  }
+  return items
+}
+
+/**
+ * 平铺视图筛选与排序：
+ * - 标签、年份、作者、系列状态按系列判断；
+ * - 阅读状态、格式按卷判断；
+ * - 搜索词命中系列元数据时返回该系列符合其余条件的卷，否则按卷标题/自定义名/目录名/卷作者匹配。
+ */
 export function flattenVolumes(
-  series: SeriesSummary[],
+  series: readonly SeriesSummary[],
   filters: SeriesFilterState,
   sort: SeriesSortKey
 ): FlatVolume[] {
+  const compiled = compileFilters(filters)
   const items: FlatVolume[] = []
-  for (const item of filterSeries(series, filters)) {
-    item.volumes.forEach((volume, index) => {
+
+  for (const item of series) {
+    if (!matchesSeriesMetaFilters(item, compiled)) continue
+    const seriesQueryHit =
+      compiled.query.length === 0 || matchesSeriesQueryMeta(item, compiled.query)
+
+    for (let index = 0; index < item.volumes.length; index++) {
+      const volume = item.volumes[index]
+      if (compiled.reading.size > 0) {
+        const state = volumeReadingState(volume)
+        if (!state || !compiled.reading.has(state)) continue
+      }
+      if (compiled.formats.size > 0 && !compiled.formats.has(volume.kind)) {
+        continue
+      }
+      if (!seriesQueryHit && !matchesVolumeQuery(volume, index, compiled.query)) {
+        continue
+      }
       items.push({ series: item, volume, index })
-    })
+    }
   }
 
   items.sort((left, right) => {
@@ -49,15 +113,62 @@ export function flattenVolumes(
       case 'title':
         break
     }
-    const seriesOrder = naturalCompare(
-      seriesDisplayTitle(left.series),
-      seriesDisplayTitle(right.series)
-    )
-    if (seriesOrder !== 0) return seriesOrder
+    if (left.series !== right.series) {
+      const seriesOrder = naturalCompare(
+        seriesDisplayTitle(left.series),
+        seriesDisplayTitle(right.series)
+      )
+      if (seriesOrder !== 0) return seriesOrder
+    }
     return naturalCompare(
       volumeDisplayTitle(left.volume, left.index),
       volumeDisplayTitle(right.volume, right.index)
     )
   })
   return items
+}
+
+/** 按卷统计平铺视图下各筛选项的数量。 */
+export function flatFilterCounts(items: readonly FlatVolume[]): SeriesFilterCounts {
+  const tagCounts = new Map<string, CountEntry>()
+  const authorCounts = new Map<string, CountEntry>()
+  const counts: SeriesFilterCounts = {
+    tags: {},
+    untagged: 0,
+    authors: {},
+    unknownAuthor: 0,
+    statuses: { ongoing: 0, completed: 0, unknown: 0 },
+    reading: { unread: 0, reading: 0, finished: 0 },
+    formats: { images: 0, pdf: 0, epub: 0, mixed: 0 }
+  }
+
+  for (const { series, volume } of items) {
+    const seenTags = new Set<string>()
+    for (const tag of series.tags) {
+      const key = normalizeKey(tag)
+      if (!key || seenTags.has(key)) continue
+      seenTags.add(key)
+      countEntry(tagCounts, tag)
+    }
+    if (seenTags.size === 0) counts.untagged++
+
+    const author = seriesDisplayAuthor(series)
+    if (author) countEntry(authorCounts, author)
+    else counts.unknownAuthor++
+
+    const status =
+      series.status === 'ongoing' || series.status === 'completed'
+        ? series.status
+        : 'unknown'
+    counts.statuses[status]++
+
+    const reading = volumeReadingState(volume)
+    if (reading) counts.reading[reading]++
+
+    counts.formats[volume.kind]++
+  }
+
+  counts.tags = countRecord(tagCounts)
+  counts.authors = countRecord(authorCounts)
+  return counts
 }

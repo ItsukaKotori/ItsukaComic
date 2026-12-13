@@ -32,6 +32,7 @@ import {
   type ContinueTarget
 } from '@shared/seriesView'
 import {
+  countYears,
   filterCounts,
   getShelfView,
   type SeriesFilterState,
@@ -43,7 +44,7 @@ import { cn } from '../lib/cn'
 import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
 import { activeFilterCount } from './FilterChips'
-import { flattenVolumes } from '@shared/libraryFlat'
+import { allVolumes, flatFilterCounts, flattenVolumes } from '@shared/libraryFlat'
 import { FilterSidebar } from './FilterSidebar'
 import { FlatVolumeGrid } from './FlatVolumeGrid'
 import { SeriesGrid } from './SeriesGrid'
@@ -383,14 +384,40 @@ export function LibraryView(props: {
     () => (viewMode === 'flat' ? flattenVolumes(series, filters, sort) : []),
     [series, filters, sort, viewMode]
   )
+  const allFlatItems = useMemo(
+    () => (viewMode === 'flat' ? allVolumes(series) : []),
+    [series, viewMode]
+  )
   const resultCount = viewMode === 'flat' ? flatItems.length : visibleCount
-  const counts = useMemo(() => filterCounts(visible), [visible])
-  const allCounts = useMemo(() => filterCounts(series), [series])
+  const counts = useMemo(
+    () => (viewMode === 'flat' ? flatFilterCounts(flatItems) : filterCounts(visible)),
+    [viewMode, flatItems, visible]
+  )
+  const allCounts = useMemo(
+    () => (viewMode === 'flat' ? flatFilterCounts(allFlatItems) : filterCounts(series)),
+    [viewMode, allFlatItems, series]
+  )
+  const yearCounts = useMemo(
+    () =>
+      countYears(
+        viewMode === 'flat'
+          ? flatItems.map(item => item.series.year)
+          : visible.map(item => item.year)
+      ),
+    [viewMode, flatItems, visible]
+  )
   const shelfCounts = useMemo(() => getSeriesCounts(series), [series])
   const totalVolumes = useMemo(
     () => series.reduce((sum, item) => sum + item.volumes.length, 0),
     [series]
   )
+  const sidebarVisibleCount = viewMode === 'flat' ? flatItems.length : visibleCount
+  const sidebarTotalCount = viewMode === 'flat' ? totalVolumes : shelfCounts.total
+  const continueBandVisible =
+    viewMode === 'flat'
+      ? target !== null &&
+        flatItems.some(item => item.volume.folderPath === target.volume.folderPath)
+      : bandVisible
   useEffect(() => {
     try {
       localStorage.setItem(VIEW_STORAGE_KEY, viewMode)
@@ -570,7 +597,7 @@ export function LibraryView(props: {
       ? '还没有系列'
       : viewMode === 'flat'
         ? filtersActive
-          ? `${flatItems.length} 卷筛选结果`
+          ? `${flatItems.length} 卷 · 共 ${totalVolumes} 卷`
           : `${flatItems.length} 卷平铺展示`
         : filtersActive
           ? `${visibleCount} 个系列 · 共 ${shelfCounts.total} 个`
@@ -629,9 +656,10 @@ export function LibraryView(props: {
             filters={filters}
             counts={counts}
             allCounts={allCounts}
-            visible={visible}
-            visibleCount={visibleCount}
-            totalCount={shelfCounts.total}
+            yearCounts={yearCounts}
+            visibleCount={sidebarVisibleCount}
+            totalCount={sidebarTotalCount}
+            viewMode={viewMode}
             mobile={false}
             onChange={changeFilters}
             onClear={clearFilters}
@@ -650,9 +678,10 @@ export function LibraryView(props: {
               filters={filters}
               counts={counts}
               allCounts={allCounts}
-              visible={visible}
-              visibleCount={visibleCount}
-              totalCount={shelfCounts.total}
+              yearCounts={yearCounts}
+              visibleCount={sidebarVisibleCount}
+              totalCount={sidebarTotalCount}
+              viewMode={viewMode}
               mobile
               autoFocusClose
               onChange={changeFilters}
@@ -822,7 +851,7 @@ export function LibraryView(props: {
             ref={attachScroll}
             className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5"
           >
-            {bandVisible && current && target && (
+            {continueBandVisible && current && target && (
               <ContinueCard
                 series={current}
                 target={target}

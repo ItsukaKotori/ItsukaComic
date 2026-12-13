@@ -39,6 +39,35 @@ export interface SeriesFilterCounts {
   formats: Record<SeriesFormat, number>
 }
 
+export interface YearCounts {
+  '2020s': number
+  '2010s': number
+  '2000s': number
+  '1990s': number
+  earlier: number
+  unknown: number
+}
+
+export function countYears(years: Iterable<number | null>): YearCounts {
+  const result: YearCounts = {
+    '2020s': 0,
+    '2010s': 0,
+    '2000s': 0,
+    '1990s': 0,
+    earlier: 0,
+    unknown: 0
+  }
+  for (const year of years) {
+    if (year === null) result.unknown++
+    else if (year >= 2020 && year <= 2029) result['2020s']++
+    else if (year >= 2010 && year <= 2019) result['2010s']++
+    else if (year >= 2000 && year <= 2009) result['2000s']++
+    else if (year >= 1990 && year <= 1999) result['1990s']++
+    else if (year <= 1989) result.earlier++
+  }
+  return result
+}
+
 export interface SeriesShelfView {
   current: SeriesSummary | null
   target: ContinueTarget | null
@@ -47,7 +76,7 @@ export interface SeriesShelfView {
   visibleCount: number
 }
 
-interface CompiledFilters {
+export interface CompiledFilters {
   query: string
   tags: Set<string>
   yearMin: number | null
@@ -61,12 +90,12 @@ interface CompiledFilters {
   statuses: Set<'ongoing' | 'completed' | 'unknown'>
 }
 
-interface CountEntry {
+export interface CountEntry {
   label: string
   count: number
 }
 
-function normalizeKey(value: string): string {
+export function normalizeKey(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
@@ -94,7 +123,7 @@ export function seriesIsUnread(series: SeriesSummary): boolean {
   return available > 0
 }
 
-function compileFilters(filters: SeriesFilterState): CompiledFilters {
+export function compileFilters(filters: SeriesFilterState): CompiledFilters {
   const tags = new Set<string>()
   for (const tag of filters.tags) {
     const key = normalizeKey(tag)
@@ -131,12 +160,16 @@ function seriesTagKeys(series: SeriesSummary): Set<string> {
   return keys
 }
 
-function matchesQuery(series: SeriesSummary, query: string): boolean {
+export function matchesSeriesQueryMeta(series: SeriesSummary, query: string): boolean {
   if (!query) return true
   const title = seriesDisplayTitle(series).toLowerCase()
   if (title.includes(query) || series.title.toLowerCase().includes(query)) return true
   if (seriesDisplayAuthor(series).toLowerCase().includes(query)) return true
-  if (series.tags.some(tag => tag.toLowerCase().includes(query))) return true
+  return series.tags.some(tag => tag.toLowerCase().includes(query))
+}
+
+function matchesQuery(series: SeriesSummary, query: string): boolean {
+  if (matchesSeriesQueryMeta(series, query)) return true
   return series.volumes.some(volume => {
     if (volume.title.toLowerCase().includes(query)) return true
     const custom = volume.customTitle?.trim().toLowerCase() ?? ''
@@ -144,7 +177,10 @@ function matchesQuery(series: SeriesSummary, query: string): boolean {
   })
 }
 
-function matchesCompiled(series: SeriesSummary, filters: CompiledFilters): boolean {
+export function matchesSeriesMetaFilters(
+  series: SeriesSummary,
+  filters: CompiledFilters
+): boolean {
   if (filters.tags.size > 0 || filters.includeUntagged) {
     const tags = seriesTagKeys(series)
     if (tags.size === 0) {
@@ -169,6 +205,30 @@ function matchesCompiled(series: SeriesSummary, filters: CompiledFilters): boole
     }
   }
 
+  if (filters.authors.size > 0 || filters.includeUnknownAuthor) {
+    const author = seriesDisplayAuthor(series)
+    if (!author) {
+      if (!filters.includeUnknownAuthor) return false
+    } else {
+      if (filters.authors.size === 0) return false
+      if (!filters.authors.has(normalizeKey(author))) return false
+    }
+  }
+
+  if (filters.statuses.size > 0) {
+    const status =
+      series.status === 'ongoing' || series.status === 'completed'
+        ? series.status
+        : 'unknown'
+    if (!filters.statuses.has(status)) return false
+  }
+
+  return true
+}
+
+function matchesCompiled(series: SeriesSummary, filters: CompiledFilters): boolean {
+  if (!matchesSeriesMetaFilters(series, filters)) return false
+
   if (filters.reading.size > 0) {
     const matches =
       (filters.reading.has('finished') && seriesIsFinished(series)) ||
@@ -186,24 +246,6 @@ function matchesCompiled(series: SeriesSummary, filters: CompiledFilters): boole
       }
     }
     if (!matches) return false
-  }
-
-  if (filters.authors.size > 0 || filters.includeUnknownAuthor) {
-    const author = seriesDisplayAuthor(series)
-    if (!author) {
-      if (!filters.includeUnknownAuthor) return false
-    } else {
-      if (filters.authors.size === 0) return false
-      if (!filters.authors.has(normalizeKey(author))) return false
-    }
-  }
-
-  if (filters.statuses.size > 0) {
-    const status =
-      series.status === 'ongoing' || series.status === 'completed'
-        ? series.status
-        : 'unknown'
-    if (!filters.statuses.has(status)) return false
   }
 
   return matchesQuery(series, filters.query)
@@ -224,7 +266,7 @@ export function filterSeries(
   return series.filter(item => matchesCompiled(item, compiled))
 }
 
-function countEntry(map: Map<string, CountEntry>, value: string): void {
+export function countEntry(map: Map<string, CountEntry>, value: string): void {
   const label = value.trim()
   if (!label) return
   const key = normalizeKey(label)
@@ -234,7 +276,7 @@ function countEntry(map: Map<string, CountEntry>, value: string): void {
   else map.set(key, { label, count: 1 })
 }
 
-function countRecord(map: Map<string, CountEntry>): Record<string, number> {
+export function countRecord(map: Map<string, CountEntry>): Record<string, number> {
   return Object.fromEntries(
     [...map.values()]
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))

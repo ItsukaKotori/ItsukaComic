@@ -13,12 +13,12 @@ import {
   PanelLeftClose,
   Search
 } from 'lucide-react'
-import type { SeriesSummary } from '@shared/types'
 import type {
   SeriesFilterCounts,
   SeriesFilterState,
   SeriesFormat,
-  SeriesReadingState
+  SeriesReadingState,
+  YearCounts
 } from '@shared/libraryFilters'
 import { cn } from '../lib/cn'
 import { FilterChips, activeFilterCount } from './FilterChips'
@@ -260,9 +260,10 @@ export function FilterSidebar(props: {
   filters: SeriesFilterState
   counts: SeriesFilterCounts
   allCounts: SeriesFilterCounts
-  visible: SeriesSummary[]
+  yearCounts: YearCounts
   visibleCount: number
   totalCount: number
+  viewMode?: 'series' | 'flat'
   mobile: boolean
   autoFocusClose?: boolean
   onChange(filters: SeriesFilterState): void
@@ -273,9 +274,10 @@ export function FilterSidebar(props: {
     filters,
     counts,
     allCounts,
-    visible,
+    yearCounts,
     visibleCount,
     totalCount,
+    viewMode = 'series',
     mobile,
     autoFocusClose,
     onChange,
@@ -339,26 +341,15 @@ export function FilterSidebar(props: {
     allCounts.authors
   ])
 
-  const yearCounts = useMemo(() => {
-    const result = {
-      '2020s': 0,
-      '2010s': 0,
-      '2000s': 0,
-      '1990s': 0,
-      earlier: 0,
-      unknown: 0
-    }
-    for (const item of visible) {
-      const year = item.year
-      if (year === null) result.unknown++
-      else if (year >= 2020 && year <= 2029) result['2020s']++
-      else if (year >= 2010 && year <= 2019) result['2010s']++
-      else if (year >= 2000 && year <= 2009) result['2000s']++
-      else if (year >= 1990 && year <= 1999) result['1990s']++
-      else if (year <= 1989) result.earlier++
-    }
-    return result
-  }, [visible])
+  const formatOptions = useMemo(
+    () =>
+      viewMode === 'flat'
+        ? FORMAT_OPTIONS.filter(
+            option => option.value !== 'mixed' || filters.formats.includes('mixed')
+          )
+        : FORMAT_OPTIONS,
+    [viewMode, filters.formats]
+  )
 
   function toggleTag(name: string): void {
     const key = normalize(name)
@@ -450,7 +441,7 @@ export function FilterSidebar(props: {
             </span>
           </h2>
           <div className="mt-2 text-[9.5px] text-muted">
-            {visibleCount} / {totalCount} 个系列
+            {visibleCount} / {totalCount} {viewMode === 'flat' ? '卷' : '个系列'}
           </div>
         </div>
 
@@ -654,7 +645,7 @@ export function FilterSidebar(props: {
         </Section>
 
         <Section title="格式">
-          {FORMAT_OPTIONS.map(option => (
+          {formatOptions.map(option => (
             <OptionRow
               key={option.value}
               label={option.label}
