@@ -18,6 +18,7 @@ pub mod scan;
 pub mod schema;
 pub mod settings;
 pub mod snapshot;
+pub mod volume_info;
 
 pub use bookmarks::{
     Bookmark, ComicPageState, get_bookmarks, get_page_state, save_progress, toggle_bookmark,
@@ -58,3 +59,4 @@ pub use scan::{
 pub use schema::{SCHEMA_VERSION, create_schema};
 pub use settings::{SettingsError, get_setting, set_setting, validate_key};
 pub use snapshot::{ComicSummary, LibrarySnapshot, SeriesMeta, SeriesSummary, get_snapshot};
+pub use volume_info::{VolumeInfo, get_volume_info};

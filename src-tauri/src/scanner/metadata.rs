@@ -147,6 +147,19 @@ pub fn merge_volume_metadata(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComicInfo {
     pub title: Option<String>,
+    pub series: Option<String>,
+    pub number: Option<String>,
+    pub count: Option<String>,
+    pub volume: Option<String>,
+    pub penciller: Option<String>,
+    pub publisher: Option<String>,
+    pub summary: Option<String>,
+    pub language: Option<String>,
+    pub status: Option<String>,
+    pub format: Option<String>,
+    pub page_count: Option<String>,
+    pub genres: Vec<String>,
+    pub tags: Vec<String>,
     pub metadata: VolumeMetadata,
 }
 
@@ -178,27 +191,70 @@ pub fn read_comic_info_metadata(dir: &Path) -> Option<VolumeMetadata> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ComicInfoField {
     Title,
+    Series,
+    Number,
+    Count,
+    Volume,
     Year,
     Writer,
+    Penciller,
+    Publisher,
+    Summary,
     Genre,
     Tags,
+    Language,
+    Status,
+    Format,
+    PageCount,
 }
 
 impl ComicInfoField {
     fn from_tag(name: &str) -> Option<Self> {
         if name.eq_ignore_ascii_case("Title") {
             Some(Self::Title)
-        } else if name.eq_ignore_ascii_case("Year") {
-            Some(Self::Year)
+        } else if name.eq_ignore_ascii_case("Series") {
+            Some(Self::Series)
+        } else if name.eq_ignore_ascii_case("Number") {
+            Some(Self::Number)
+        } else if name.eq_ignore_ascii_case("Count") {
+            Some(Self::Count)
+        } else if name.eq_ignore_ascii_case("Volume") {
+            Some(Self::Volume)
         } else if name.eq_ignore_ascii_case("Writer") {
             Some(Self::Writer)
+        } else if name.eq_ignore_ascii_case("Penciller") {
+            Some(Self::Penciller)
+        } else if name.eq_ignore_ascii_case("Publisher") {
+            Some(Self::Publisher)
+        } else if name.eq_ignore_ascii_case("Summary") {
+            Some(Self::Summary)
         } else if name.eq_ignore_ascii_case("Genre") {
             Some(Self::Genre)
         } else if name.eq_ignore_ascii_case("Tags") {
             Some(Self::Tags)
+        } else if name.eq_ignore_ascii_case("LanguageISO") {
+            Some(Self::Language)
+        } else if name.eq_ignore_ascii_case("Status") {
+            Some(Self::Status)
+        } else if name.eq_ignore_ascii_case("Format") {
+            Some(Self::Format)
+        } else if name.eq_ignore_ascii_case("PageCount") {
+            Some(Self::PageCount)
+        } else if name.eq_ignore_ascii_case("Year") {
+            Some(Self::Year)
         } else {
             None
         }
+    }
+}
+
+fn set_first(target: &mut Option<String>, text: &str, has_child_elements: bool) {
+    if has_child_elements || target.is_some() {
+        return;
+    }
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        *target = Some(trimmed.to_string());
     }
 }
 
@@ -214,6 +270,17 @@ fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
     let mut active_has_child_elements = false;
 
     let mut title: Option<String> = None;
+    let mut series: Option<String> = None;
+    let mut number: Option<String> = None;
+    let mut count: Option<String> = None;
+    let mut volume: Option<String> = None;
+    let mut penciller: Option<String> = None;
+    let mut publisher: Option<String> = None;
+    let mut summary: Option<String> = None;
+    let mut language: Option<String> = None;
+    let mut status: Option<String> = None;
+    let mut format: Option<String> = None;
+    let mut comic_page_count: Option<String> = None;
     let mut year_count: usize = 0;
     let mut year_text: Option<String> = None;
     let mut writers: Vec<String> = Vec::new();
@@ -304,12 +371,40 @@ fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
                         let text = std::mem::take(&mut active_text);
                         match field {
                             ComicInfoField::Title => {
-                                if !active_has_child_elements {
-                                    let trimmed = text.trim();
-                                    if !trimmed.is_empty() && title.is_none() {
-                                        title = Some(trimmed.to_string());
-                                    }
-                                }
+                                set_first(&mut title, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Series => {
+                                set_first(&mut series, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Number => {
+                                set_first(&mut number, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Count => {
+                                set_first(&mut count, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Volume => {
+                                set_first(&mut volume, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Penciller => {
+                                set_first(&mut penciller, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Publisher => {
+                                set_first(&mut publisher, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Summary => {
+                                set_first(&mut summary, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Language => {
+                                set_first(&mut language, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Status => {
+                                set_first(&mut status, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::Format => {
+                                set_first(&mut format, &text, active_has_child_elements)
+                            }
+                            ComicInfoField::PageCount => {
+                                set_first(&mut comic_page_count, &text, active_has_child_elements)
                             }
                             ComicInfoField::Year => {
                                 year_count += 1;
@@ -352,8 +447,31 @@ fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
         .flat_map(|value| split_tag_list(value))
         .collect();
 
+    let genre_names: Vec<String> = genres
+        .iter()
+        .flat_map(|value| split_tag_list(value))
+        .map(str::to_string)
+        .collect();
+    let tag_names: Vec<String> = raw_tags
+        .iter()
+        .flat_map(|value| split_tag_list(value))
+        .map(str::to_string)
+        .collect();
     Some(ComicInfo {
         title,
+        series,
+        number,
+        count,
+        volume,
+        penciller,
+        publisher,
+        summary,
+        language,
+        status,
+        format,
+        page_count: comic_page_count,
+        genres: normalize_tag_names(&genre_names),
+        tags: normalize_tag_names(&tag_names),
         metadata: normalize_volume_metadata(year, author, &combined_tags),
     })
 }
@@ -536,6 +654,46 @@ mod tests {
             .year,
             Some(2019)
         );
+    }
+
+    #[test]
+    fn reads_full_comic_info_details() {
+        let dir = write_comic_info(
+            "<ComicInfo>\
+              <Title>第1话</Title>\
+              <Series>彼女、お借りします</Series>\
+              <Number>1</Number>\
+              <Count>9</Count>\
+              <Volume>1</Volume>\
+              <Writer>宫岛礼吏</Writer>\
+              <Penciller>宫岛礼吏</Penciller>\
+              <Publisher>讲谈社</Publisher>\
+              <Year>2017</Year>\
+              <Summary>简介文本</Summary>\
+              <Genre>恋爱, 喜剧</Genre>\
+              <Tags>租借女友, 校园</Tags>\
+              <LanguageISO>ja</LanguageISO>\
+              <Status>Ongoing</Status>\
+              <Format>Comic</Format>\
+              <PageCount>20</PageCount>\
+            </ComicInfo>",
+        );
+        let info = read_comic_info(dir.path()).unwrap();
+        assert_eq!(info.title.as_deref(), Some("第1话"));
+        assert_eq!(info.series.as_deref(), Some("彼女、お借りします"));
+        assert_eq!(info.number.as_deref(), Some("1"));
+        assert_eq!(info.count.as_deref(), Some("9"));
+        assert_eq!(info.volume.as_deref(), Some("1"));
+        assert_eq!(info.penciller.as_deref(), Some("宫岛礼吏"));
+        assert_eq!(info.publisher.as_deref(), Some("讲谈社"));
+        assert_eq!(info.summary.as_deref(), Some("简介文本"));
+        assert_eq!(info.language.as_deref(), Some("ja"));
+        assert_eq!(info.status.as_deref(), Some("Ongoing"));
+        assert_eq!(info.format.as_deref(), Some("Comic"));
+        assert_eq!(info.page_count.as_deref(), Some("20"));
+        assert_eq!(info.genres, vec!["恋爱", "喜剧"]);
+        assert_eq!(info.tags, vec!["租借女友", "校园"]);
+        assert_eq!(info.metadata.author, "宫岛礼吏");
     }
 
     #[test]

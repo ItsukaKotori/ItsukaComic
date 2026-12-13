@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { VirtuosoGrid } from 'react-virtuoso'
-import { BookOpen } from 'lucide-react'
+import { BookOpen, Info } from 'lucide-react'
 import type { ComicSummary } from '@shared/types'
 import {
   seriesDisplayTitle,
@@ -26,8 +26,9 @@ function volumeStatus(volume: ComicSummary): string {
 function FlatVolumeCard(props: {
   item: FlatVolume
   onOpenVolume(volumePath: string): void
+  onOpenInfo(volumePath: string): void
 }) {
-  const { item, onOpenVolume } = props
+  const { item, onOpenVolume, onOpenInfo } = props
   const { series, volume, index } = item
   const cover = useImageFallback(volume.coverPath, { width: 480 })
   const title = volumeDisplayTitle(volume, index)
@@ -40,6 +41,7 @@ function FlatVolumeCard(props: {
 
   return (
     <div className="flex min-w-0 flex-col">
+      <div className="relative">
       <button
         type="button"
         onClick={open}
@@ -70,6 +72,16 @@ function FlatVolumeCard(props: {
           </span>
         )}
       </button>
+      <button
+        type="button"
+        onClick={() => onOpenInfo(volume.folderPath)}
+        aria-label={`查看《${seriesDisplayTitle(series)}》${title}的卷信息`}
+        title="卷信息"
+        className="absolute bottom-2 right-2 z-10 flex size-7 items-center justify-center rounded-full border border-paper/40 bg-ink/65 text-paper shadow-menu backdrop-blur transition-colors hover:bg-ink"
+      >
+        <Info aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
+      </button>
+      </div>
 
       <div className="mt-2 min-w-0">
         <button
@@ -108,8 +120,9 @@ export function FlatVolumeGrid(props: {
   items: FlatVolume[]
   scrollParent: HTMLElement | null
   onOpenVolume(volumePath: string): void
+  onOpenInfo(volumePath: string): void
 }) {
-  const { items, scrollParent, onOpenVolume } = props
+  const { items, scrollParent, onOpenVolume, onOpenInfo } = props
 
   if (items.length <= VIRTUALIZE_ABOVE) {
     return (
@@ -119,6 +132,7 @@ export function FlatVolumeGrid(props: {
             key={item.volume.folderPath}
             item={item}
             onOpenVolume={onOpenVolume}
+            onOpenInfo={onOpenInfo}
           />
         ))}
       </div>
@@ -135,7 +149,11 @@ export function FlatVolumeGrid(props: {
         computeItemKey={(_, item) => item.volume.folderPath}
         itemContent={(_, item) => (
           <div className="flex flex-col">
-            <FlatVolumeCard item={item} onOpenVolume={onOpenVolume} />
+            <FlatVolumeCard
+              item={item}
+              onOpenVolume={onOpenVolume}
+              onOpenInfo={onOpenInfo}
+            />
           </div>
         )}
         listClassName={GRID_CLASS}

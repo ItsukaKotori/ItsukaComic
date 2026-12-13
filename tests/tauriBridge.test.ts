@@ -475,3 +475,14 @@ describe('installTauriBridge volume renames', () => {
     })
   })
 })
+
+describe('installTauriBridge volume info', () => {
+  it('routes getVolumeInfo through get_volume_info', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+    await bridge().getVolumeInfo('/comics/Series/Vol 1')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_volume_info', {
+      folderPath: '/comics/Series/Vol 1'
+    })
+  })
+})

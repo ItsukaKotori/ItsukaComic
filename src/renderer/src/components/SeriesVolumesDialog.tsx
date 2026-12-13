@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   GripVertical,
+  Info,
   X
 } from 'lucide-react'
 import type { ComicSummary, SeriesSummary } from '@shared/types'
@@ -63,6 +64,7 @@ export function SeriesVolumesDialog({
   triggerEl,
   onClose,
   onOpenVolume,
+  onOpenInfo,
   onRelinkVolume,
   onRemoveVolume,
   onReordered
@@ -73,6 +75,7 @@ export function SeriesVolumesDialog({
   triggerEl?: HTMLElement | null
   onClose(): void
   onOpenVolume(volumePath: string): void
+  onOpenInfo?(volumePath: string): void
   onRelinkVolume?(volumePath: string): void
   onRemoveVolume?(volumePath: string): void
   onReordered?(): void
@@ -299,6 +302,17 @@ export function SeriesVolumesDialog({
                           )}
                         </div>
                       </div>
+                      {onOpenInfo && (
+                        <button
+                          type="button"
+                          aria-label={`查看${volumeDisplayTitle(volume, index)}的卷信息`}
+                          title="卷信息"
+                          onClick={() => onOpenInfo(volume.folderPath)}
+                          className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea"
+                        >
+                          <Info aria-hidden="true" className="size-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`上移${volumeDisplayTitle(volume, index)}`}
@@ -400,6 +414,17 @@ export function SeriesVolumesDialog({
                       <span className="flex-none whitespace-nowrap rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] tracking-[.06em] text-muted">
                         {volumeKindLabel(selected.kind)}
                       </span>
+                    )}
+                    {onOpenInfo && (
+                      <button
+                        type="button"
+                        aria-label={`查看${selectedLabel}的卷信息`}
+                        title="卷信息"
+                        onClick={() => onOpenInfo(selected.folderPath)}
+                        className="flex size-6 flex-none items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea"
+                      >
+                        <Info aria-hidden="true" className="size-3" />
+                      </button>
                     )}
                     {volumeFolderName(selected.folderPath) && (
                       <span

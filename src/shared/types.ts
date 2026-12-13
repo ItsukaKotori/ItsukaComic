@@ -7,6 +7,38 @@ export type EpubMode = 'images' | 'fixed' | 'reflowable'
 export type ComicReader = 'pages' | 'epub'
 
 /** 书架快照使用的卷摘要，不携带全部页路径 */
+export interface VolumeInfo {
+  folderPath: string
+  seriesPath: string
+  title: string
+  seriesTitle: string
+  folderName: string
+  kind: string
+  pageCount: number
+  lastPageIndex: number
+  progress: number
+  isFinished: boolean
+  isMissing: boolean
+  issue: string | null
+  comicInfoPresent: boolean
+  comicTitle: string | null
+  series: string | null
+  number: string | null
+  count: string | null
+  volume: string | null
+  writer: string
+  penciller: string | null
+  publisher: string | null
+  year: number | null
+  summary: string | null
+  genres: string[]
+  tags: string[]
+  language: string | null
+  status: string | null
+  format: string | null
+  comicInfoPageCount: string | null
+}
+
 export interface ComicSummary {
   folderPath: string
   /** 所属系列文件夹 */
@@ -254,6 +286,7 @@ export interface ComicApi {
     currentVisibleIndex: number
   ): Promise<PageVisibilityResult>
   getPageSize(folderPath: string): Promise<PageSize | null>
+  getVolumeInfo(folderPath: string): Promise<VolumeInfo | null>
   getPageFailure(pageRef: string): Promise<ArchivePageFailure | null>
   readEpub(folderPath: string): Promise<ArrayBuffer | null>
   setComicCover(folderPath: string, pagePath: string): Promise<boolean>

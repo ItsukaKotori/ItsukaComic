@@ -13,6 +13,7 @@ import { EpubReaderView } from './components/EpubReaderView'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
 import { RecentArchivesDialog } from './components/RecentArchivesDialog'
+import { VolumeInfoDialog } from './components/VolumeInfoDialog'
 import { SettingsView } from './components/SettingsView'
 import { MetadataDialog } from './components/MetadataDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
@@ -39,6 +40,7 @@ export function App() {
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
   const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
   const [recentOpen, setRecentOpen] = useState(false)
+  const [volumeInfoPath, setVolumeInfoPath] = useState<string | null>(null)
   const [dropActive, setDropActive] = useState(false)
   const [openNotice, setOpenNotice] = useState<string | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
@@ -211,6 +213,7 @@ export function App() {
           hasUpdate={update.status?.phase === 'available'}
           onSettings={() => setSettingsOpen(true)}
           onRecentArchives={() => setRecentOpen(true)}
+          onOpenInfo={setVolumeInfoPath}
           onOpenVolume={(folderPath, returnFocus) => void openVolume(folderPath, returnFocus)}
           onEditSeries={editSeries}
           onRemoveVolume={setRemovingVolume}
@@ -244,6 +247,16 @@ export function App() {
           snapshot={snapshot}
           update={update}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {volumeInfoPath && (
+        <VolumeInfoDialog
+          folderPath={volumeInfoPath}
+          onClose={() => setVolumeInfoPath(null)}
+          onRead={path => {
+            setVolumeInfoPath(null)
+            void openVolume(path, returnFocusRef.current ?? undefined)
+          }}
         />
       )}
       {recentOpen && (

@@ -2,7 +2,7 @@
 
 use tauri::State;
 
-use crate::library::{VolumeRenamePreview, VolumeRenameReport};
+use crate::library::{VolumeInfo, VolumeRenamePreview, VolumeRenameReport};
 use crate::state::AppState;
 
 pub fn preview_volume_renames_for(
@@ -18,6 +18,22 @@ pub fn apply_volume_renames_for(
     series_path: &str,
 ) -> Result<VolumeRenameReport, String> {
     state.library.rename_volumes(series_path.to_string())
+}
+
+pub fn get_volume_info_for(
+    state: &AppState,
+    folder_path: &str,
+) -> Result<Option<VolumeInfo>, String> {
+    let conn = state.lock();
+    crate::library::get_volume_info(&conn, folder_path).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn get_volume_info(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<Option<VolumeInfo>, String> {
+    get_volume_info_for(state.inner(), &folder_path)
 }
 
 #[tauri::command(async)]

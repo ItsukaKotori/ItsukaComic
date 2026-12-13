@@ -10,6 +10,7 @@ import type {
   OpenComicResult,
   RecentArchive,
   SeriesMetadataUpdate,
+  VolumeInfo,
   VolumeRenamePreview,
   VolumeRenameReport
 } from '@shared/types'
@@ -62,6 +63,8 @@ export async function installTauriBridge(): Promise<void> {
     },
     getPageSize: (pageRef: string) =>
       invoke('get_page_size', { pageRef }),
+    getVolumeInfo: (folderPath: string) =>
+      invoke<VolumeInfo | null>('get_volume_info', { folderPath }),
     openComic: (folderPath: string) =>
       invoke<OpenComicResult | null>('open_comic_command', { folderPath }),
     updateComic: (folderPath: string, metadata: ComicMetadata) =>

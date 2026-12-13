@@ -331,6 +331,7 @@ export function LibraryView(props: {
   hasUpdate?: boolean
   onSettings(): void
   onRecentArchives(): void
+  onOpenInfo(volumePath: string): void
   onOpenVolume(volumePath: string, returnFocus?: HTMLElement): void
   onEditSeries(series: SeriesSummary): void
   onRemoveVolume(volume: ComicSummary): void
@@ -344,6 +345,7 @@ export function LibraryView(props: {
     hasUpdate = false,
     onSettings,
     onRecentArchives,
+    onOpenInfo,
     onOpenVolume,
     onEditSeries,
     onRemoveVolume,
@@ -887,6 +889,7 @@ export function LibraryView(props: {
                 items={flatItems}
                 scrollParent={scrollEl}
                 onOpenVolume={path => onOpenVolume(path)}
+                onOpenInfo={onOpenInfo}
               />
             ) : (
               <SeriesGrid
@@ -909,6 +912,7 @@ export function LibraryView(props: {
           <SeriesVolumesDialog
             series={pickerSeries}
             open={pickerSeries !== null}
+            onOpenInfo={onOpenInfo}
             anchorEl={picker?.anchorEl ?? null}
             triggerEl={picker?.triggerEl ?? null}
             onClose={() => setPicker(null)}
