@@ -212,7 +212,6 @@ impl LibraryService {
         })
     }
 
-    /// 窗口重新聚焦时的兜底刷新：非阻塞入队一次可折叠的后台全量刷新，并重新注册当前监控根目录以重试此前失败的根。
     /// 在扫描工作线程上按 ComicInfo 重命名卷目录，避免 watcher 重扫读到半改名状态。
     pub fn rename_volumes(&self, series_path: String) -> Result<VolumeRenameReport, String> {
         if self.shutting_down.load(Ordering::Acquire) {
@@ -230,6 +229,7 @@ impl LibraryService {
             .map_err(|_| "library scan worker stopped".to_string())?
     }
 
+    /// 窗口重新聚焦时的兜底刷新：非阻塞入队一次可折叠的后台全量刷新，并重新注册当前监控根目录以重试此前失败的根。
     pub fn refresh_on_focus(&self) {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
@@ -472,9 +472,13 @@ fn handle_rename_volumes(
 ) -> Result<VolumeRenameReport, String> {
     let mut conn = core.lock_db();
     let report = apply_volume_renames(&mut conn, series_path).map_err(|error| error.to_string())?;
-    let snapshot = get_snapshot(&conn).map_err(|error| error.to_string())?;
+    let snapshot = get_snapshot(&conn);
     drop(conn);
-    core.emit_change(snapshot);
+    match snapshot {
+        Ok(snapshot) if !report.renamed.is_empty() => core.emit_change(snapshot),
+        Ok(_) => {}
+        Err(error) => eprintln!("failed to snapshot after volume rename: {error}"),
+    }
     Ok(report)
 }
 

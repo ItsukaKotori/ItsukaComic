@@ -20,10 +20,13 @@ export function VolumeRenameDialog(props: {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [applying, setApplying] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let active = true
     setLoading(true)
+    setPreviews(null)
+    setReport(null)
     setError(null)
     void api
       .previewVolumeRenames(seriesPath)
@@ -40,7 +43,7 @@ export function VolumeRenameDialog(props: {
     return () => {
       active = false
     }
-  }, [seriesPath])
+  }, [seriesPath, reloadKey])
 
   async function apply(): Promise<void> {
     if (applying) return
@@ -67,8 +70,8 @@ export function VolumeRenameDialog(props: {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/35 backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
-        <Dialog.Content className="paper-grain fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-64px)] w-[620px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-[6px] border border-line-2 bg-paper-2 shadow-sheet data-[state=open]:animate-fade-in">
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-ink/35 backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
+        <Dialog.Content className="paper-grain fixed left-1/2 top-1/2 z-[60] flex max-h-[calc(100vh-64px)] w-[620px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-[6px] border border-line-2 bg-paper-2 shadow-sheet data-[state=open]:animate-fade-in">
           <div className="flex items-start justify-between gap-4 px-6 pt-5">
             <div>
               <div className="mb-1.5 font-mono text-[8.5px] tracking-[.2em] text-muted">
@@ -98,20 +101,7 @@ export function VolumeRenameDialog(props: {
                 {error}
                 <Button
                   variant="ghost"
-                  onClick={() => {
-                    setLoading(true)
-                    setError(null)
-                    void api
-                      .previewVolumeRenames(seriesPath)
-                      .then(rows => {
-                        setPreviews(rows)
-                        setLoading(false)
-                      })
-                      .catch(() => {
-                        setError('无法读取卷目录信息。')
-                        setLoading(false)
-                      })
-                  }}
+                  onClick={() => setReloadKey(key => key + 1)}
                 >
                   重试
                 </Button>
@@ -119,21 +109,21 @@ export function VolumeRenameDialog(props: {
             ) : report ? (
               <RenameReportView report={report} />
             ) : (
-              <>
-                <PreviewList previews={previews ?? []} />
-                {error && (
-                  <p role="alert" className="mt-3 text-[11px] text-tea">
-                    {error}
-                  </p>
-                )}
-              </>
+              <PreviewList previews={previews ?? []} />
             )}
           </div>
+          {error && previews && !report && (
+            <p role="alert" className="border-t border-tea/25 bg-tea/5 px-6 py-2 text-[11px] text-tea">
+              {error}
+            </p>
+          )}
 
           <div className="flex items-center justify-between gap-4 border-t border-line px-6 py-4">
             <span className="text-[10px] text-muted">
               {report
-                ? '目录已更新，书库会自动刷新。'
+                ? report.renamed.length > 0
+                  ? '目录已更新，书库会自动刷新。'
+                  : '没有目录被重命名。'
                 : loading
                   ? ''
                   : `共 ${previews?.length ?? 0} 卷 · 可重命名 ${count} 卷`}
@@ -162,6 +152,13 @@ export function VolumeRenameDialog(props: {
 }
 
 function PreviewList(props: { previews: VolumeRenamePreview[] }) {
+  if (props.previews.length === 0) {
+    return (
+      <p className="flex h-[160px] items-center justify-center px-6 text-center text-[11.5px] leading-6 text-muted">
+        这个系列没有可处理的图片卷。只有带 ComicInfo.xml 的图片卷会参与重命名。
+      </p>
+    )
+  }
   return (
     <ul className="divide-y divide-line">
       {props.previews.map(row => {
@@ -172,8 +169,8 @@ function PreviewList(props: { previews: VolumeRenamePreview[] }) {
               <span className="block truncate font-mono text-[11px] text-ink-2" title={row.folderPath}>
                 {row.currentName}
               </span>
-              {row.title && row.status !== 'error' && (
-                <span className="mt-0.5 block truncate text-[10px] text-muted">
+              {row.title && (
+                <span className="mt-0.5 block truncate text-[10px] text-muted" title={row.title}>
                   {row.title}
                 </span>
               )}
@@ -187,13 +184,19 @@ function PreviewList(props: { previews: VolumeRenamePreview[] }) {
               {row.status === 'rename' && (
                 <>
                   <ArrowRight aria-hidden="true" className="size-3 flex-none text-muted" />
-                  <span className="truncate font-mono">{row.newName}</span>
+                  <span className="truncate font-mono" title={row.newName ?? undefined}>
+                    {row.newName}
+                  </span>
                 </>
               )}
               {row.status === 'unchanged' && (
                 <span className="text-muted">无需改名</span>
               )}
-              {row.status === 'error' && <span className="truncate">{errorText}</span>}
+              {row.status === 'error' && (
+                <span className="truncate" title={errorText ?? undefined}>
+                  {errorText}
+                </span>
+              )}
             </span>
           </li>
         )

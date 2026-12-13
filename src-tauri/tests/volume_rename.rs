@@ -305,24 +305,52 @@ fn rollback_when_database_update_fails() {
 
 #[test]
 fn apply_runs_on_scan_worker() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let (dir, conn) = database();
     let series = dir.path().join("Series");
-    fs::create_dir_all(&series).unwrap();
-    add_full_volume(&conn, &series, "old", "New", 0);
+    let old = series.join("old");
+    write_comic_info(&old, "New");
+    fs::write(old.join("001.webp"), b"1").unwrap();
     let service = LibraryService::new(conn);
-    service.scan_paths(vec![series.clone()]).unwrap();
+    let changes = Arc::new(AtomicUsize::new(0));
+    let seen = changes.clone();
+    service.set_on_change(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+    });
+
+    service
+        .add_watched_folder(dir.path().to_path_buf())
+        .unwrap();
+    assert!(
+        service
+            .snapshot()
+            .unwrap()
+            .comics
+            .iter()
+            .any(|comic| comic.folder_path.ends_with("/old"))
+    );
+
     let report = service
         .rename_volumes(series.to_string_lossy().into_owned())
         .unwrap();
     assert_eq!(report.renamed.len(), 1);
+    service.refresh_all().unwrap();
     let snapshot = service.snapshot().unwrap();
-    let paths: Vec<&str> = snapshot
-        .comics
-        .iter()
-        .map(|comic| comic.folder_path.as_str())
-        .collect();
-    assert!(paths.iter().any(|path| path.ends_with("/New")));
-    assert!(!paths.iter().any(|path| path.ends_with("/old")));
+    assert!(
+        snapshot
+            .comics
+            .iter()
+            .any(|comic| comic.folder_path.ends_with("/New") && !comic.is_missing)
+    );
+    assert!(
+        !snapshot
+            .comics
+            .iter()
+            .any(|comic| comic.folder_path.ends_with("/old"))
+    );
+    assert!(changes.load(Ordering::SeqCst) > 0);
 }
 
 #[test]
@@ -350,4 +378,100 @@ fn applies_case_only_and_unchanged_names() {
         )
         .unwrap();
     assert!(folder.ends_with("/Vol 1"), "{folder}");
+}
+
+#[test]
+fn rejects_series_root_and_nested_ancestors() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    write_comic_info(&series, "Root Title");
+    conn.execute(
+        "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                            last_page_index, progress, is_finished, added_at, sort_order, is_missing)
+         VALUES (?1, ?1, 'Series', '', 'images', 1, 0, 0, 0, '2026-01-01', 0, 0)",
+        params![series.to_string_lossy()],
+    )
+    .unwrap();
+    let rows = preview(&conn, &series);
+    assert_eq!(rows[0].error, Some(VolumeRenameError::InvalidName));
+
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    let parent = series.join("Parent");
+    write_comic_info(&parent, "Parent Title");
+    write_comic_info(&parent.join("Child"), "Child Title");
+    fs::write(parent.join("Child").join("001.webp"), b"x").unwrap();
+    for (folder, name) in [(&parent, "Parent"), (&parent.join("Child"), "Child")] {
+        conn.execute(
+            "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                                last_page_index, progress, is_finished, added_at, sort_order, is_missing)
+             VALUES (?1, ?2, ?3, '', 'images', 1, 0, 0, 0, '2026-01-01', 0, 0)",
+            params![folder.to_string_lossy(), series.to_string_lossy(), name],
+        )
+        .unwrap();
+    }
+    let rows = preview(&conn, &series);
+    assert_eq!(rows[0].error, Some(VolumeRenameError::InvalidName));
+}
+
+#[test]
+fn broken_symlink_target_is_target_exists() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    add_volume(&conn, &series, "old", 0, Some("Target"));
+    std::os::unix::fs::symlink(series.join("missing"), series.join("Target")).unwrap();
+    let rows = preview(&conn, &series);
+    assert_eq!(rows[0].error, Some(VolumeRenameError::TargetExists));
+}
+
+#[test]
+fn missing_directory_reports_rename_failed() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    let missing = series.join("gone");
+    conn.execute(
+        "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                            last_page_index, progress, is_finished, added_at, sort_order, is_missing)
+         VALUES (?1, ?2, 'gone', '', 'images', 1, 0, 0, 0, '2026-01-01', 0, 0)",
+        params![missing.to_string_lossy(), series.to_string_lossy()],
+    )
+    .unwrap();
+    let rows = preview(&conn, &series);
+    assert_eq!(rows[0].error, Some(VolumeRenameError::RenameFailed));
+}
+
+#[test]
+fn db_only_target_collision_is_target_exists() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    add_volume(&conn, &series, "old", 0, Some("Taken"));
+    let ghost = series.join("Taken");
+    conn.execute(
+        "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                            last_page_index, progress, is_finished, added_at, sort_order, is_missing)
+         VALUES (?1, ?2, 'ghost', '', 'images', 1, 0, 0, 0, '2026-01-01', 1, 1)",
+        params![ghost.to_string_lossy(), series.to_string_lossy()],
+    )
+    .unwrap();
+    let rows = preview(&conn, &series);
+    assert_eq!(rows[0].error, Some(VolumeRenameError::TargetExists));
+}
+
+#[test]
+fn unchanged_wins_over_duplicate() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    fs::create_dir_all(&series).unwrap();
+    add_volume(&conn, &series, "Book", 0, Some("Book"));
+    add_volume(&conn, &series, "old", 1, Some("book"));
+    let rows = preview(&conn, &series);
+    assert_eq!(rows[0].status, VolumeRenameStatus::Unchanged);
+    assert!(matches!(
+        rows[1].error,
+        Some(VolumeRenameError::TargetExists | VolumeRenameError::DuplicateTarget)
+    ));
 }

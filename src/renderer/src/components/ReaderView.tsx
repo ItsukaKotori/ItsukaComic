@@ -101,6 +101,7 @@ export function ReaderView(props: {
 }) {
   const { detail, onExit, onOpenVolume } = props
   const temporary = detail.temporary === true
+  const folderName = volumeFolderName(detail.folderPath)
   const [pages, setPages] = useState<string[]>(() => [...detail.imagePaths])
   const total = pages.length
   const virtuosoRef = useRef<VirtuosoHandle>(null)
@@ -1247,7 +1248,7 @@ export function ReaderView(props: {
                   : mode === 'page'
                     ? '单页 · 每划一下翻一页'
                     : `双页 · ${direction === 'rtl' ? '右开本' : '左开本'}`}
-                {` · ${volumeFolderName(detail.folderPath)}`}
+                {folderName ? ` · ${folderName}` : ''}
               </span>
             </span>
 

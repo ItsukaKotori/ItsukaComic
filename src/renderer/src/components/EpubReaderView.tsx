@@ -12,9 +12,8 @@ import {
   X
 } from 'lucide-react'
 import type { Bookmark, OpenComicResult } from '@shared/types'
-import { bookmarkDisplayLabel } from '@shared/comicMeta'
+import { bookmarkDisplayLabel, volumeFolderName } from '@shared/comicMeta'
 import { api } from '../api'
-import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 
@@ -447,6 +446,7 @@ export function EpubReaderView(props: {
   }
 
   const temporary = detail.temporary === true
+  const folderName = volumeFolderName(detail.folderPath)
   const prevVolume = temporary ? null : detail.previousVolume
   const nextVolume = temporary ? null : detail.nextVolume
   const showPrev = atStart && prevVolume !== null && !prevDismissed
@@ -560,7 +560,7 @@ export function EpubReaderView(props: {
           </span>
           <span className="truncate text-[10px] text-[#B7AA96]">
             {detail.author ? `${detail.author} · ` : ''}
-            {typeLabel} · {percent}% · {volumeFolderName(detail.folderPath)}
+            {typeLabel} · {percent}%{folderName ? ` · ${folderName}` : ''}
           </span>
         </span>
 

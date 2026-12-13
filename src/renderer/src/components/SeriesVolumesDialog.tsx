@@ -288,13 +288,15 @@ export function SeriesVolumesDialog({
                           {volumeDisplayTitle(volume, index)}
                         </div>
                         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[9.5px] text-muted">
-                          <span className="flex-none">{volumeStatus(volume)}</span>
-                          <span
-                            className="truncate font-mono text-[9px] text-muted/75"
-                            title={volume.folderPath}
-                          >
-                            {volumeFolderName(volume.folderPath)}
-                          </span>
+                          <span className="flex-none whitespace-nowrap">{volumeStatus(volume)}</span>
+                          {volumeFolderName(volume.folderPath) && (
+                            <span
+                              className="min-w-0 truncate font-mono text-[9px] text-muted/75"
+                              title={volume.folderPath}
+                            >
+                              {volumeFolderName(volume.folderPath)}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <button
@@ -388,24 +390,26 @@ export function SeriesVolumesDialog({
 
                 <div className="mt-1 flex items-center justify-between gap-4 border-t border-line pt-3.5">
                   <div className="flex min-w-0 items-baseline gap-2.5">
-                    <span className="font-display text-[16px] font-semibold leading-tight tracking-[.04em] text-ink">
+                    <span className="flex-none whitespace-nowrap font-display text-[16px] font-semibold leading-tight tracking-[.04em] text-ink">
                       {selectedLabel}
                     </span>
-                    <span className="text-[11px] text-muted">
+                    <span className="flex-none whitespace-nowrap text-[11px] text-muted">
                       {selected.issue ? issueDisplayLabel(selected.issue) : status}
                     </span>
                     {volumeKindLabel(selected.kind) && (
-                      <span className="rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] tracking-[.06em] text-muted">
+                      <span className="flex-none whitespace-nowrap rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] tracking-[.06em] text-muted">
                         {volumeKindLabel(selected.kind)}
                       </span>
                     )}
-                    <span
-                      className="max-w-[220px] truncate font-mono text-[9.5px] tracking-[.04em] text-muted"
-                      title={selected.folderPath}
-                    >
-                      {volumeFolderName(selected.folderPath)}
-                    </span>
-                    <span className="font-mono text-[9.5px] tracking-[.06em] text-muted">
+                    {volumeFolderName(selected.folderPath) && (
+                      <span
+                        className="min-w-0 truncate font-mono text-[9.5px] tracking-[.04em] text-muted"
+                        title={selected.folderPath}
+                      >
+                        {volumeFolderName(selected.folderPath)}
+                      </span>
+                    )}
+                    <span className="flex-none whitespace-nowrap font-mono text-[9.5px] tracking-[.06em] text-muted">
                       {selectedIndex + 1} / {series.volumes.length}
                     </span>
                   </div>
