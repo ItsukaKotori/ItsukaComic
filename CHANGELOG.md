@@ -4,7 +4,7 @@
 
 ### Tauri 迁移
 
-- 运行时从 Electron 迁移到 Tauri v2：dmg 约 14 MiB、`.app` 约 33 MiB，空闲内存约为 Electron 的 30–40%，5,000 系列书库空闲 CPU 接近 0。
+- 运行时从 Electron 迁移到 Tauri v2：dmg 约 14 MiB、`.app` 约 33 MiB，整应用空闲 RSS 约为 Electron 的 48%（含 WebKit helper），5,000 系列书库空闲 CPU 接近 0。
 - 数据无缝迁移：旧 `library.json` 导入 SQLite，v1–v7 升到 v8；进度、标签、隐藏页、最近临时打开、阅读器偏好与侧栏状态保留。
 - 临时 CBZ/ZIP 查看迁移到 Rust：窗口拖入、`⌘O`、最近记录与退出清理保持不变。
 - 更新器迁移到 Rust：自动检查、24 小时节流、下载 + sha256 校验、Finder 显示、取消，不自动安装。
