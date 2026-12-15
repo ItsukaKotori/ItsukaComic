@@ -265,6 +265,7 @@ function ContinueCard({
 export function LibraryView(props: {
   series: SeriesSummary[]
   loading: boolean
+  active?: boolean
   onSettings(): void
   onOpenInfo(volumePath: string): void
   onOpenVolume(volumePath: string, returnFocus?: HTMLElement): void
@@ -276,6 +277,7 @@ export function LibraryView(props: {
   const {
     series,
     loading,
+    active = true,
     onSettings,
     onOpenInfo,
     onOpenVolume,
@@ -426,6 +428,7 @@ export function LibraryView(props: {
   }, [narrow, drawerOpen])
 
   useEffect(() => {
+    if (!active) return
     const onKey = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         if (document.querySelector('[role="dialog"]')) return
@@ -436,7 +439,7 @@ export function LibraryView(props: {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [active])
 
   useEffect(() => {
     if (!notice) return

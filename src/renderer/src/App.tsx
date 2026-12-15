@@ -216,6 +216,7 @@ export function App() {
               key={libraryRevision}
               series={snapshot?.series ?? []}
               loading={snapshot === null}
+              active={page === 'library'}
               onSettings={() => setPage('settings')}
               onOpenInfo={setVolumeInfoPath}
               onOpenVolume={(folderPath, returnFocus) =>

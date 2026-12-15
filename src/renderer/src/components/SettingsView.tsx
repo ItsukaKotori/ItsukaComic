@@ -63,7 +63,7 @@ const SECTIONS: SettingsSection[] = [
     icon: FolderOpen,
     eyebrow: '01 · FOLDERS',
     title: '书库来源',
-    indexHint: '监控文件夹、自动扫描与缺失清理',
+    indexHint: '监控文件夹与缺失清理',
     description:
       '监控下列文件夹。一个系列文件夹下，每个直接包含图片的子文件夹、单个 PDF 或单个 EPUB 都会被识别为一卷；文件夹本身直接包含这些内容时视为单卷系列。'
   },
@@ -72,7 +72,7 @@ const SECTIONS: SettingsSection[] = [
     icon: Archive,
     eyebrow: '02 · BACKUP',
     title: '备份与恢复',
-    indexHint: '备份书库、恢复与恢复前安全备份',
+    indexHint: '备份、恢复与安全备份',
     description:
       '备份阅读进度、标签、书签、隐藏页、卷顺序和偏好设置；恢复前会先为当前书库生成安全备份。漫画文件本身不在备份里。'
   },
@@ -81,7 +81,7 @@ const SECTIONS: SettingsSection[] = [
     icon: HardDrive,
     eyebrow: '03 · CACHE',
     title: '页面缓存',
-    indexHint: '缓存占用、容量上限与清空',
+    indexHint: '占用、上限与清空',
     description:
       'PDF 渲染页、超长图切片和 EPUB 图片缓存；可随时清空，阅读时会重新生成。'
   },
@@ -90,7 +90,7 @@ const SECTIONS: SettingsSection[] = [
     icon: Download,
     eyebrow: '04 · ABOUT',
     title: '更新与关于',
-    indexHint: '检查新版本、更新日志与版本信息',
+    indexHint: '版本、更新与日志',
     description:
       '检查新版本并在应用内下载、校验更新；ItsukaComic 只把数据保存在本机。'
   }
@@ -539,7 +539,7 @@ export function SettingsView(props: {
         <div className="overflow-hidden rounded-[6px] border border-line-2/70 bg-paper-2 shadow-panel">
           <ul className="divide-y divide-line">
             {folders.map(folder => (
-              <li key={folder} className="px-5 py-4">
+              <li key={folder} className="px-5 py-4 transition-colors hover:bg-paper/60">
                 <div className="flex items-center gap-3.5">
                   <span className="flex size-9 flex-none items-center justify-center rounded-[4px] border border-line bg-paper-3/55 text-tea/80">
                     <Folder
@@ -676,7 +676,11 @@ export function SettingsView(props: {
         <div className="mt-4 overflow-hidden rounded-[6px] border border-line-2/70 bg-paper-2 shadow-panel">
           <ul className="divide-y divide-line">
             {(showAllBackups ? backups : backups?.slice(0, 5))?.map(entry => (
-              <li key={entry.path} className="px-5 py-4" title={entry.fileName}>
+              <li
+                key={entry.path}
+                className="px-5 py-4 transition-colors hover:bg-paper/60"
+                title={entry.fileName}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1203,7 +1207,7 @@ export function SettingsView(props: {
         <div className="flex min-h-0 flex-1">
           <nav
             aria-label="设置分类"
-            className="w-[272px] flex-none overflow-y-auto pb-8 pl-12 pr-7 pt-5"
+            className="w-[288px] flex-none overflow-y-auto pb-8 pl-12 pr-8 pt-5"
           >
             <div className="flex flex-col gap-1">{navItems}</div>
           </nav>
