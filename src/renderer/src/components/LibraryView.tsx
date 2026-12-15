@@ -5,12 +5,9 @@ import {
   BookOpen,
   Check,
   ChevronDown,
-  Grid2X2,
-  History,
   Plus,
   RefreshCw,
   Search,
-  Settings,
   SlidersHorizontal
 } from 'lucide-react'
 import type {
@@ -41,7 +38,6 @@ import {
 import { api } from '../api'
 import { useImageFallback } from '../lib/useImageFallback'
 import { cn } from '../lib/cn'
-import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
 import { activeFilterCount } from './FilterChips'
 import { allVolumes, flatFilterCounts, flattenVolumes } from '@shared/libraryFlat'
@@ -56,6 +52,7 @@ import { FilterSidebar } from './FilterSidebar'
 import { FlatVolumeGrid } from './FlatVolumeGrid'
 import { SeriesGrid } from './SeriesGrid'
 import { SeriesVolumesDialog } from './SeriesVolumesDialog'
+import { PageHeader } from './PageHeader'
 import { Button } from './ui/Button'
 
 const FILTER_STORAGE_KEY = 'itsuka.library-filters'
@@ -265,65 +262,10 @@ function ContinueCard({
   )
 }
 
-function RailButton({
-  active,
-  label,
-  icon: Icon,
-  onClick,
-  ariaLabel,
-  id,
-  ariaHasPopup,
-  ariaExpanded,
-  dot
-}: {
-  active?: boolean
-  label: string
-  icon: typeof Grid2X2
-  onClick(): void
-  ariaLabel?: string
-  id?: string
-  ariaHasPopup?: 'dialog' | 'menu'
-  ariaExpanded?: boolean
-  dot?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      id={id}
-      onClick={onClick}
-      aria-current={active ? 'page' : undefined}
-      aria-label={ariaLabel ?? (active ? label : `筛选：${label}`)}
-      aria-haspopup={ariaHasPopup}
-      aria-expanded={ariaExpanded}
-      className={cn(
-        'app-no-drag relative flex w-[78px] flex-col items-center gap-1.5 py-2.5 text-[9.5px] tracking-[.12em] transition-colors focus-visible:outline-paper',
-        active ? 'text-paper' : 'text-paper/40 hover:text-paper/80'
-      )}
-    >
-      <span className="relative flex">
-        <Icon aria-hidden="true" strokeWidth={1.6} className="size-[19px]" />
-        {dot && (
-          <span
-            aria-hidden="true"
-            className="absolute -right-1 -top-1 size-1.5 rounded-full bg-tea-soft ring-2 ring-ink"
-          />
-        )}
-      </span>
-      <span>{label}</span>
-      {active && (
-        <span className="absolute right-[-3px] top-1/2 h-[30px] w-0.5 -translate-y-1/2 bg-tea-soft" />
-      )}
-    </button>
-  )
-}
-
 export function LibraryView(props: {
   series: SeriesSummary[]
   loading: boolean
-  settingsOpen: boolean
-  hasUpdate?: boolean
   onSettings(): void
-  onRecentArchives(): void
   onOpenInfo(volumePath: string): void
   onOpenVolume(volumePath: string, returnFocus?: HTMLElement): void
   onEditSeries(series: SeriesSummary): void
@@ -334,10 +276,7 @@ export function LibraryView(props: {
   const {
     series,
     loading,
-    settingsOpen,
-    hasUpdate = false,
     onSettings,
-    onRecentArchives,
     onOpenInfo,
     onOpenVolume,
     onEditSeries,
@@ -608,49 +547,30 @@ export function LibraryView(props: {
       : '全部系列'
 
   return (
-    <div className="flex h-full animate-enter overflow-hidden bg-paper">
-      <aside className="app-drag flex w-[84px] flex-none flex-col items-center bg-ink pb-[22px] pt-[54px] text-paper/60">
-        <BrandMark />
+    <div className="relative flex h-full animate-enter overflow-hidden">
+      {!narrow && !collapsed && (
+        <FilterSidebar
+          filters={filters}
+          counts={counts}
+          allCounts={allCounts}
+          yearCounts={yearCounts}
+          visibleCount={sidebarVisibleCount}
+          totalCount={sidebarTotalCount}
+          viewMode={viewMode}
+          mobile={false}
+          onChange={changeFilters}
+          onClear={clearFilters}
+          onCollapse={closeSidebar}
+        />
+      )}
 
-        <nav
-          aria-label="书架导航"
-          className="my-auto flex w-full flex-col items-center gap-[5px]"
-        >
-          <RailButton
-            active
-            label="书架"
-            icon={Grid2X2}
-            onClick={() => scrollRef.current?.scrollTo({ top: 0 })}
+      {narrow && drawerOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-30 animate-fade-in bg-ink/25 backdrop-blur-[1px]"
+            onClick={closeDrawer}
+            aria-hidden="true"
           />
-        </nav>
-
-        <div className="flex w-full flex-col items-center gap-[5px] pb-2">
-          <RailButton
-            id="recent-archives-trigger"
-            label="临时"
-            icon={History}
-            onClick={onRecentArchives}
-            ariaLabel="最近临时打开"
-            ariaHasPopup="dialog"
-          />
-        </div>
-
-        <div className="flex w-full justify-center">
-          <RailButton
-            id="settings-trigger"
-            label="设置"
-            icon={Settings}
-            onClick={onSettings}
-            ariaLabel={hasUpdate ? '打开书架设置，有新版本' : '打开书架设置'}
-            ariaHasPopup="dialog"
-            ariaExpanded={settingsOpen}
-            dot={hasUpdate}
-          />
-        </div>
-      </aside>
-
-      <div className="relative flex min-w-0 flex-1">
-        {!narrow && !collapsed && (
           <FilterSidebar
             filters={filters}
             counts={counts}
@@ -659,48 +579,23 @@ export function LibraryView(props: {
             visibleCount={sidebarVisibleCount}
             totalCount={sidebarTotalCount}
             viewMode={viewMode}
-            mobile={false}
+            mobile
+            autoFocusClose
             onChange={changeFilters}
             onClear={clearFilters}
             onCollapse={closeSidebar}
           />
-        )}
+        </>
+      )}
 
-        {narrow && drawerOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-30 animate-fade-in bg-ink/25 backdrop-blur-[1px]"
-              onClick={closeDrawer}
-              aria-hidden="true"
-            />
-            <FilterSidebar
-              filters={filters}
-              counts={counts}
-              allCounts={allCounts}
-              yearCounts={yearCounts}
-              visibleCount={sidebarVisibleCount}
-              totalCount={sidebarTotalCount}
-              viewMode={viewMode}
-              mobile
-              autoFocusClose
-              onChange={changeFilters}
-              onClear={clearFilters}
-              onCollapse={closeSidebar}
-            />
-          </>
-        )}
-
-        <div className="relative isolate z-0 flex min-w-0 flex-1 flex-col paper-grain">
-          <header className="app-drag flex flex-none items-end justify-between gap-6 px-12 pb-[18px] pt-[34px]">
-            <div className="min-w-0">
-              <h1 className="font-display text-[42px] font-semibold leading-none tracking-[.03em] text-ink">
-                书架
-              </h1>
-              <p className="mt-2 text-[11.5px] text-muted">{shelfMeta}</p>
-            </div>
-
-            {hasAny && !loading && (
-              <div className="app-no-drag flex items-center gap-[15px] pb-1">
+      <div className="relative isolate z-0 flex min-w-0 flex-1 flex-col paper-grain">
+        <PageHeader
+          eyebrow="LIBRARY"
+          title="书架"
+          meta={shelfMeta}
+          actions={
+            hasAny && !loading ? (
+              <>
                 {(narrow || collapsed) && (
                   <button
                     ref={filterToggleRef}
@@ -754,81 +649,6 @@ export function LibraryView(props: {
                   </kbd>
                 </label>
 
-                <span
-                  role="group"
-                  aria-label="书架展示方式"
-                  className="flex h-9 flex-none items-center rounded-[2px] border border-line-2 p-0.5"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === 'series'}
-                    onClick={() => setViewMode('series')}
-                    className={cn(
-                      'h-full rounded-[1px] px-2 text-[9px] transition-colors',
-                      viewMode === 'series'
-                        ? 'bg-ink text-paper-2'
-                        : 'text-muted hover:text-ink'
-                    )}
-                  >
-                    系列
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === 'flat'}
-                    onClick={() => setViewMode('flat')}
-                    className={cn(
-                      'h-full rounded-[1px] px-2 text-[9px] transition-colors',
-                      viewMode === 'flat'
-                        ? 'bg-ink text-paper-2'
-                        : 'text-muted hover:text-ink'
-                    )}
-                  >
-                    平铺
-                  </button>
-                </span>
-
-                <DropdownMenu.Root>
-                  <DropdownMenu.Trigger asChild>
-                    <button
-                      type="button"
-                      className="group flex h-9 items-center gap-1.5 bg-transparent px-0.5 text-[12.5px] text-ink-2 transition-colors hover:text-ink"
-                    >
-                      <span>{SORT_OPTIONS.find(item => item.key === sort)?.label}</span>
-                      <ChevronDown
-                        aria-hidden="true"
-                        strokeWidth={1.8}
-                        className="size-3 transition-transform duration-150 group-data-[state=open]:rotate-180"
-                      />
-                    </button>
-                  </DropdownMenu.Trigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.Content
-                      align="end"
-                      sideOffset={6}
-                      aria-label="排序方式"
-                      className="z-50 w-[154px] rounded-[2px] border border-line bg-paper-2 p-[5px] shadow-menu data-[state=open]:animate-menu-in"
-                    >
-                      <DropdownMenu.RadioGroup
-                        value={sort}
-                        onValueChange={value => setSort(value as SeriesSortKey)}
-                      >
-                        {SORT_OPTIONS.map(item => (
-                          <DropdownMenu.RadioItem
-                            key={item.key}
-                            value={item.key}
-                            className="flex cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-2 text-[12px] text-ink-2 outline-none transition-colors data-[highlighted]:bg-ink/5 data-[highlighted]:text-ink data-[highlighted]:outline data-[highlighted]:outline-1 data-[highlighted]:outline-tea/35 data-[state=checked]:text-tea"
-                          >
-                            {item.label}
-                            <DropdownMenu.ItemIndicator>
-                              <Check aria-hidden="true" strokeWidth={1.8} className="size-3" />
-                            </DropdownMenu.ItemIndicator>
-                          </DropdownMenu.RadioItem>
-                        ))}
-                      </DropdownMenu.RadioGroup>
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Root>
-
                 <Button
                   variant="icon"
                   onClick={() => void refresh()}
@@ -842,15 +662,17 @@ export function LibraryView(props: {
                     className={cn('size-[18px]', refreshing && 'animate-spin')}
                   />
                 </Button>
-              </div>
-            )}
-          </header>
+              </>
+            ) : undefined
+          }
+        />
 
-          {hasAny && !loading && (
+        {hasAny && !loading && (
+          <div className="flex flex-none flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-line px-12 py-1.5">
             <div
               role="group"
               aria-label="快捷视图"
-              className="flex flex-wrap items-center gap-1.5 px-12 pb-2 pt-1"
+              className="flex flex-wrap items-center gap-x-5 gap-y-1"
             >
               {QUICK_VIEWS.map(view => {
                 const active =
@@ -863,22 +685,104 @@ export function LibraryView(props: {
                     aria-pressed={active}
                     onClick={() => selectQuickView(view.key)}
                     className={cn(
-                      'h-6 rounded-full border px-2.5 text-[10px] transition-colors',
-                      active
-                        ? 'border-tea bg-tea text-paper-2'
-                        : 'border-line bg-paper text-ink-2 hover:border-line-2 hover:text-ink'
+                      'relative h-7 text-[11px] tracking-[.05em] transition-colors',
+                      active ? 'text-ink' : 'text-muted hover:text-ink'
                     )}
                   >
                     {view.label}
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-0 left-0 right-0 h-[2px] bg-tea"
+                      />
+                    )}
                   </button>
                 )
               })}
             </div>
-          )}
+
+            <div className="flex items-center gap-3">
+              <span
+                role="group"
+                aria-label="书架展示方式"
+                className="flex h-7 flex-none items-center rounded-[2px] border border-line-2 p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'series'}
+                  onClick={() => setViewMode('series')}
+                  className={cn(
+                    'h-full rounded-[1px] px-2 text-[9px] transition-colors',
+                    viewMode === 'series'
+                      ? 'bg-ink text-paper-2'
+                      : 'text-muted hover:text-ink'
+                  )}
+                >
+                  系列
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'flat'}
+                  onClick={() => setViewMode('flat')}
+                  className={cn(
+                    'h-full rounded-[1px] px-2 text-[9px] transition-colors',
+                    viewMode === 'flat'
+                      ? 'bg-ink text-paper-2'
+                      : 'text-muted hover:text-ink'
+                  )}
+                >
+                  平铺
+                </button>
+              </span>
+
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="group flex h-7 items-center gap-1.5 bg-transparent px-0.5 text-[11.5px] text-ink-2 transition-colors hover:text-ink"
+                  >
+                    <span>{SORT_OPTIONS.find(item => item.key === sort)?.label}</span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      strokeWidth={1.8}
+                      className="size-3 transition-transform duration-150 group-data-[state=open]:rotate-180"
+                    />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    align="end"
+                    sideOffset={6}
+                    aria-label="排序方式"
+                    className="z-50 w-[154px] rounded-[2px] border border-line bg-paper-2 p-[5px] shadow-menu data-[state=open]:animate-menu-in"
+                  >
+                    <DropdownMenu.RadioGroup
+                      value={sort}
+                      onValueChange={value => setSort(value as SeriesSortKey)}
+                    >
+                      {SORT_OPTIONS.map(item => (
+                        <DropdownMenu.RadioItem
+                          key={item.key}
+                          value={item.key}
+                          className="flex cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-2 text-[12px] text-ink-2 outline-none transition-colors data-[highlighted]:bg-ink/5 data-[highlighted]:text-ink data-[highlighted]:outline data-[highlighted]:outline-1 data-[highlighted]:outline-tea/35 data-[state=checked]:text-tea"
+                        >
+                          {item.label}
+                          <DropdownMenu.ItemIndicator>
+                            <Check aria-hidden="true" strokeWidth={1.8} className="size-3" />
+                          </DropdownMenu.ItemIndicator>
+                        </DropdownMenu.RadioItem>
+                      ))}
+                    </DropdownMenu.RadioGroup>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            </div>
+          </div>
+        )}
 
           <div
             ref={attachScroll}
-            className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-2.5"
+            className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-3"
           >
             {continueBandVisible && current && target && (
               <ContinueCard
@@ -889,7 +793,7 @@ export function LibraryView(props: {
             )}
 
             {hasAny && !loading && (
-              <div className="mt-[34px] flex items-baseline justify-between gap-4 border-b border-line pb-3">
+              <div className="mt-7 flex items-baseline justify-between gap-4 border-b border-line pb-3">
                 <h2 className="font-display text-[19px] font-semibold tracking-[.05em] text-ink">
                   {sectionTitle}
                 </h2>
@@ -1001,7 +905,6 @@ export function LibraryView(props: {
             </div>
           )}
         </div>
-      </div>
     </div>
   )
 }

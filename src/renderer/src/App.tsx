@@ -9,10 +9,12 @@ import type {
   SeriesSummary
 } from '@shared/types'
 import { comicDisplayTitle } from '@shared/comicMeta'
+import { AppRail, type AppPage } from './components/AppRail'
 import { EpubReaderView } from './components/EpubReaderView'
 import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
-import { RecentArchivesDialog } from './components/RecentArchivesDialog'
+import { StatsView } from './components/StatsView'
+import { TemporaryView } from './components/TemporaryView'
 import { VolumeInfoDialog } from './components/VolumeInfoDialog'
 import { SettingsView } from './components/SettingsView'
 import { MetadataDialog } from './components/MetadataDialog'
@@ -36,10 +38,9 @@ export function App() {
   const { snapshot } = useLibrary()
   const update = useUpdateStatus()
   const [route, setRoute] = useState<Route>({ view: 'library' })
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [page, setPage] = useState<AppPage>('library')
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
   const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
-  const [recentOpen, setRecentOpen] = useState(false)
   const [volumeInfoPath, setVolumeInfoPath] = useState<string | null>(null)
   const [dropActive, setDropActive] = useState(false)
   const [openNotice, setOpenNotice] = useState<string | null>(null)
@@ -75,7 +76,6 @@ export function App() {
     const active = returnFocus ?? document.activeElement
     returnFocusRef.current =
       active instanceof HTMLElement && active !== document.body ? active : null
-    setSettingsOpen(false)
     const detail = await api.openComic(folderPath)
     if (detail) {
       setRoute({ view: 'reader', detail })
@@ -91,8 +91,6 @@ export function App() {
     }
     if (archiveOpeningRef.current) return
     archiveOpeningRef.current = true
-    setSettingsOpen(false)
-    setRecentOpen(false)
     setEditingSeries(null)
     setRemovingVolume(null)
     try {
@@ -157,7 +155,7 @@ export function App() {
         return
       }
       if (command === 'open') void openArchivePicker()
-      else setRecentOpen(true)
+      else setPage('temporary')
     })
   }, [route])
 
@@ -206,21 +204,48 @@ export function App() {
 
   return (
     <>
-      <div className={route.view === 'reader' ? 'hidden' : 'h-full'}>
-        <LibraryView
-          key={libraryRevision}
-          series={snapshot?.series ?? []}
-          loading={snapshot === null}
-          settingsOpen={settingsOpen}
+      <div className={route.view === 'reader' ? 'hidden' : 'flex h-full'}>
+        <AppRail
+          page={page}
           hasUpdate={update.status?.phase === 'available'}
-          onSettings={() => setSettingsOpen(true)}
-          onRecentArchives={() => setRecentOpen(true)}
-          onOpenInfo={setVolumeInfoPath}
-          onOpenVolume={(folderPath, returnFocus) => void openVolume(folderPath, returnFocus)}
-          onEditSeries={editSeries}
-          onRemoveVolume={setRemovingVolume}
-          onRelinkSeries={relinkSeries}
+          onNavigate={setPage}
         />
+        <div className="relative min-w-0 flex-1">
+          <div className={page === 'library' ? 'h-full' : 'hidden'}>
+            <LibraryView
+              key={libraryRevision}
+              series={snapshot?.series ?? []}
+              loading={snapshot === null}
+              onSettings={() => setPage('settings')}
+              onOpenInfo={setVolumeInfoPath}
+              onOpenVolume={(folderPath, returnFocus) =>
+                void openVolume(folderPath, returnFocus)
+              }
+              onEditSeries={editSeries}
+              onRemoveVolume={setRemovingVolume}
+              onRelinkSeries={relinkSeries}
+            />
+          </div>
+          {page === 'stats' && (
+            <StatsView
+              snapshot={snapshot}
+              onOpenVolume={folderPath => void openVolume(folderPath)}
+            />
+          )}
+          {page === 'temporary' && (
+            <TemporaryView
+              onOpenArchive={path => void openArchivePath(path)}
+              onOpenPicker={() => void openArchivePicker()}
+            />
+          )}
+          {page === 'settings' && (
+            <SettingsView
+              snapshot={snapshot}
+              update={update}
+              onLibraryRestored={() => setLibraryRevision(revision => revision + 1)}
+            />
+          )}
+        </div>
       </div>
       {route.view === 'reader' &&
         (route.detail.reader === 'epub' ? (
@@ -244,14 +269,6 @@ export function App() {
             }
           />
         ))}
-      {settingsOpen && (
-        <SettingsView
-          snapshot={snapshot}
-          update={update}
-          onClose={() => setSettingsOpen(false)}
-          onLibraryRestored={() => setLibraryRevision(revision => revision + 1)}
-        />
-      )}
       {volumeInfoPath && (
         <VolumeInfoDialog
           folderPath={volumeInfoPath}
@@ -259,24 +276,6 @@ export function App() {
           onRead={path => {
             setVolumeInfoPath(null)
             void openVolume(path, returnFocusRef.current ?? undefined)
-          }}
-        />
-      )}
-      {recentOpen && (
-        <RecentArchivesDialog
-          onClose={() => {
-            setRecentOpen(false)
-            requestAnimationFrame(() =>
-              document.getElementById('recent-archives-trigger')?.focus()
-            )
-          }}
-          onOpenArchive={path => {
-            setRecentOpen(false)
-            void openArchivePath(path)
-          }}
-          onOpenPicker={() => {
-            setRecentOpen(false)
-            void openArchivePicker()
           }}
         />
       )}
