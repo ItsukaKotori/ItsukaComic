@@ -87,6 +87,15 @@ export function activeFilterChips(filters: SeriesFilterState): ActiveFilterChip[
     })
   }
 
+  if (filters.newOnly) {
+    chips.push({
+      key: 'new',
+      group: '阅读',
+      label: '有新卷',
+      remove: current => ({ ...current, newOnly: false })
+    })
+  }
+
   for (const state of filters.reading) {
     chips.push({
       key: `reading:${state}`,

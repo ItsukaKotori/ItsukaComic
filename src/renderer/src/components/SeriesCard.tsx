@@ -7,8 +7,11 @@ import {
   seriesHasMissing,
   seriesIsFinished,
   seriesIsMissing,
-  seriesReadCount
+  seriesReadCount,
+  isNewVolume,
+  newVolumeCount
 } from '@shared/seriesView'
+import { NewBadge } from './NewBadge'
 import {
   seriesDisplayAuthor,
   seriesDisplayTitle,
@@ -87,6 +90,7 @@ export function SeriesCard({
   const someMissing = seriesHasMissing(series)
   const someIssue = seriesHasIssue(series)
   const read = seriesReadCount(series)
+  const newCount = newVolumeCount(series)
   const total = series.volumes.length
   const title = seriesDisplayTitle(series)
   const author = seriesDisplayAuthor(series)
@@ -176,6 +180,7 @@ export function SeriesCard({
         ) : null}
       </div>
       <div className="mt-1 flex w-full max-w-[240px] items-center justify-center gap-1.5 text-[10.5px] text-muted">
+        {newCount > 0 && <NewBadge count={newCount} />}
         {kindLabel && (
           <span className="flex-none rounded-[2px] border border-line px-1 py-0.5 font-mono text-[8px] leading-none tracking-[.06em]">
             {kindLabel}
@@ -194,7 +199,11 @@ export function SeriesCard({
             key={volume.folderPath}
             className={cn(
               'h-[3px] flex-1 overflow-hidden rounded-[1px]',
-              volume.isMissing ? 'bg-line/60' : 'bg-line'
+              volume.isMissing
+                ? 'bg-line/60'
+                : isNewVolume(series, volume)
+                  ? 'bg-tea/30'
+                  : 'bg-line'
             )}
           >
             {!volume.isMissing && (volume.isFinished || volume.progress > 0) && (

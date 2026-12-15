@@ -70,6 +70,7 @@ function filters(overrides: Partial<SeriesFilterState> = {}): SeriesFilterState 
     authors: [],
     includeUnknownAuthor: false,
     statuses: [],
+    newOnly: false,
     ...overrides
   }
 }
@@ -376,6 +377,40 @@ describe('seriesMatchesFilters and filterSeries', () => {
   })
 })
 
+describe('new volume filter', () => {
+  const withNew = series(
+    '/lib/new',
+    '新作',
+    [
+      volume('/lib/new', 'Vol 1', { lastReadAt: '2026-06-01T00:00:00.000Z', progress: 0.5 }),
+      volume('/lib/new', 'Vol 2', { addedAt: '2026-07-01T00:00:00.000Z' })
+    ],
+    { author: '作者丙' }
+  )
+  const neverRead = series('/lib/fresh', '新番', [
+    volume('/lib/fresh', 'Vol 1', { addedAt: '2026-07-01T00:00:00.000Z' })
+  ])
+
+  it('keeps only series with volumes added since their last read', () => {
+    const result = filterSeries([...all, withNew, neverRead], filters({ newOnly: true }))
+    expect(paths(result)).toEqual(['/lib/new'])
+    expect(seriesMatchesFilters(readingImage, filters({ newOnly: true }))).toBe(false)
+  })
+
+  it('combines with other groups and reports counts', () => {
+    expect(
+      paths(filterSeries([...all, withNew], filters({ newOnly: true, authors: ['作者丙'] })))
+    ).toEqual(['/lib/new'])
+    expect(filterSeries([...all, withNew], filters({ newOnly: true, authors: ['作者甲'] }))).toEqual([])
+    expect(filterCounts([...all, withNew, neverRead]).newOnly).toBe(1)
+    expect(filterCounts(all).newOnly).toBe(0)
+  })
+
+  it('contributes to the active filter chips', () => {
+    expect(filterSeries([withNew], filters({ newOnly: false }))).toHaveLength(1)
+  })
+})
+
 describe('filterCounts', () => {
   it('counts tags, authors and statuses from the filtered result', () => {
     const visible = filterSeries(all, filters({ reading: ['finished'] }))
@@ -386,7 +421,8 @@ describe('filterCounts', () => {
       unknownAuthor: 0,
       statuses: { ongoing: 0, completed: 2, unknown: 0 },
       reading: { unread: 0, reading: 0, finished: 2 },
-      formats: { images: 1, pdf: 0, epub: 0, mixed: 1 }
+      formats: { images: 1, pdf: 0, epub: 0, mixed: 1 },
+      newOnly: 0
     })
   })
 
@@ -399,7 +435,8 @@ describe('filterCounts', () => {
       unknownAuthor: 1,
       statuses: { ongoing: 1, completed: 0, unknown: 1 },
       reading: { unread: 2, reading: 0, finished: 0 },
-      formats: { images: 0, pdf: 1, epub: 1, mixed: 0 }
+      formats: { images: 0, pdf: 1, epub: 1, mixed: 0 },
+      newOnly: 0
     })
   })
 

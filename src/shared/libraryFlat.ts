@@ -6,6 +6,7 @@ import {
   volumeFolderName
 } from './comicMeta'
 import { naturalCompare } from './naturalSort'
+import { isNewVolume } from './seriesView'
 import {
   compileFilters,
   countEntry,
@@ -83,6 +84,9 @@ export function flattenVolumes(
       if (compiled.formats.size > 0 && !compiled.formats.has(volume.kind)) {
         continue
       }
+      if (compiled.new_only && !isNewVolume(item, volume)) {
+        continue
+      }
       if (!seriesQueryHit && !matchesVolumeQuery(volume, index, compiled.query)) {
         continue
       }
@@ -139,7 +143,8 @@ export function flatFilterCounts(items: readonly FlatVolume[]): SeriesFilterCoun
     unknownAuthor: 0,
     statuses: { ongoing: 0, completed: 0, unknown: 0 },
     reading: { unread: 0, reading: 0, finished: 0 },
-    formats: { images: 0, pdf: 0, epub: 0, mixed: 0 }
+    formats: { images: 0, pdf: 0, epub: 0, mixed: 0 },
+    newOnly: 0
   }
 
   for (const { series, volume } of items) {
@@ -164,6 +169,7 @@ export function flatFilterCounts(items: readonly FlatVolume[]): SeriesFilterCoun
 
     const reading = volumeReadingState(volume)
     if (reading) counts.reading[reading]++
+    if (isNewVolume(series, volume)) counts.newOnly++
 
     counts.formats[volume.kind]++
   }

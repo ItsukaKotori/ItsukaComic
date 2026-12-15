@@ -8,6 +8,7 @@ import {
   volumeFolderName
 } from '@shared/comicMeta'
 import type { FlatVolume } from '@shared/libraryFlat'
+import { isNewVolume } from '@shared/seriesView'
 import { useImageFallback } from '../lib/useImageFallback'
 import { cn } from '../lib/cn'
 
@@ -15,11 +16,12 @@ const VIRTUALIZE_ABOVE = 200
 const GRID_CLASS =
   'grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-[22px] gap-y-[28px]'
 
-function volumeStatus(volume: ComicSummary): string {
+function volumeStatus(volume: ComicSummary, series: FlatVolume['series']): string {
   if (volume.isMissing) return '已丢失'
   if (volume.issue) return '无法打开'
   if (volume.isFinished) return '已读完'
   if (volume.progress > 0) return `${Math.round(volume.progress * 100)}% · 在读`
+  if (isNewVolume(series, volume)) return '新卷'
   return '未读'
 }
 
@@ -101,7 +103,14 @@ function FlatVolumeCard(props: {
           {seriesDisplayTitle(series)}
         </div>
         <div className="mt-1 flex items-center justify-center gap-1.5 text-[9.5px] text-muted">
-          <span className="flex-none whitespace-nowrap">{volumeStatus(volume)}</span>
+          <span
+            className={cn(
+              'flex-none whitespace-nowrap',
+              isNewVolume(series, volume) && 'font-medium text-tea'
+            )}
+          >
+            {volumeStatus(volume, series)}
+          </span>
           {folderName && (
             <span
               className="min-w-0 truncate font-mono text-[8.5px] text-muted/75"

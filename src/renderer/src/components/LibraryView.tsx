@@ -45,6 +45,12 @@ import { BrandMark } from './BrandMark'
 import { CatStamp } from './CatStamp'
 import { activeFilterCount } from './FilterChips'
 import { allVolumes, flatFilterCounts, flattenVolumes } from '@shared/libraryFlat'
+import {
+  QUICK_VIEWS,
+  activeQuickView,
+  applyQuickView,
+  type QuickViewKey
+} from '@shared/quickView'
 import { FilterSidebar } from './FilterSidebar'
 import { FlatVolumeGrid } from './FlatVolumeGrid'
 import { SeriesGrid } from './SeriesGrid'
@@ -108,7 +114,8 @@ function emptyFilters(): SeriesFilterState {
     formats: [],
     authors: [],
     includeUnknownAuthor: false,
-    statuses: []
+    statuses: [],
+    newOnly: false
   }
 }
 
@@ -170,7 +177,8 @@ function loadStoredFilters(): SeriesFilterState {
       formats: enumList(value.formats, FORMAT_VALUES),
       authors: uniqueStrings(value.authors),
       includeUnknownAuthor: value.includeUnknownAuthor === true,
-      statuses: enumList(value.statuses, STATUS_VALUES)
+      statuses: enumList(value.statuses, STATUS_VALUES),
+      newOnly: value.newOnly === true
     }
   } catch {
     return emptyFilters()
@@ -523,6 +531,13 @@ export function LibraryView(props: {
     scrollRef.current?.scrollTo({ top: 0 })
   }
 
+  function selectQuickView(key: QuickViewKey): void {
+    const next = applyQuickView(key, filters, sort)
+    setFilters(next.filters)
+    setSort(next.sort)
+    scrollRef.current?.scrollTo({ top: 0 })
+  }
+
   function closeDrawer(): void {
     setDrawerOpen(false)
     requestAnimationFrame(() => filterToggleRef.current?.focus())
@@ -846,6 +861,36 @@ export function LibraryView(props: {
               </div>
             )}
           </header>
+
+          {hasAny && !loading && (
+            <div
+              role="group"
+              aria-label="快捷视图"
+              className="flex flex-wrap items-center gap-1.5 px-12 pb-2 pt-1"
+            >
+              {QUICK_VIEWS.map(view => {
+                const active =
+                  activeQuickView(filters, sort) === view.key &&
+                  (view.key !== 'all' || !filtersActive)
+                return (
+                  <button
+                    key={view.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectQuickView(view.key)}
+                    className={cn(
+                      'h-6 rounded-full border px-2.5 text-[10px] transition-colors',
+                      active
+                        ? 'border-tea bg-tea text-paper-2'
+                        : 'border-line bg-paper text-ink-2 hover:border-line-2 hover:text-ink'
+                    )}
+                  >
+                    {view.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
           <div
             ref={attachScroll}

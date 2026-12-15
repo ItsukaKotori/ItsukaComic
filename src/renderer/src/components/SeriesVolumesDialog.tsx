@@ -11,6 +11,7 @@ import {
 import type { ComicSummary, SeriesSummary } from '@shared/types'
 import {
   continueTarget,
+  isNewVolume,
   seriesIsFinished,
   seriesReadCount
 } from '@shared/seriesView'
@@ -25,6 +26,7 @@ import { api } from '../api'
 import { cn } from '../lib/cn'
 import { useImageFallback } from '../lib/useImageFallback'
 import { Coverflow } from './Coverflow'
+import { NewBadge } from './NewBadge'
 
 function volumeStatus(volume: ComicSummary): string {
   if (volume.issue) return '无法打开'
@@ -292,6 +294,7 @@ export function SeriesVolumesDialog({
                         </div>
                         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[9.5px] text-muted">
                           <span className="flex-none whitespace-nowrap">{volumeStatus(volume)}</span>
+                          {isNewVolume(series, volume) && <NewBadge />}
                           {volumeFolderName(volume.folderPath) && (
                             <span
                               className="min-w-0 truncate font-mono text-[9px] text-muted/75"
@@ -410,6 +413,7 @@ export function SeriesVolumesDialog({
                     <span className="flex-none whitespace-nowrap text-[11px] text-muted">
                       {selected.issue ? issueDisplayLabel(selected.issue) : status}
                     </span>
+                    {isNewVolume(series, selected) && <NewBadge />}
                     {volumeKindLabel(selected.kind) && (
                       <span className="flex-none whitespace-nowrap rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] tracking-[.06em] text-muted">
                         {volumeKindLabel(selected.kind)}

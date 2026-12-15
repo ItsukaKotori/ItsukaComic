@@ -4,6 +4,7 @@ import { naturalCompare } from './naturalSort'
 import {
   continueTarget,
   getCurrentSeries,
+  newVolumeCount,
   seriesAddedAt,
   seriesIsFinished,
   seriesIsReading,
@@ -27,6 +28,8 @@ export interface SeriesFilterState {
   authors: string[]
   includeUnknownAuthor: boolean
   statuses: ('ongoing' | 'completed' | 'unknown')[]
+  /** 只看有新卷（自上次阅读后加入且未读）的系列/卷。 */
+  newOnly: boolean
 }
 
 export interface SeriesFilterCounts {
@@ -37,6 +40,8 @@ export interface SeriesFilterCounts {
   statuses: Record<'ongoing' | 'completed' | 'unknown', number>
   reading: Record<SeriesReadingState, number>
   formats: Record<SeriesFormat, number>
+  /** 有新卷的系列数（平铺视图下为新卷数）。 */
+  newOnly: number
 }
 
 export interface YearCounts {
@@ -88,6 +93,7 @@ export interface CompiledFilters {
   authors: Set<string>
   includeUnknownAuthor: boolean
   statuses: Set<'ongoing' | 'completed' | 'unknown'>
+  new_only: boolean
 }
 
 export interface CountEntry {
@@ -147,7 +153,8 @@ export function compileFilters(filters: SeriesFilterState): CompiledFilters {
     formats: new Set(filters.formats),
     authors,
     includeUnknownAuthor: filters.includeUnknownAuthor,
-    statuses: new Set(filters.statuses)
+    statuses: new Set(filters.statuses),
+    new_only: filters.newOnly
   }
 }
 
@@ -223,6 +230,8 @@ export function matchesSeriesMetaFilters(
     if (!filters.statuses.has(status)) return false
   }
 
+  if (filters.new_only && newVolumeCount(series) === 0) return false
+
   return true
 }
 
@@ -294,7 +303,8 @@ export function filterCounts(series: SeriesSummary[]): SeriesFilterCounts {
     unknownAuthor: 0,
     statuses: { ongoing: 0, completed: 0, unknown: 0 },
     reading: { unread: 0, reading: 0, finished: 0 },
-    formats: { images: 0, pdf: 0, epub: 0, mixed: 0 }
+    formats: { images: 0, pdf: 0, epub: 0, mixed: 0 },
+    newOnly: 0
   }
 
   for (const item of series) {
@@ -315,6 +325,7 @@ export function filterCounts(series: SeriesSummary[]): SeriesFilterCounts {
       item.status === 'ongoing' || item.status === 'completed' ? item.status : 'unknown'
     counts.statuses[status]++
 
+    if (newVolumeCount(item) > 0) counts.newOnly++
     if (seriesIsUnread(item)) counts.reading.unread++
     if (seriesIsReading(item)) counts.reading.reading++
     if (seriesIsFinished(item)) counts.reading.finished++

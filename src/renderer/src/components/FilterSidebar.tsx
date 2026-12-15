@@ -642,6 +642,12 @@ export function FilterSidebar(props: {
               }
             />
           ))}
+          <OptionRow
+            label="有新卷"
+            count={counts.newOnly}
+            checked={filters.newOnly}
+            onToggle={() => onChange({ ...filters, newOnly: !filters.newOnly })}
+          />
         </Section>
 
         <Section title="格式">

@@ -14,7 +14,9 @@ import {
   seriesIsReading,
   seriesLastReadAt,
   seriesReadCount,
-  seriesHasIssue
+  seriesHasIssue,
+  isNewVolume,
+  newVolumeCount
 } from '@shared/seriesView'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -363,5 +365,55 @@ describe('continueTarget with custom order and issues', () => {
       volume('/lib/issue-first', 'Next', { progress: 0, lastReadAt: null })
     ])
     expect(continueTarget(issueFirst)?.index).toBe(1)
+  })
+})
+
+describe('new volumes', () => {
+  it('marks volumes added after the series was last read and still unread', () => {
+    const ongoing = series('/lib/ongoing', '连载', [
+      volume('/lib/ongoing', 'Vol 1', { lastReadAt: at(10), progress: 0.5 }),
+      volume('/lib/ongoing', 'Vol 2', { addedAt: at(3) }),
+      volume('/lib/ongoing', 'Vol 3', { addedAt: at(1) })
+    ])
+    const [v1, v2, v3] = ongoing.volumes
+    expect(isNewVolume(ongoing, v1)).toBe(false)
+    expect(isNewVolume(ongoing, v2)).toBe(true)
+    expect(isNewVolume(ongoing, v3)).toBe(true)
+    expect(newVolumeCount(ongoing)).toBe(2)
+  })
+
+  it('does not mark volumes of a series that was never read', () => {
+    const unread = series('/lib/unread', '未读', [
+      volume('/lib/unread', 'Vol 1', { addedAt: at(1) })
+    ])
+    expect(isNewVolume(unread, unread.volumes[0])).toBe(false)
+    expect(newVolumeCount(unread)).toBe(0)
+  })
+
+  it('does not mark volumes added before the last read, or missing/finished ones', () => {
+    const item = series('/lib/mixed', '混合', [
+      volume('/lib/mixed', 'Old', { addedAt: at(30) }),
+      volume('/lib/mixed', 'Read', { lastReadAt: at(5), progress: 1, isFinished: true }),
+      volume('/lib/mixed', 'Gone', { addedAt: at(1), isMissing: true }),
+      volume('/lib/mixed', 'Done', { addedAt: at(1), isFinished: true, progress: 1 })
+    ])
+    for (const vol of item.volumes) expect(isNewVolume(item, vol)).toBe(false)
+    expect(newVolumeCount(item)).toBe(0)
+  })
+
+  it('stops marking once the reader comes back to the series', () => {
+    const before = series('/lib/back', '回来', [
+      volume('/lib/back', 'Vol 1', { lastReadAt: at(10) }),
+      volume('/lib/back', 'Vol 2', { addedAt: at(3) })
+    ])
+    expect(newVolumeCount(before)).toBe(1)
+    const after = {
+      ...before,
+      volumes: [
+        { ...before.volumes[0], lastReadAt: at(0) },
+        before.volumes[1]
+      ]
+    } as SeriesSummary
+    expect(newVolumeCount(after)).toBe(0)
   })
 })

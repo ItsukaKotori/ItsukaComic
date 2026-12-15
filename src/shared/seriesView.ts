@@ -81,6 +81,32 @@ export function seriesAddedAt(series: SeriesSummary): string {
   return addedAt(series)
 }
 
+/**
+ * 自上次阅读这个系列后加入、且还没打开过的卷。
+ * 系列从未读过时不标记（整个系列都是「未读」）；读完、读过或已丢失的卷不算新卷。
+ */
+export function isNewVolume(series: SeriesSummary, volume: ComicSummary): boolean {
+  if (
+    volume.isMissing ||
+    volume.isFinished ||
+    volume.progress > 0 ||
+    volume.lastReadAt !== null
+  ) {
+    return false;
+  }
+  const lastRead = seriesLastReadAt(series)
+  if (lastRead === null) return false
+  return volume.addedAt > lastRead
+}
+
+export function newVolumeCount(series: SeriesSummary): number {
+  let count = 0
+  for (const volume of series.volumes) {
+    if (isNewVolume(series, volume)) count++
+  }
+  return count
+}
+
 export function continueTarget(series: SeriesSummary): ContinueTarget | null {
   // store 已按 sort_order 返回；不要在这里按标题重排，否则自定义顺序失效
   const volumes = series.volumes

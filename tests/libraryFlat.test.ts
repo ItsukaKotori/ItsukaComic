@@ -64,7 +64,8 @@ const filters: SeriesFilterState = {
   formats: [],
   authors: [],
   includeUnknownAuthor: false,
-  statuses: []
+  statuses: [],
+  newOnly: false
 }
 
 describe('volumeReadingState', () => {
@@ -274,6 +275,22 @@ describe('flattenVolumes', () => {
   })
 })
 
+describe('new volume filter', () => {
+  it('shows only volumes added since the series was last read', () => {
+    const ongoing = series('/lib/N', 'New', [
+      volume('/lib/N/1', 'Vol 1', { lastReadAt: '2026-06-01', progress: 0.5 }),
+      volume('/lib/N/2', 'Vol 2', { addedAt: '2026-07-01' }),
+      volume('/lib/N/3', 'Vol 3', { addedAt: '2026-07-02' })
+    ])
+    const neverRead = series('/lib/F', 'Fresh', [
+      volume('/lib/F/1', 'Vol 1', { addedAt: '2026-07-01' })
+    ])
+    const items = flattenVolumes([ongoing, neverRead], { ...filters, newOnly: true }, 'title')
+    expect(items.map(item => item.volume.folderPath)).toEqual(['/lib/N/2', '/lib/N/3'])
+    expect(flatFilterCounts(allVolumes([ongoing, neverRead])).newOnly).toBe(2)
+  })
+})
+
 describe('flatFilterCounts and countYears', () => {
   it('counts tags, authors, statuses, reading states, formats, and years per volume', () => {
     const a = series(
@@ -301,7 +318,8 @@ describe('flatFilterCounts and countYears', () => {
       unknownAuthor: 1,
       statuses: { ongoing: 3, completed: 0, unknown: 1 },
       reading: { unread: 1, reading: 1, finished: 1 },
-      formats: { images: 2, pdf: 1, epub: 1, mixed: 0 }
+      formats: { images: 2, pdf: 1, epub: 1, mixed: 0 },
+      newOnly: 0
     })
 
     expect(countYears(items.map(item => item.series.year))).toEqual({
