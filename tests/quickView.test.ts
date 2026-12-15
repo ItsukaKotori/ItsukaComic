@@ -61,10 +61,9 @@ describe('quick views', () => {
       filters: { ...filters(), newOnly: false },
       sort: 'addedAt'
     })
-    expect(applyQuickView('all', filters({ reading: ['reading'], newOnly: true }), 'addedAt')).toEqual({
-      filters: { ...filters() },
-      sort: 'addedAt'
-    })
+    expect(
+      applyQuickView('all', filters({ reading: ['reading'], newOnly: true, tags: ['奇幻'] }), 'addedAt')
+    ).toEqual({ filters: filters(), sort: 'addedAt' })
   })
 
   it('types every preset key', () => {

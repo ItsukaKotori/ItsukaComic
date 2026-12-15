@@ -49,6 +49,7 @@ import {
   QUICK_VIEWS,
   activeQuickView,
   applyQuickView,
+  emptyFilters,
   type QuickViewKey
 } from '@shared/quickView'
 import { FilterSidebar } from './FilterSidebar'
@@ -100,23 +101,6 @@ const SERIES_RELINK_MESSAGES: Record<
   'not-found': '找不到这个系列。',
   duplicate: '目标位置已经是另一个系列。',
   'no-matching-volumes': '新文件夹里没有匹配的卷。'
-}
-
-function emptyFilters(): SeriesFilterState {
-  return {
-    query: '',
-    tags: [],
-    yearMin: null,
-    yearMax: null,
-    includeUnknownYear: false,
-    includeUntagged: false,
-    reading: [],
-    formats: [],
-    authors: [],
-    includeUnknownAuthor: false,
-    statuses: [],
-    newOnly: false
-  }
 }
 
 function uniqueStrings(value: unknown): string[] {

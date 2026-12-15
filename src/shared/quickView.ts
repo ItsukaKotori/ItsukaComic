@@ -25,7 +25,7 @@ export function activeQuickView(
   return 'all'
 }
 
-/** 应用快捷视图：只改阅读状态、新卷开关和排序，不动标签/年份/作者等其它筛选。 */
+/** 应用快捷视图：「全部」清空所有筛选；其余只改阅读状态、新卷开关和排序，不动标签/年份/作者等其它筛选。 */
 export function applyQuickView(
   key: QuickViewKey,
   filters: SeriesFilterState,
@@ -44,6 +44,24 @@ export function applyQuickView(
     case 'new':
       return { filters: { ...filters, reading: [], newOnly: true }, sort }
     case 'all':
-      return { filters: { ...filters, reading: [], newOnly: false }, sort }
+      return { filters: emptyFilters(), sort }
+  }
+}
+
+/** 与书架「清空全部」等价的空筛选状态。 */
+export function emptyFilters(): SeriesFilterState {
+  return {
+    query: '',
+    tags: [],
+    yearMin: null,
+    yearMax: null,
+    includeUnknownYear: false,
+    includeUntagged: false,
+    reading: [],
+    formats: [],
+    authors: [],
+    includeUnknownAuthor: false,
+    statuses: [],
+    newOnly: false
   }
 }
