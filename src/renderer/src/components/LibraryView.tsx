@@ -37,6 +37,7 @@ import {
 } from '@shared/libraryFilters'
 import { api } from '../api'
 import { useImageFallback } from '../lib/useImageFallback'
+import { useMediaQuery } from '../lib/useMediaQuery'
 import { cn } from '../lib/cn'
 import { CatStamp } from './CatStamp'
 import { activeFilterCount } from './FilterChips'
@@ -174,22 +175,6 @@ function loadStoredCollapsed(): boolean {
   }
 }
 
-function useNarrowLayout(): boolean {
-  const [narrow, setNarrow] = useState(() =>
-    window.matchMedia('(max-width: 1099px)').matches
-  )
-
-  useEffect(() => {
-    const query = window.matchMedia('(max-width: 1099px)')
-    const update = (event: MediaQueryListEvent): void => setNarrow(event.matches)
-    setNarrow(query.matches)
-    query.addEventListener('change', update)
-    return () => query.removeEventListener('change', update)
-  }, [])
-
-  return narrow
-}
-
 function ContinueCard({
   series,
   target,
@@ -298,7 +283,7 @@ export function LibraryView(props: {
     anchorEl: HTMLElement
     triggerEl: HTMLElement
   } | null>(null)
-  const narrow = useNarrowLayout()
+  const narrow = useMediaQuery('(max-width: 1099px)')
   const searchRef = useRef<HTMLInputElement>(null)
   const filterToggleRef = useRef<HTMLButtonElement>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -384,11 +369,11 @@ export function LibraryView(props: {
   }, [collapsed])
 
   useEffect(() => {
-    if (!narrow) setDrawerOpen(false)
-  }, [narrow])
+    if (!narrow || !active) setDrawerOpen(false)
+  }, [narrow, active])
 
   useEffect(() => {
-    if (!narrow || !drawerOpen) return
+    if (!narrow || !drawerOpen || !active) return
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       if (document.querySelector('[role="dialog"]')) return
@@ -398,10 +383,10 @@ export function LibraryView(props: {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [narrow, drawerOpen])
+  }, [narrow, drawerOpen, active])
 
   useEffect(() => {
-    if (!narrow || !drawerOpen) return
+    if (!narrow || !drawerOpen || !active) return
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Tab') return
       const sidebar = document.getElementById('library-filter-sidebar')
@@ -425,7 +410,7 @@ export function LibraryView(props: {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [narrow, drawerOpen])
+  }, [narrow, drawerOpen, active])
 
   useEffect(() => {
     if (!active) return

@@ -223,6 +223,7 @@ export function SettingsView(props: {
   const [cacheError, setCacheError] = useState<string | null>(null)
   const [cacheNotice, setCacheNotice] = useState<string | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
+  const contentScrollRef = useRef<HTMLDivElement>(null)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
 
   const counts = useMemo(
@@ -454,6 +455,12 @@ export function SettingsView(props: {
       next.focus()
     }
   }, [updateStatus])
+
+  function selectSection(next: SettingsSectionKey): void {
+    lastFocusedRef.current = null
+    setSection(next)
+    requestAnimationFrame(() => contentScrollRef.current?.scrollTo({ top: 0 }))
+  }
 
   async function removeFolder(folder: string): Promise<void> {
     await api.removeWatchedFolder(folder)
@@ -1129,7 +1136,7 @@ export function SettingsView(props: {
           key={item.key}
           type="button"
           aria-current={active ? 'page' : undefined}
-          onClick={() => setSection(item.key)}
+          onClick={() => selectSection(item.key)}
           className={cn(
             'flex flex-none items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] transition-colors',
             active
@@ -1147,7 +1154,7 @@ export function SettingsView(props: {
         key={item.key}
         type="button"
         aria-current={active ? 'page' : undefined}
-        onClick={() => setSection(item.key)}
+        onClick={() => selectSection(item.key)}
         className={cn(
           'group flex w-full items-start gap-3 rounded-r-[4px] border-l-2 px-3 py-3 text-left transition-colors',
           active
@@ -1194,7 +1201,10 @@ export function SettingsView(props: {
       />
 
       {compact ? (
-        <div className="library-scroll min-h-0 flex-1 overflow-y-auto px-12 pb-10 pt-1">
+        <div
+          ref={contentScrollRef}
+          className="library-scroll min-h-0 flex-1 overflow-y-auto px-12 pb-10 pt-1"
+        >
           <nav
             aria-label="设置分类"
             className="flex gap-1.5 overflow-x-auto border-b border-line pb-3"
@@ -1211,7 +1221,10 @@ export function SettingsView(props: {
           >
             <div className="flex flex-col gap-1">{navItems}</div>
           </nav>
-          <div className="library-scroll min-h-0 flex-1 overflow-y-auto pb-10 pr-12 pt-5">
+          <div
+            ref={contentScrollRef}
+            className="library-scroll min-h-0 flex-1 overflow-y-auto pb-10 pr-12 pt-5"
+          >
             {renderSection()}
           </div>
         </div>

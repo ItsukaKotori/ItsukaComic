@@ -69,42 +69,44 @@ export function AppRail(props: {
 
       <nav
         aria-label="主导航"
-        className="my-auto flex w-full flex-col items-center gap-[6px]"
+        className="flex min-h-0 w-full flex-1 flex-col items-center"
       >
-        <RailButton
-          id="nav-library"
-          active={page === 'library'}
-          label="书架"
-          icon={Grid2X2}
-          onClick={() => onNavigate('library')}
-        />
-        <RailButton
-          id="nav-stats"
-          active={page === 'stats'}
-          label="统计"
-          icon={BarChart3}
-          onClick={() => onNavigate('stats')}
-        />
-        <RailButton
-          id="nav-temporary"
-          active={page === 'temporary'}
-          label="临时"
-          icon={History}
-          onClick={() => onNavigate('temporary')}
-        />
-      </nav>
+        <div className="my-auto flex flex-col items-center gap-[6px]">
+          <RailButton
+            id="nav-library"
+            active={page === 'library'}
+            label="书架"
+            icon={Grid2X2}
+            onClick={() => onNavigate('library')}
+          />
+          <RailButton
+            id="nav-stats"
+            active={page === 'stats'}
+            label="统计"
+            icon={BarChart3}
+            onClick={() => onNavigate('stats')}
+          />
+          <RailButton
+            id="nav-temporary"
+            active={page === 'temporary'}
+            label="临时"
+            icon={History}
+            onClick={() => onNavigate('temporary')}
+          />
+        </div>
 
-      <div className="flex w-full justify-center">
-        <RailButton
-          id="settings-trigger"
-          active={page === 'settings'}
-          label="设置"
-          icon={Settings}
-          onClick={() => onNavigate('settings')}
-          ariaLabel={hasUpdate ? '打开设置，有新版本' : '打开设置'}
-          dot={hasUpdate}
-        />
-      </div>
+        <div className="flex w-full justify-center">
+          <RailButton
+            id="settings-trigger"
+            active={page === 'settings'}
+            label="设置"
+            icon={Settings}
+            onClick={() => onNavigate('settings')}
+            ariaLabel={hasUpdate ? '打开设置，有新版本' : '打开设置'}
+            dot={hasUpdate}
+          />
+        </div>
+      </nav>
     </aside>
   )
 }

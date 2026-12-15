@@ -33,26 +33,26 @@
 - Modify: `src/renderer/src/components/ui/Button.tsx`（新增 `outline` 变体）
 - Modify: `src/renderer/src/styles.css`（`--shadow-panel`）
 
-- [ ] 实现 `AppPage` 类型与 `AppRail`（书架/统计/临时/设置，`aria-current`、更新点）。
-- [ ] 实现 `PageHeader`（eyebrow / title / meta / actions）。
-- [ ] `Button` 新增 `outline`；`useMediaQuery` 封装 matchMedia。
+- [x] 实现 `AppPage` 类型与 `AppRail`（书架/统计/临时/设置，`aria-current`、更新点）。
+- [x] 实现 `PageHeader`（eyebrow / title / meta / actions）。
+- [x] `Button` 新增 `outline`；`useMediaQuery` 封装 matchMedia。
 
 ### Task 2: 书架页去壳与新工具栏
 
 **Files:**
 - Modify: `src/renderer/src/components/LibraryView.tsx`
 
-- [ ] 删除内部 rail 与 `RailButton`，移除 `settingsOpen/hasUpdate/onRecentArchives` props。
-- [ ] 用 `PageHeader` + 两层工具栏（快捷视图下划线标签；展示方式/排序）；搜索与刷新留在头部。
-- [ ] 确认筛选、平铺、继续阅读、空状态仍工作。
+- [x] 删除内部 rail 与 `RailButton`，移除 `settingsOpen/hasUpdate/onRecentArchives` props。
+- [x] 用 `PageHeader` + 两层工具栏（快捷视图下划线标签；展示方式/排序）；搜索与刷新留在头部。
+- [x] 确认筛选、平铺、继续阅读、空状态仍工作。
 
 ### Task 3: 阅读统计页面
 
 **Files:**
 - Create: `src/renderer/src/components/StatsView.tsx`
 
-- [ ] 按 `api.getReadingStats`（14 天窗口）与 `summarizeReading` 渲染指标卡、柱状图、最近阅读与书架概览。
-- [ ] 最近记录在有可用卷时可点击打开；加载/失败态完整。
+- [x] 按 `api.getReadingStats`（14 天窗口）与 `summarizeReading` 渲染指标卡、柱状图、最近阅读与书架概览。
+- [x] 最近记录在有可用卷时可点击打开；加载/失败态完整。
 
 ### Task 4: 临时查看页面
 
@@ -60,15 +60,15 @@
 - Create: `src/renderer/src/components/TemporaryView.tsx`
 - Delete: `src/renderer/src/components/RecentArchivesDialog.tsx`
 
-- [ ] 迁移最近列表、移除、清空确认、错误重试、空状态到页面布局。
+- [x] 迁移最近列表、移除、清空确认、错误重试、空状态到页面布局。
 
 ### Task 5: 设置页面重写
 
 **Files:**
 - Modify: `src/renderer/src/components/SettingsView.tsx`
 
-- [ ] 移除 Dialog 外壳与阅读统计；实现分类索引（书库来源 / 备份与恢复 / 页面缓存 / 更新与关于）与窄屏标签。
-- [ ] 保留全部文件夹、备份、缓存、更新交互与 `ConfirmDialog` / `ReleaseNotesDialog` 弹层。
+- [x] 移除 Dialog 外壳与阅读统计；实现分类索引（书库来源 / 备份与恢复 / 页面缓存 / 更新与关于）与窄屏标签。
+- [x] 保留全部文件夹、备份、缓存、更新交互与 `ConfirmDialog` / `ReleaseNotesDialog` 弹层。
 
 ### Task 6: App 组合与文档、验证
 
@@ -76,5 +76,11 @@
 - Modify: `src/renderer/src/App.tsx`
 - Modify: `README.md`, `CHANGELOG.md`
 
-- [ ] `page` 状态、`AppRail`、四页切换、临时页返回逻辑、更新点。
-- [ ] 构建、typecheck、Vitest、release GUI 冒烟、README/CHANGELOG。
+- [x] `page` 状态、`AppRail`、四页切换、临时页返回逻辑、更新点。
+- [x] 构建、typecheck、Vitest、release GUI 冒烟、README/CHANGELOG。
+
+## 验证记录
+
+- `npm test`（19 files / 241 tests）、`npm run typecheck`、`npm run build:web` 通过。
+- Chrome 1440×809 / 900×809 渲染截图检查：书架、统计、临时、设置四分类、窄屏设置与窄屏统计。
+- release 构建隔离冒烟：导航切换、统计页数据与布局、临时页列表、设置分类、立即备份、恢复确认与安全备份、快速视图与平铺切换。

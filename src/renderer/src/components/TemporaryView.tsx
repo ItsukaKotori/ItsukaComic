@@ -8,10 +8,11 @@ import { PageHeader } from './PageHeader'
 import { Button } from './ui/Button'
 
 export function TemporaryView(props: {
-  onOpenArchive(path: string): void
-  onOpenPicker(): void
+  revision: number
+  onOpenArchive(path: string, returnFocus?: HTMLElement): void
+  onOpenPicker(returnFocus?: HTMLElement): void
 }) {
-  const { onOpenArchive, onOpenPicker } = props
+  const { revision, onOpenArchive, onOpenPicker } = props
   const [entries, setEntries] = useState<RecentArchive[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -34,7 +35,7 @@ export function TemporaryView(props: {
     return () => {
       mounted = false
     }
-  }, [])
+  }, [revision])
 
   async function retry(): Promise<void> {
     if (busy) return
@@ -94,7 +95,7 @@ export function TemporaryView(props: {
           <Button
             variant="ink"
             className="h-9 gap-1.5 px-3.5 text-[11.5px]"
-            onClick={onOpenPicker}
+            onClick={event => onOpenPicker(event.currentTarget)}
           >
             <Archive aria-hidden="true" strokeWidth={1.7} className="size-3.5" />
             打开压缩包…
@@ -148,7 +149,7 @@ export function TemporaryView(props: {
                 >
                   <button
                     type="button"
-                    onClick={() => onOpenArchive(entry.path)}
+                    onClick={event => onOpenArchive(entry.path, event.currentTarget)}
                     className="flex min-w-0 flex-1 items-center gap-4 py-4 text-left"
                   >
                     <span className="flex size-11 flex-none items-center justify-center rounded-[4px] border border-line bg-paper-3/55 text-tea/80 transition-colors group-hover:border-tea/25 group-hover:text-tea">

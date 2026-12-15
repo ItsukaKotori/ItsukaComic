@@ -39,12 +39,14 @@ export function App() {
   const update = useUpdateStatus()
   const [route, setRoute] = useState<Route>({ view: 'library' })
   const [page, setPage] = useState<AppPage>('library')
+  const [settingsVisited, setSettingsVisited] = useState(false)
   const [editingSeries, setEditingSeries] = useState<SeriesSummary | null>(null)
   const [removingVolume, setRemovingVolume] = useState<ComicSummary | null>(null)
   const [volumeInfoPath, setVolumeInfoPath] = useState<string | null>(null)
   const [dropActive, setDropActive] = useState(false)
   const [openNotice, setOpenNotice] = useState<string | null>(null)
   const [libraryRevision, setLibraryRevision] = useState(0)
+  const [dataRevision, setDataRevision] = useState(0)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const metadataFocusRef = useRef<HTMLElement | null>(null)
@@ -69,6 +71,11 @@ export function App() {
       : '请先退出当前阅读。'
   }
 
+  function navigate(next: AppPage): void {
+    if (next === 'settings') setSettingsVisited(true)
+    setPage(next)
+  }
+
   async function openVolume(
     folderPath: string,
     returnFocus?: HTMLElement
@@ -84,7 +91,10 @@ export function App() {
     setOpenNotice('这一卷无法打开，可能已损坏或受 DRM 保护。')
   }
 
-  async function openArchive(response: Promise<OpenArchiveResponse>): Promise<void> {
+  async function openArchive(
+    response: Promise<OpenArchiveResponse>,
+    returnFocus?: HTMLElement
+  ): Promise<void> {
     if (route.view === 'reader') {
       setOpenNotice(blockedNotice())
       return
@@ -101,9 +111,9 @@ export function App() {
         }
         return
       }
-      returnFocusRef.current = document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null
+      const active = returnFocus ?? document.activeElement
+      returnFocusRef.current =
+        active instanceof HTMLElement && active !== document.body ? active : null
       setRoute({ view: 'reader', detail: result.detail })
     } catch {
       setOpenNotice('无法打开压缩包。')
@@ -112,22 +122,25 @@ export function App() {
     }
   }
 
-  async function openArchivePath(path: string): Promise<void> {
+  async function openArchivePath(
+    path: string,
+    returnFocus?: HTMLElement
+  ): Promise<void> {
     if (route.view === 'reader') {
       setOpenNotice(blockedNotice())
       return
     }
     if (archiveOpeningRef.current) return
-    await openArchive(api.openArchivePath(path))
+    await openArchive(api.openArchivePath(path), returnFocus)
   }
 
-  async function openArchivePicker(): Promise<void> {
+  async function openArchivePicker(returnFocus?: HTMLElement): Promise<void> {
     if (route.view === 'reader') {
       setOpenNotice(blockedNotice())
       return
     }
     if (archiveOpeningRef.current) return
-    await openArchive(api.openArchiveDialog())
+    await openArchive(api.openArchiveDialog(), returnFocus)
   }
 
   function closeReader(): void {
@@ -135,6 +148,7 @@ export function App() {
       void api.closeArchive(route.detail.sessionId).catch(() => {})
     }
     restoreFocusRef.current = returnFocusRef.current
+    setDataRevision(revision => revision + 1)
     setRoute({ view: 'library' })
   }
 
@@ -155,7 +169,7 @@ export function App() {
         return
       }
       if (command === 'open') void openArchivePicker()
-      else setPage('temporary')
+      else navigate('temporary')
     })
   }, [route])
 
@@ -201,23 +215,45 @@ export function App() {
       ? snapshot?.series.find(item => item.seriesPath === route.detail.seriesPath)
       : undefined
   const readerVolumes = readerSeries?.volumes ?? []
+  const readerExitLabel =
+    page === 'library'
+      ? '返回书架'
+      : page === 'stats'
+        ? '返回统计'
+        : page === 'temporary'
+          ? '返回临时查看'
+          : '返回设置'
 
   return (
     <>
-      <div className={route.view === 'reader' ? 'hidden' : 'flex h-full'}>
+      <div
+        className={
+          route.view === 'reader'
+            ? 'pointer-events-none invisible absolute inset-0 flex'
+            : 'absolute inset-0 flex'
+        }
+        aria-hidden={route.view === 'reader'}
+      >
         <AppRail
           page={page}
           hasUpdate={update.status?.phase === 'available'}
-          onNavigate={setPage}
+          onNavigate={navigate}
         />
-        <div className="relative min-w-0 flex-1">
-          <div className={page === 'library' ? 'h-full' : 'hidden'}>
+        <div className="relative h-full min-w-0 flex-1">
+          <div
+            className={
+              page === 'library'
+                ? 'absolute inset-0'
+                : 'pointer-events-none invisible absolute inset-0'
+            }
+            aria-hidden={page !== 'library'}
+          >
             <LibraryView
               key={libraryRevision}
               series={snapshot?.series ?? []}
               loading={snapshot === null}
-              active={page === 'library'}
-              onSettings={() => setPage('settings')}
+              active={page === 'library' && route.view !== 'reader'}
+              onSettings={() => navigate('settings')}
               onOpenInfo={setVolumeInfoPath}
               onOpenVolume={(folderPath, returnFocus) =>
                 void openVolume(folderPath, returnFocus)
@@ -230,21 +266,39 @@ export function App() {
           {page === 'stats' && (
             <StatsView
               snapshot={snapshot}
-              onOpenVolume={folderPath => void openVolume(folderPath)}
+              revision={dataRevision}
+              onOpenVolume={(folderPath, returnFocus) =>
+                void openVolume(folderPath, returnFocus)
+              }
             />
           )}
           {page === 'temporary' && (
             <TemporaryView
-              onOpenArchive={path => void openArchivePath(path)}
-              onOpenPicker={() => void openArchivePicker()}
+              revision={dataRevision}
+              onOpenArchive={(path, returnFocus) =>
+                void openArchivePath(path, returnFocus)
+              }
+              onOpenPicker={returnFocus => void openArchivePicker(returnFocus)}
             />
           )}
-          {page === 'settings' && (
-            <SettingsView
-              snapshot={snapshot}
-              update={update}
-              onLibraryRestored={() => setLibraryRevision(revision => revision + 1)}
-            />
+          {settingsVisited && (
+            <div
+              className={
+                page === 'settings'
+                  ? 'absolute inset-0'
+                  : 'pointer-events-none invisible absolute inset-0'
+              }
+              aria-hidden={page !== 'settings'}
+            >
+              <SettingsView
+                snapshot={snapshot}
+                update={update}
+                onLibraryRestored={() => {
+                  setLibraryRevision(revision => revision + 1)
+                  setDataRevision(revision => revision + 1)
+                }}
+              />
+            </div>
           )}
         </div>
       </div>
@@ -254,6 +308,7 @@ export function App() {
             key={route.detail.folderPath}
             detail={route.detail}
             volumes={readerVolumes}
+            exitLabel={readerExitLabel}
             onExit={closeReader}
             onOpenVolume={folderPath =>
               void openVolume(folderPath, returnFocusRef.current ?? undefined)
@@ -264,6 +319,7 @@ export function App() {
             key={route.detail.folderPath}
             detail={route.detail}
             volumes={readerVolumes}
+            exitLabel={readerExitLabel}
             onExit={closeReader}
             onOpenVolume={folderPath =>
               void openVolume(folderPath, returnFocusRef.current ?? undefined)

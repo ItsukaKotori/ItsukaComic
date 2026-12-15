@@ -60,9 +60,10 @@ function MetricCard(props: {
 
 export function StatsView(props: {
   snapshot: LibrarySnapshot | null
-  onOpenVolume(folderPath: string): void
+  revision: number
+  onOpenVolume(folderPath: string, returnFocus?: HTMLElement): void
 }) {
-  const { snapshot, onOpenVolume } = props
+  const { snapshot, revision, onOpenVolume } = props
   const [reading, setReading] = useState<ReadingSummary | null>(null)
   const [sessions, setSessions] = useState<ReadingSession[]>([])
   const [failed, setFailed] = useState(false)
@@ -89,7 +90,7 @@ export function StatsView(props: {
     return () => {
       active = false
     }
-  }, [reloadKey])
+  }, [reloadKey, revision])
 
   const series = snapshot?.series ?? []
   const comicByPath = useMemo(
@@ -307,12 +308,23 @@ export function StatsView(props: {
                       const canOpen = Boolean(
                         volume && !volume.isMissing && !volume.issue
                       )
+                      const unavailable = volume
+                        ? volume.isMissing
+                          ? '已丢失'
+                          : '无法打开'
+                        : '已移除'
+                      const label = `${seriesTitle ? `${seriesTitle} · ` : ''}${title}`
                       return (
                         <li key={`${item.startedAt}-${index}`}>
                           <button
                             type="button"
                             disabled={!canOpen}
-                            onClick={() => canOpen && onOpenVolume(item.volumePath)}
+                            onClick={event =>
+                              canOpen && onOpenVolume(item.volumePath, event.currentTarget)
+                            }
+                            aria-label={
+                              canOpen ? `打开 ${label}` : `${label}，${unavailable}`
+                            }
                             title={canOpen ? '打开这一卷' : item.volumePath}
                             className={cn(
                               'group flex w-full items-center gap-3 py-2.5 text-left transition-colors',
@@ -338,6 +350,11 @@ export function StatsView(props: {
                                 {formatRelative(item.endedAt)}
                               </span>
                             </span>
+                            {!canOpen && (
+                              <span className="flex-none text-[9.5px] text-muted">
+                                {unavailable}
+                              </span>
+                            )}
                             <span className="flex-none font-mono text-[10px] tabular-nums text-ink-2">
                               {formatDuration(item.seconds)}
                             </span>

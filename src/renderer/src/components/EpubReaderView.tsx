@@ -110,8 +110,9 @@ export function EpubReaderView(props: {
   volumes: ComicSummary[]
   onExit(): void
   onOpenVolume(volumePath: string): void
+  exitLabel?: string
 }) {
-  const { detail, volumes, onExit, onOpenVolume } = props
+  const { detail, volumes, onExit, onOpenVolume, exitLabel = '返回书架' } = props
   useReadingTimer(detail.temporary ? null : detail.folderPath)
   const fixed = detail.epubMode === 'fixed'
   const viewerRef = useRef<HTMLDivElement>(null)
@@ -595,7 +596,7 @@ export function EpubReaderView(props: {
         <button
           type="button"
           className={cn(ChromeButton, 'size-[34px] flex-none rounded-full')}
-          aria-label="返回书架"
+          aria-label={exitLabel}
           onClick={exit}
         >
           <ArrowLeft aria-hidden="true" strokeWidth={1.7} className="size-4" />
@@ -1032,7 +1033,7 @@ export function EpubReaderView(props: {
             onClick={exit}
             className="h-9 rounded-button bg-tea px-4 text-[12px] font-medium text-paper-2 transition-colors hover:bg-tea-hi"
           >
-            返回书架
+            {exitLabel}
           </button>
         </div>
       )}

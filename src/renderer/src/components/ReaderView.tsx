@@ -103,8 +103,9 @@ export function ReaderView(props: {
   volumes: ComicSummary[]
   onExit(): void
   onOpenVolume(volumePath: string): void
+  exitLabel?: string
 }) {
-  const { detail, volumes, onExit, onOpenVolume } = props
+  const { detail, volumes, onExit, onOpenVolume, exitLabel = '返回书架' } = props
   useReadingTimer(detail.temporary ? null : detail.folderPath)
   const temporary = detail.temporary === true
   const folderName = volumeFolderName(detail.folderPath)
@@ -1269,7 +1270,7 @@ export function ReaderView(props: {
             <button
               type="button"
               className="app-no-drag flex size-[34px] flex-none items-center justify-center rounded-full border border-paper/20 text-paper transition-colors hover:bg-paper/10 focus-visible:outline-paper"
-              aria-label="返回书架"
+              aria-label={exitLabel}
               onClick={event => {
                 event.stopPropagation()
                 void exitReader()
