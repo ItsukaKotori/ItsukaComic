@@ -359,7 +359,25 @@ pub fn build_v7_database(path: &Path) -> Connection {
     build_database(path, &format!("{V6_SCHEMA_DDL}{HIDDEN_PAGES_DDL}"), 7)
 }
 
-/// 按版本号建一个全新的旧库(1–7),用来把同一个场景跑遍整条迁移链。
+/// v8 新增的 `settings` 表:Tauri 0.6 写出的样子。
+const SETTINGS_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+"#;
+
+/// 建一个全新的 v8 库,即 Tauri 0.6–0.8 写出的样子:v7 的全部表加上 `settings`、
+/// `PRAGMA user_version = 8`。
+pub fn build_v8_database(path: &Path) -> Connection {
+    build_database(
+        path,
+        &format!("{V6_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}"),
+        8,
+    )
+}
+
+/// 按版本号建一个全新的旧库(1–8),用来把同一个场景跑遍整条迁移链。
 pub fn build_version_database(path: &Path, version: i64) -> Connection {
     match version {
         1 => build_v1_database(path),
@@ -369,6 +387,7 @@ pub fn build_version_database(path: &Path, version: i64) -> Connection {
         5 => build_v5_database(path),
         6 => build_v6_database(path),
         7 => build_v7_database(path),
+        8 => build_v8_database(path),
         _ => panic!("no fixture for schema version {version}"),
     }
 }

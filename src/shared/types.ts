@@ -287,6 +287,26 @@ export interface CacheClearResult {
   status: CacheStatus
 }
 
+/** 阅读器上报的一段活跃阅读。 */
+export interface ReadingSessionInput {
+  startedAt: string
+  endedAt: string
+  seconds: number
+}
+
+export interface ReadingSession {
+  volumePath: string
+  seriesPath: string
+  startedAt: string
+  endedAt: string
+  seconds: number
+}
+
+export interface ReadingStats {
+  totalSeconds: number
+  sessions: ReadingSession[]
+}
+
 export interface RecentArchive {
   path: string
   displayName: string
@@ -436,6 +456,8 @@ export interface ComicApi {
   ): Promise<RestoreBackupResult>
   deleteBackup(path: string): Promise<void>
   revealBackup(path: string): Promise<void>
+  recordReadingTime(session: ReadingSessionInput, volumePath: string): Promise<void>
+  getReadingStats(since: string): Promise<ReadingStats>
   getCacheStatus(): Promise<CacheStatus>
   setCacheLimit(limitBytes: number): Promise<CacheStatus>
   clearCache(): Promise<CacheClearResult>

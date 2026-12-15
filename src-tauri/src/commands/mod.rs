@@ -6,6 +6,7 @@ pub mod interactions;
 pub mod library;
 pub mod maintenance;
 pub mod pages;
+pub mod reading;
 pub mod settings;
 pub mod update;
 pub mod volumes;

@@ -51,6 +51,7 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 - 「隐藏此页」（`H`）把当前页移出阅读顺序，双页模式隐藏当前跨页，最后一页不可隐藏；6 秒内可撤销，「隐藏页 N」面板可单页恢复或全部恢复。
 - 隐藏页不计入页数、进度和读完状态，对应书签与封面一并隐藏；仅图片/PDF/纯图片 EPUB 支持，固定版式与文字 EPUB 只有换卷提示。
 - 阅读进度防抖保存，退出即存，读完自动标记。
+- 阅读时长统计：阅读器可见且窗口聚焦时计时，设置面板显示今日 / 本周 / 累计时长、读完卷数、最近 14 天每天的时长和最近的阅读记录；临时压缩包不计入。
 
 ### PDF 与 EPUB
 
@@ -164,6 +165,12 @@ Release 由 GitHub Actions 构建：配置 Developer ID 后会签名应用、提
 - 本地备份列表可定位、恢复、删除；「从文件恢复…」支持选择任意 `.zip` 备份，先校验并显示摘要。
 - 恢复前会先为当前书库自动生成一份「恢复前自动备份」；恢复失败或书库损坏时不会丢失现有数据。恢复后书库与偏好立即生效，不需要重启。
 
+### 阅读统计
+
+- 「设置 → 阅读统计」显示今日、本周（最近 7 天）和累计阅读时长、读完卷数、最近 14 天逐日时长与最近 5 条阅读记录。
+- 只在阅读器可见且窗口聚焦时计时；切到别的应用、最小化或合盖暂停，单次采样最多计 60 秒，不足 5 秒的片段不记录。
+- 时长只存在本机 `library.sqlite`（`reading_sessions` 表），随书库备份一起保存；临时查看的压缩包不计时。
+
 ### 快捷键
 
 | 操作 | 快捷键 |
@@ -182,7 +189,7 @@ Release 由 GitHub Actions 构建：配置 Developer ID 后会签名应用、提
 
 数据目录：`~/Library/Application Support/ItsukaComic/`
 
-- `library.sqlite`：书架、系列、卷、标签、进度、书签、隐藏页；SQLite/WAL。
+- `library.sqlite`：书架、系列、卷、标签、进度、书签、隐藏页、阅读时长；SQLite/WAL。
 - 隐藏页只存页引用，可随时恢复；跟随系列同盘移动与跨盘重联，页面文件消失后扫描自动清理引用。
 - `recent-archives.json`：最近临时打开；可单独清空。
 - `page-cache/`：PDF 渲染页、超长图切片和 EPUB 图片缓存；默认上限 512 MB，可在设置里改成 256 MB / 512 MB / 1 GB / 2 GB 或不限制，超限按最近使用淘汰，也可一键清空。
@@ -195,8 +202,8 @@ Release 由 GitHub Actions 构建：配置 Developer ID 后会签名应用、提
 ### 迁移
 
 - 首次启动会把旧的 `library.json` 自动迁入，原文件改名为 `library.json.migrated-<时间戳>`。
-- 旧 SQLite v1–v7 会自动迁移到 v8；阅读进度、封面、读完状态、书签、卷顺序、隐藏页、标签和系列元数据保留。
-- v1–v5 迁移前会尽力备份为 `library.sqlite.v5.bak`，v6/v7 迁移前分别备份为 `library.sqlite.v6.bak` / `library.sqlite.v7.bak`；备份失败不阻塞迁移。
+- 旧 SQLite v1–v8 会自动迁移到 v9；阅读进度、封面、读完状态、书签、卷顺序、隐藏页、标签、系列元数据和设置保留。
+- v1–v5 迁移前会尽力备份为 `library.sqlite.v5.bak`，v6/v7/v8 迁移前分别备份为 `library.sqlite.v6.bak` / `library.sqlite.v7.bak` / `library.sqlite.v8.bak`；备份失败不阻塞迁移。
 - Electron 的 `localStorage`（阅读偏好、筛选、侧栏状态）会在首次启动时尽力导入 `settings` 表；缺失或损坏时使用默认值。
 - 现有作者按手动值保留；标签、年份等自动元数据在随后扫描中补齐。
 - 同一磁盘内改名/移动系列文件夹会自动跟随；跨磁盘移动后使用「重新关联系列」。
@@ -217,7 +224,7 @@ npm run release:mac # 签名/公证/重命名 dmg（需要时见 scripts/release
 
 ### 架构
 
-Tauri v2（Rust）+ 系统 WebView（WKWebView）承载现有 React 渲染层。Rust 侧负责书库扫描与监听、SQLite v8 与迁移、图片解码/切片/WebP、pdfium PDF 渲染、EPUB 结构解析、临时 CBZ/ZIP 会话、`comic://` 协议鉴权、更新检查/下载/校验与 GitHub Release 发布。没有 Node sidecar；Electron 主进程与 preload 已移除。
+Tauri v2（Rust）+ 系统 WebView（WKWebView）承载现有 React 渲染层。Rust 侧负责书库扫描与监听、SQLite v9 与迁移、图片解码/切片/WebP、pdfium PDF 渲染、EPUB 结构解析、临时 CBZ/ZIP 会话、`comic://` 协议鉴权、更新检查/下载/校验与 GitHub Release 发布。没有 Node sidecar；Electron 主进程与 preload 已移除。
 
 开发辅助环境变量：
 

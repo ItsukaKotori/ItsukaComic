@@ -1,4 +1,4 @@
-//! `open_library` / `init_schema`:v8 建库、v7→v8、损坏文件隔离、新版本拒开、pragma。
+//! `open_library` / `init_schema`:v9 建库、v7→v8→v9、损坏文件隔离、新版本拒开、pragma。
 
 mod common;
 
@@ -58,17 +58,18 @@ fn entries(root: &Path) -> Vec<String> {
 }
 
 #[test]
-fn fresh_database_creates_v8_schema() {
+fn fresh_database_creates_v9_schema() {
     let root = TempDir::new().unwrap();
     // 父目录还不存在:open_library 负责建出来
     let data_dir = root.path().join("data");
 
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 9);
     let conn = open(&data_dir);
 
     assert!(common::library_path(&data_dir).is_file());
-    assert_eq!(pragma_int(&conn, "user_version"), 8);
+    assert_eq!(pragma_int(&conn, "user_version"), 9);
     assert!(table_exists(&conn, "settings"));
+    assert!(table_exists(&conn, "reading_sessions"));
     assert!(table_exists(&conn, "watched_folders"));
     assert_eq!(
         schema_names(&conn, "table"),
@@ -78,6 +79,7 @@ fn fresh_database_creates_v8_schema() {
             "comic_tags",
             "comics",
             "hidden_pages",
+            "reading_sessions",
             "series",
             "series_tags",
             "settings",
@@ -95,6 +97,7 @@ fn fresh_database_creates_v8_schema() {
             "idx_comic_tags_tag",
             "idx_comics_series",
             "idx_hidden_pages_page",
+            "idx_reading_sessions_started",
             "idx_series_folder",
             "idx_series_identity",
             "idx_series_tags_tag",
@@ -131,7 +134,8 @@ fn v7_database_gains_settings_and_keeps_data() {
     let conn = open(root.path());
 
     assert!(table_exists(&conn, "settings"));
-    assert_eq!(pragma_int(&conn, "user_version"), 8);
+    assert!(table_exists(&conn, "reading_sessions"));
+    assert_eq!(pragma_int(&conn, "user_version"), 9);
     let comic = conn
         .query_row(
             "SELECT series_path, title FROM comics WHERE folder_path = ?1",
@@ -147,12 +151,66 @@ fn v7_database_gains_settings_and_keeps_data() {
     );
     assert_eq!(titles, ["系列A"]);
 
-    // 已是 v8 的库再打开一次是空操作
+    // 已是 v9 的库再打开一次是空操作
     drop(conn);
     let conn = open(root.path());
-    assert_eq!(pragma_int(&conn, "user_version"), 8);
+    assert_eq!(pragma_int(&conn, "user_version"), 9);
     let folder_paths = first_column(&conn, "SELECT folder_path FROM comics", []);
     assert_eq!(folder_paths, ["/lib/系列A/第1卷"]);
+}
+
+#[test]
+fn v8_database_gains_reading_sessions_and_keeps_data() {
+    let root = TempDir::new().unwrap();
+    let path = common::library_path(root.path());
+    {
+        let v8 = common::build_v8_database(&path);
+        assert!(table_exists(&v8, "settings"));
+        assert!(!table_exists(&v8, "reading_sessions"));
+        v8.execute(
+            "INSERT INTO settings (key, value) VALUES ('itsuka.library-view', 'flat')",
+            [],
+        )
+        .unwrap();
+        v8.execute(
+            "INSERT INTO series (series_path, title) VALUES (?1, ?2)",
+            params!["/lib/系列A", "系列A"],
+        )
+        .unwrap();
+        v8.execute(
+            "INSERT INTO comics (folder_path, series_path, title, added_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                "/lib/系列A/第1卷",
+                "/lib/系列A",
+                "第1卷",
+                "2026-12-06T00:00:00.000Z"
+            ],
+        )
+        .unwrap();
+        assert_eq!(pragma_int(&v8, "user_version"), 8);
+    }
+
+    let conn = open(root.path());
+
+    assert!(table_exists(&conn, "reading_sessions"));
+    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    let view = first_column(
+        &conn,
+        "SELECT value FROM settings WHERE key = 'itsuka.library-view'",
+        [],
+    );
+    assert_eq!(view, ["flat"]);
+    let comics: i64 = conn
+        .query_row("SELECT count(*) FROM comics", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(comics, 1);
+    let sessions: i64 = conn
+        .query_row("SELECT count(*) FROM reading_sessions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(sessions, 0);
 }
 
 #[test]
@@ -199,7 +257,7 @@ fn quarantines_corrupt_database_and_reopens() {
 
     // 新库是一个真正可用的空库
     assert!(fs::read(&path).unwrap().starts_with(b"SQLite format 3\0"));
-    assert_eq!(pragma_int(&conn, "user_version"), 8);
+    assert_eq!(pragma_int(&conn, "user_version"), 9);
     assert!(table_exists(&conn, "watched_folders"));
     conn.execute("INSERT INTO watched_folders (path) VALUES ('/lib')", [])
         .unwrap();
@@ -261,7 +319,7 @@ fn quarantines_database_with_valid_header_and_corrupt_schema_page() {
         "corrupt database bytes must be preserved in quarantine"
     );
 
-    assert_eq!(pragma_int(&conn, "user_version"), 8);
+    assert_eq!(pragma_int(&conn, "user_version"), 9);
     assert!(table_exists(&conn, "settings"));
     assert!(table_exists(&conn, "watched_folders"));
     conn.execute("INSERT INTO watched_folders (path) VALUES ('/lib')", [])
@@ -276,21 +334,21 @@ fn rejects_newer_schema_without_touching_data() {
         // 模拟更新版本写出的库:没有我们认识的 settings 表
         let conn = open(root.path());
         conn.execute_batch("DROP TABLE settings").unwrap();
-        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.pragma_update(None, "user_version", 10).unwrap();
         conn.execute("INSERT INTO watched_folders (path) VALUES ('/marker')", [])
             .unwrap();
     }
 
     let error = open_library(&path, &common::legacy_json_path(root.path())).unwrap_err();
 
-    assert!(matches!(error, LibraryError::UnsupportedVersion(9)));
+    assert!(matches!(error, LibraryError::UnsupportedVersion(10)));
     assert_eq!(
         error.to_string(),
-        "unsupported database version 9：书库由更新版本的 ItsukaComic 创建，请升级应用后再打开"
+        "unsupported database version 10：书库由更新版本的 ItsukaComic 创建，请升级应用后再打开"
     );
 
     let check = Connection::open(&path).unwrap();
-    assert_eq!(pragma_int(&check, "user_version"), 9);
+    assert_eq!(pragma_int(&check, "user_version"), 10);
     assert!(!table_exists(&check, "settings"));
     let folders = first_column(&check, "SELECT path FROM watched_folders", []);
     assert_eq!(folders, ["/marker"]);

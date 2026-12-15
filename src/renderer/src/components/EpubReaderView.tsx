@@ -16,6 +16,7 @@ import { bookmarkDisplayLabel, volumeFolderName } from '@shared/comicMeta'
 import { carryReaderPrefs } from '@shared/readerPrefs'
 import { api } from '../api'
 import { cn } from '../lib/cn'
+import { useReadingTimer } from '../lib/useReadingTimer'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 import { ReaderVolumeDrawer } from './ReaderVolumeDrawer'
 
@@ -111,6 +112,7 @@ export function EpubReaderView(props: {
   onOpenVolume(volumePath: string): void
 }) {
   const { detail, volumes, onExit, onOpenVolume } = props
+  useReadingTimer(detail.temporary ? null : detail.folderPath)
   const fixed = detail.epubMode === 'fixed'
   const viewerRef = useRef<HTMLDivElement>(null)
   const bookRef = useRef<Book | null>(null)

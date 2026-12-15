@@ -16,6 +16,8 @@ import type {
   LibrarySnapshot,
   OpenArchiveResponse,
   OpenComicResult,
+  ReadingSessionInput,
+  ReadingStats,
   RecentArchive,
   RestoreBackupResult,
   SeriesMetadataUpdate,
@@ -160,6 +162,15 @@ export async function installTauriBridge(): Promise<void> {
     deleteBackup: (path: string) =>
       invoke<void>('delete_backup_command', { path }),
     revealBackup: (path: string) => invoke<void>('reveal_backup', { path }),
+    recordReadingTime: (session: ReadingSessionInput, volumePath: string) =>
+      invoke<void>('record_reading_time', {
+        volumePath,
+        startedAt: session.startedAt,
+        endedAt: session.endedAt,
+        seconds: session.seconds
+      }),
+    getReadingStats: (since: string) =>
+      invoke<ReadingStats>('get_reading_stats', { since }),
     getCacheStatus: () => invoke<CacheStatus>('get_cache_status'),
     setCacheLimit: (limitBytes: number) =>
       invoke<CacheStatus>('set_cache_limit', { limitBytes }),

@@ -197,6 +197,8 @@ fn run_app(state: AppState) {
             commands::update::set_auto_check_updates,
             commands::update::open_update_release,
             commands::update::show_downloaded_update,
+            commands::reading::record_reading_time,
+            commands::reading::get_reading_stats,
             commands::maintenance::list_backups_command,
             commands::maintenance::create_backup_command,
             commands::maintenance::pick_backup_file,

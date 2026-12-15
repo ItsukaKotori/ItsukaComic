@@ -11,7 +11,9 @@ use super::collation::compare_paths;
 use super::error::LibraryError;
 use super::legacy::import_legacy_json;
 use super::natural_sort::natural_compare;
-use super::schema::{HIDDEN_PAGES_DDL, SCHEMA_VERSION, SETTINGS_DDL, create_schema};
+use super::schema::{
+    HIDDEN_PAGES_DDL, READING_SESSIONS_DDL, SCHEMA_VERSION, SETTINGS_DDL, create_schema,
+};
 use crate::clock::{now_iso, now_millis};
 use crate::paths::append;
 
@@ -24,7 +26,7 @@ pub fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
 ///
 /// 1. 已经是当前版本:什么都不做;
 /// 2. 比当前版本新:拒绝打开,不动任何数据;
-/// 3. 否则在事务外先做一次 best-effort 备份(`<path>.v5.bak` / `.v6.bak` / `.v7.bak`),再
+/// 3. 否则在事务外先做一次 best-effort 备份(`<path>.v5.bak` / `.v6.bak` / `.v7.bak` / `.v8.bak`),再
 ///    `BEGIN IMMEDIATE`,跑完迁移链,写 `PRAGMA user_version`,再 `COMMIT`;
 ///    中途出错就回滚;
 /// 4. 提交之后,如果导入了旧 JSON,把 `legacy_json` 改名为 `<legacy_json>.migrated-<millis>`。
@@ -74,6 +76,7 @@ const STEPS: [fn(&Connection) -> rusqlite::Result<()>; SCHEMA_VERSION as usize -
     migrate_v5_to_v6,
     migrate_v6_to_v7,
     migrate_v7_to_v8,
+    migrate_v8_to_v9,
 ];
 
 /// 调用方已经 `BEGIN IMMEDIATE`;成功返回时已经 `COMMIT`。返回是否导入了旧 JSON。
@@ -141,6 +144,11 @@ fn back_up(conn: &Connection, path: &Path, before: i64) -> Result<(), Box<dyn st
 /// v7 → v8:只新增 `settings` 表。在调用方的事务里执行,可重复执行。
 pub fn migrate_v7_to_v8(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SETTINGS_DDL)
+}
+
+/// v8 → v9:只新增 `reading_sessions` 表与索引。在调用方的事务里执行,可重复执行。
+pub fn migrate_v8_to_v9(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(READING_SESSIONS_DDL)
 }
 
 /// v1 → v2 的 DDL:`initSchema` 里 `version === 1` 的那一段。给平铺的卷加

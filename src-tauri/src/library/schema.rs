@@ -1,4 +1,4 @@
-//! 书库 schema 的 DDL。v8 = Electron 的 v7 + `settings`。
+//! 书库 schema 的 DDL。v8 = Electron 的 v7 + `settings`;v9 = v8 + `reading_sessions`。
 //!
 //! 语句照抄 `src/main/libraryStore.ts` 的 `createSchema` 和
 //! `src/main/hiddenPagesStore.ts` 的 `HIDDEN_PAGES_DDL`,只把缩进改成了这里的风格;
@@ -7,7 +7,7 @@
 use rusqlite::Connection;
 
 /// 书库的 schema 版本,写在 `PRAGMA user_version` 里。
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// v7 里 `hidden_pages` 之前的全部表与索引。
 const V7_SCHEMA_DDL: &str = r#"
@@ -116,7 +116,23 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-/// 建出完整的 v8 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
+/// v9 新增的 `reading_sessions` 表:阅读器上报的活跃阅读时长,按会话逐条保存。
+/// 不设外键——卷被移除后,历史时长仍要计入统计。
+pub const READING_SESSIONS_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS reading_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  volume_path TEXT NOT NULL,
+  series_path TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  seconds INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reading_sessions_started ON reading_sessions(started_at);
+"#;
+
+/// 建出完整的 v9 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
 pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(&format!("{V7_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}"))
+    conn.execute_batch(&format!(
+        "{V7_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}{READING_SESSIONS_DDL}"
+    ))
 }

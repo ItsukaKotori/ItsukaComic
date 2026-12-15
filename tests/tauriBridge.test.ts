@@ -512,6 +512,24 @@ describe('installTauriBridge maintenance', () => {
     await bridge().getCacheStatus()
     expect(mocks.invoke).toHaveBeenLastCalledWith('get_cache_status')
 
+    const session = {
+      startedAt: '2026-12-15T10:00:00.000Z',
+      endedAt: '2026-12-15T10:00:30.000Z',
+      seconds: 30
+    }
+    await bridge().recordReadingTime(session, '/lib/A/v1')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('record_reading_time', {
+      volumePath: '/lib/A/v1',
+      startedAt: session.startedAt,
+      endedAt: session.endedAt,
+      seconds: 30
+    })
+
+    await bridge().getReadingStats('2026-12-02T00:00:00.000Z')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('get_reading_stats', {
+      since: '2026-12-02T00:00:00.000Z'
+    })
+
     await bridge().setCacheLimit(1024)
     expect(mocks.invoke).toHaveBeenLastCalledWith('set_cache_limit', {
       limitBytes: 1024

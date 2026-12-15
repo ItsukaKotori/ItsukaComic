@@ -21,8 +21,17 @@ import {
 import type {
   BackupEntry,
   CacheStatus,
-  LibrarySnapshot
+  LibrarySnapshot,
+  ReadingSession
 } from '@shared/types'
+import { comicDisplayTitle, seriesDisplayTitle } from '@shared/comicMeta'
+import {
+  READING_CHART_DAYS,
+  formatDuration,
+  startOfLocalDay,
+  summarizeReading,
+  type ReadingSummary
+} from '@shared/readingStats'
 import {
   CACHE_LIMIT_OPTIONS,
   applyPreferences,
@@ -33,7 +42,7 @@ import {
   formatBytes,
   isPreRestoreBackup
 } from '@shared/backup'
-import { countSeriesByFolder } from '@shared/seriesView'
+import { countSeriesByFolder, formatRelative } from '@shared/seriesView'
 import { parseReleaseNotes } from '@shared/releaseNotes'
 import changelogText from '../../../../CHANGELOG.md?raw'
 import { api } from '../api'
@@ -124,6 +133,8 @@ export function SettingsView(props: {
   const [showAllBackups, setShowAllBackups] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null)
+  const [reading, setReading] = useState<ReadingSummary | null>(null)
+  const [recentSessions, setRecentSessions] = useState<ReadingSession[]>([])
   const [cache, setCache] = useState<CacheStatus | null>(null)
   const [cacheBusy, setCacheBusy] = useState(false)
   const [cacheError, setCacheError] = useState<string | null>(null)
@@ -140,6 +151,11 @@ export function SettingsView(props: {
     () => snapshot?.comics.filter(comic => comic.isMissing).length ?? 0,
     [snapshot]
   )
+  const finishedCount = useMemo(
+    () => snapshot?.comics.filter(comic => comic.isFinished && !comic.isMissing).length ?? 0,
+    [snapshot]
+  )
+  const maxDaySeconds = Math.max(1, ...(reading?.days.map(day => day.seconds) ?? [1]))
   // 正文不变就不重新解析:更新状态每次变化都会重画设置面板
   const changelogBlocks = useMemo(
     () => parseReleaseNotes(changelogText),
@@ -172,7 +188,23 @@ export function SettingsView(props: {
     }
   }
 
+  async function refreshReading(): Promise<void> {
+    try {
+      const now = new Date()
+      const since = startOfLocalDay(
+        new Date(now.getTime() - (READING_CHART_DAYS - 1) * 86_400_000)
+      ).toISOString()
+      const stats = await api.getReadingStats(since)
+      setReading(summarizeReading(stats.sessions, stats.totalSeconds, now))
+      setRecentSessions(stats.sessions.slice(0, 5))
+    } catch {
+      setReading(null)
+      setRecentSessions([])
+    }
+  }
+
   useEffect(() => {
+    void refreshReading()
     void refreshBackups()
     void refreshCache()
   }, [])
@@ -554,6 +586,86 @@ export function SettingsView(props: {
                 {' · '}文件夹变化会实时更新书架
               </span>
             </div>
+
+            <section
+              aria-labelledby="settings-reading-heading"
+              className="mt-7 border-t border-line pt-5"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <h2
+                  id="settings-reading-heading"
+                  className="font-display text-[16px] font-semibold tracking-[.08em] text-ink"
+                >
+                  阅读统计
+                </h2>
+                <span className="font-mono text-[9px] text-muted">
+                  {reading ? `今日 ${formatDuration(reading.todaySeconds)}` : ''}
+                </span>
+              </div>
+              {reading ? (
+                <>
+                  <p className="mt-2 text-[10.5px] leading-5 text-ink-2">
+                    本周 {formatDuration(reading.weekSeconds)}
+                    <span className="mx-1.5 text-muted">·</span>
+                    累计 {formatDuration(reading.totalSeconds)}
+                    <span className="mx-1.5 text-muted">·</span>
+                    读完 {finishedCount} 卷
+                  </p>
+                  <div
+                    role="img"
+                    aria-label={`最近 ${READING_CHART_DAYS} 天每天的阅读时长`}
+                    className="mt-3 flex h-12 items-end gap-[3px]"
+                  >
+                    {reading.days.map(day => (
+                      <div
+                        key={day.date}
+                        title={`${day.date} · ${formatDuration(day.seconds)}`}
+                        className="flex-1 rounded-[1px] bg-tea/70 transition-[height]"
+                        style={{
+                          height: day.seconds > 0 ? `${Math.max(8, (day.seconds / maxDaySeconds) * 100)}%` : '2px',
+                          opacity: day.seconds > 0 ? 1 : 0.25
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-1 flex justify-between font-mono text-[8px] text-muted/70">
+                    <span>{reading.days[0]?.date.slice(5)}</span>
+                    <span>今天</span>
+                  </div>
+                  {recentSessions.length > 0 && (
+                    <ul className="mt-3 divide-y divide-line border-y border-line">
+                      {recentSessions.map((item, index) => {
+                        const volume = snapshot?.comics.find(
+                          comic => comic.folderPath === item.volumePath
+                        )
+                        const series = snapshot?.series.find(
+                          entry => entry.seriesPath === item.seriesPath
+                        )
+                        const title = volume
+                          ? comicDisplayTitle(volume)
+                          : item.volumePath.split(/[\\/]/).filter(Boolean).pop() ?? item.volumePath
+                        return (
+                          <li
+                            key={`${item.startedAt}-${index}`}
+                            className="flex items-baseline justify-between gap-3 py-1.5 text-[9.5px]"
+                          >
+                            <span className="min-w-0 truncate text-ink-2">
+                              {series ? `${seriesDisplayTitle(series)} · ` : ''}
+                              {title}
+                            </span>
+                            <span className="flex-none text-muted">
+                              {formatRelative(item.endedAt)} · {formatDuration(item.seconds)}
+                            </span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <p className="mt-2 text-[10px] text-muted">正在读取阅读统计…</p>
+              )}
+            </section>
 
             <section
               aria-labelledby="settings-backup-heading"

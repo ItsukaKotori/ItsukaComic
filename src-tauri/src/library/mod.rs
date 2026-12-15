@@ -13,6 +13,7 @@ pub mod migrate;
 pub mod natural_sort;
 pub mod open;
 pub mod open_comic;
+pub mod reading_log;
 pub mod relink;
 pub mod rename;
 pub mod scan;
@@ -45,11 +46,15 @@ pub use metadata::{
 pub use migrate::{
     assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, migrate_v6_to_v7,
-    migrate_v7_to_v8,
+    migrate_v7_to_v8, migrate_v8_to_v9,
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;
 pub use open_comic::{AdjacentVolume, OpenComicResult, open_comic};
+pub use reading_log::{
+    MAX_SESSION_SECONDS, ReadingSession, ReadingSessionInput, ReadingStats, reading_stats,
+    record_session, sessions_since, total_seconds,
+};
 pub use relink::{
     RelinkResult, SeriesRelinkResult, relink_comic, relink_series, remove_comic,
     remove_missing_comics, set_comic_cover,

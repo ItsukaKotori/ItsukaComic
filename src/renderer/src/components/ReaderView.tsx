@@ -34,6 +34,7 @@ import { carryReaderPrefs } from '@shared/readerPrefs'
 import { api, comicUrl } from '../api'
 import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
+import { useReadingTimer } from '../lib/useReadingTimer'
 import { ReaderPage } from './ReaderPage'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 import { HiddenPagesDialog } from './HiddenPagesDialog'
@@ -104,6 +105,7 @@ export function ReaderView(props: {
   onOpenVolume(volumePath: string): void
 }) {
   const { detail, volumes, onExit, onOpenVolume } = props
+  useReadingTimer(detail.temporary ? null : detail.folderPath)
   const temporary = detail.temporary === true
   const folderName = volumeFolderName(detail.folderPath)
   const [pages, setPages] = useState<string[]>(() => [...detail.imagePaths])

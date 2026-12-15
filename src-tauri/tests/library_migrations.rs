@@ -1,4 +1,4 @@
-//! v1–v8 的迁移链,以及 v0 的旧 JSON 导入。
+//! v1–v9 的迁移链,以及 v0 的旧 JSON 导入。
 //!
 //! 前半部分(Task 6)直接在 `BEGIN IMMEDIATE` 事务里调用 v1–v4 的单步函数,逐步单独验证;
 //! 后半部分(Task 7)经 `open_library` 端到端走完整条链路。期望值来自 `src/main/libraryStore.ts`
@@ -11,7 +11,7 @@ mod common;
 use itsuka_comic_lib::library::{
     SCHEMA_VERSION, assign_initial_sort_order, create_schema, group_existing_comics,
     import_legacy_json, migrate_v1_to_v2, migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5,
-    migrate_v5_to_v6, migrate_v6_to_v7, open_library,
+    migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8, migrate_v8_to_v9, open_library,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
@@ -194,13 +194,14 @@ fn is_iso_8601_utc(value: &str) -> bool {
         && digits(20..23)
 }
 
-/// v8 库里用户自建的表;`sqlite_*` 是 SQLite 自己的内部对象。
-const V8_TABLES: [&str; 10] = [
+/// v9 库里用户自建的表;`sqlite_*` 是 SQLite 自己的内部对象。
+const V9_TABLES: [&str; 11] = [
     "bookmarks",
     "comic_pages",
     "comic_tags",
     "comics",
     "hidden_pages",
+    "reading_sessions",
     "series",
     "series_tags",
     "settings",
@@ -208,8 +209,8 @@ const V8_TABLES: [&str; 10] = [
     "watched_folders",
 ];
 
-/// v8 库里用户自建的索引。
-const V8_INDEXES: [&str; 10] = [
+/// v9 库里用户自建的索引。
+const V9_INDEXES: [&str; 11] = [
     "idx_bookmarks_locator",
     "idx_bookmarks_page",
     "idx_bookmarks_volume",
@@ -217,12 +218,13 @@ const V8_INDEXES: [&str; 10] = [
     "idx_comic_tags_tag",
     "idx_comics_series",
     "idx_hidden_pages_page",
+    "idx_reading_sessions_started",
     "idx_series_folder",
     "idx_series_identity",
     "idx_series_tags_tag",
 ];
 
-/// `sqlite_master` 里用户自建的表或索引名,按名字排序,便于与 `V8_TABLES` / `V8_INDEXES` 比较。
+/// `sqlite_master` 里用户自建的表或索引名,按名字排序,便于与 `V9_TABLES` / `V9_INDEXES` 比较。
 fn schema_objects(conn: &Connection, kind: &str) -> Vec<String> {
     let mut names: Vec<String> = rows(
         conn,
@@ -732,7 +734,7 @@ fn v4_to_v5_preserves_bookmarks_and_adds_columns() {
     assert!(is_constraint_violation(
         &conn.execute(duplicate_locator, []).unwrap_err()
     ));
-    // 链路继续往上跑:v6 给系列分了身份,v7 的隐藏页、v8 的 settings 都在
+    // 链路继续往上跑:v6 给系列分了身份,v7 的隐藏页、v8 的 settings、v9 的阅读记录都在
     let series_id: String = conn
         .query_row(
             "SELECT series_id FROM series WHERE series_path = '/comics/SeriesA'",
@@ -742,8 +744,8 @@ fn v4_to_v5_preserves_bookmarks_and_adds_columns() {
         .unwrap();
     assert_is_v4_uuid(&series_id);
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(schema_objects(&conn, "table"), V8_TABLES);
-    assert_eq!(schema_objects(&conn, "index"), V8_INDEXES);
+    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V9_INDEXES);
 }
 
 /// `tests/libraryStore.test.ts`:"migrates a v5 database and preserves existing data"。
@@ -911,8 +913,8 @@ fn v5_to_v6_assigns_series_ids_and_tags() {
             .unwrap_err()
     ));
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(schema_objects(&conn, "table"), V8_TABLES);
-    assert_eq!(schema_objects(&conn, "index"), V8_INDEXES);
+    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V9_INDEXES);
 }
 
 /// `tests/libraryStore.test.ts`:"migrates a v6 database to v7, keeps rows and recreates
@@ -979,8 +981,8 @@ fn v6_to_v7_creates_hidden_pages() {
     assert_eq!(rows(&conn, "SELECT count(*) FROM hidden_pages"), [["0"]]);
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert!(table_exists(&conn, "settings"));
-    assert_eq!(schema_objects(&conn, "table"), V8_TABLES);
-    assert_eq!(schema_objects(&conn, "index"), V8_INDEXES);
+    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V9_INDEXES);
 }
 
 /// `backupBeforeV6`:备份必须在事务之前做,并且先 checkpoint,否则 WAL 里的行进不了备份。
@@ -1010,7 +1012,7 @@ fn v5_backup_is_written_before_migration() {
         [["/comics/SeriesA/Vol1", "/comics/SeriesA", "Vol1"]]
     );
     assert_eq!(watched_folders(&backup), [["/comics"]]);
-    // 正库已经升到 v8
+    // 正库已经升到 v9
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert_eq!(
         rows(&conn, "SELECT folder_path FROM comics"),
@@ -1287,11 +1289,11 @@ fn malformed_legacy_json_fails_closed() {
     }
 }
 
-/// 每个入口版本经 `open_library` 都升到同一套 v8 结构,行不丢,迁移前各留一份
-/// `library.sqlite.v5.bak` / `.v6.bak` / `.v7.bak`。`series_id` 只在 v5 → v6 这一步分配:
-/// v1–v5 的系列在这一路里拿到它,v6 起的库早已带着自己的 `series_id`(v6 → v8 不碰系列身份)。
+/// 每个入口版本经 `open_library` 都升到同一套 v9 结构,行不丢,迁移前各留一份
+/// `library.sqlite.v5.bak` / `.v6.bak` / `.v7.bak` / `.v8.bak`。`series_id` 只在 v5 → v6 这一步分配:
+/// v1–v5 的系列在这一路里拿到它,v6 起的库早已带着自己的 `series_id`(v6 → v9 不碰系列身份)。
 #[test]
-fn every_old_version_chains_to_the_v8_schema() {
+fn every_old_version_chains_to_the_v9_schema() {
     for version in 1..SCHEMA_VERSION {
         let root = TempDir::new().unwrap();
         {
@@ -1321,10 +1323,10 @@ fn every_old_version_chains_to_the_v8_schema() {
         let conn = open(&root);
 
         assert_eq!(user_version(&conn), SCHEMA_VERSION, "from v{version}");
-        assert_eq!(schema_objects(&conn, "table"), V8_TABLES, "from v{version}");
+        assert_eq!(schema_objects(&conn, "table"), V9_TABLES, "from v{version}");
         assert_eq!(
             schema_objects(&conn, "index"),
-            V8_INDEXES,
+            V9_INDEXES,
             "from v{version}"
         );
         assert_eq!(
@@ -1366,7 +1368,7 @@ fn every_old_version_chains_to_the_v8_schema() {
             assert_is_v4_uuid(&series_id);
         }
         // 迁移前的备份,而且只有这一份。文件名沿用 Electron 的叫法:`backupBeforeV6` 给
-        // v1–v5 的库都写 `.v5.bak`(名字是"v6 之前",不是文件实际的版本),v6、v7 各用自己的
+        // v1–v5 的库都写 `.v5.bak`(名字是"v6 之前",不是文件实际的版本),v6、v7、v8 各用自己的
         // 版本号;备份文件本身仍是入口版本的那个库
         let backup_name = format!("library.sqlite.v{}.bak", version.max(5));
         let backups: Vec<String> = entries_starting_with(&root, "library.sqlite.")
@@ -1409,6 +1411,15 @@ fn only_the_hidden_pages_step_is_repeatable() {
     run_migration(&conn, migrate_v6_to_v7);
     run_migration(&conn, migrate_v6_to_v7);
     assert!(table_exists(&conn, "hidden_pages"));
+    // v7 → v8、v8 → v9 同样全是 `IF NOT EXISTS`,可重复执行
+    assert!(!table_exists(&conn, "settings"));
+    run_migration(&conn, migrate_v7_to_v8);
+    run_migration(&conn, migrate_v7_to_v8);
+    assert!(table_exists(&conn, "settings"));
+    assert!(!table_exists(&conn, "reading_sessions"));
+    run_migration(&conn, migrate_v8_to_v9);
+    run_migration(&conn, migrate_v8_to_v9);
+    assert!(table_exists(&conn, "reading_sessions"));
     // 回滚的重复执行没有动到数据
     assert_eq!(
         rows(&conn, "SELECT volume_path, page_index FROM bookmarks"),
@@ -1488,7 +1499,7 @@ fn backup_failure_does_not_block_migration() {
     let conn = open(&root);
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(schema_objects(&conn, "table"), V8_TABLES);
+    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
 }
 
 /// `tests/libraryStore.test.ts` 的 `legacyRecord()`:一条合法的旧卷记录,`watched` 为
