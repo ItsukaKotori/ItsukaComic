@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
+  ArrowRight,
+  ArrowUpDown,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -25,6 +27,7 @@ import {
 import { api } from '../api'
 import { cn } from '../lib/cn'
 import { useImageFallback } from '../lib/useImageFallback'
+import { Button } from './ui/Button'
 import { Coverflow } from './Coverflow'
 import { NewBadge } from './NewBadge'
 
@@ -34,6 +37,39 @@ function volumeStatus(volume: ComicSummary): string {
   if (volume.isFinished) return '已读完'
   if (volume.progress > 0) return `${Math.round(volume.progress * 100)}% · 在读`
   return '未读'
+}
+
+function volumeStatusText(volume: ComicSummary): string {
+  return volume.issue ? issueDisplayLabel(volume.issue) : volumeStatus(volume)
+}
+
+function statusDotClass(volume: ComicSummary): string {
+  if (volume.issue || volume.isMissing) return 'bg-muted/45'
+  if (volume.isFinished) return 'bg-moss'
+  if (volume.progress > 0) return 'bg-tea'
+  return 'bg-line-2'
+}
+
+function VolumeStatus({ volume }: { volume: ComicSummary }) {
+  return (
+    <span className="inline-flex flex-none items-center gap-1.5 text-ink-2">
+      <span
+        aria-hidden="true"
+        className={cn('size-1.5 rounded-full', statusDotClass(volume))}
+      />
+      {volumeStatusText(volume)}
+    </span>
+  )
+}
+
+function VolumeKind({ volume }: { volume: ComicSummary }) {
+  const label = volumeKindLabel(volume.kind)
+  if (!label) return null
+  return (
+    <span className="flex-none rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] leading-none tracking-[.06em] text-muted">
+      {label}
+    </span>
+  )
 }
 
 function VolumeThumb({ volume, index, seriesTitle }: { volume: ComicSummary; index: number; seriesTitle?: string }) {
@@ -130,6 +166,7 @@ export function SeriesVolumesDialog({
   const selectedLabel = volumeDisplayTitle(selected, selectedIndex, seriesTitle)
   const status = volumeStatus(selected)
   const isTarget = target?.index === selectedIndex
+  const openDisabled = Boolean(selected.isMissing || selected.issue)
   let primaryLabel = `打开${selectedLabel}`
   if (selected.issue) {
     primaryLabel = '无法打开'
@@ -208,32 +245,37 @@ export function SeriesVolumesDialog({
             className="paper-grain relative w-[760px] max-w-full animate-modal-in rounded-[8px] border border-line-2 bg-paper-2 p-7 shadow-sheet"
           >
             <Dialog.Close asChild>
-              <button
-                type="button"
+              <Button
+                variant="icon"
                 aria-label="关闭卷选择"
                 title="关闭（Esc）"
-                className="absolute right-3.5 top-3.5 flex size-8 items-center justify-center rounded-full border border-line bg-paper text-muted transition-colors hover:border-tea hover:text-tea"
+                className="absolute right-3.5 top-3.5 size-8"
               >
                 <X aria-hidden="true" strokeWidth={1.7} className="size-4" />
-              </button>
+              </Button>
             </Dialog.Close>
 
             <div className="pr-10">
-              <div className="font-mono text-[8.5px] tracking-[.16em] text-muted">
+              <div className="font-mono text-[9px] tracking-[.16em] text-muted">
                 系列 · {series.volumes.length} 卷
               </div>
-              <Dialog.Title className="mt-1.5 font-display text-[26px] font-semibold leading-tight tracking-[.04em] text-ink">
-                {seriesDisplayTitle(series)}
+              <Dialog.Title className="mt-1.5 truncate font-display text-[26px] font-semibold leading-tight tracking-[.04em] text-ink">
+                {seriesTitle}
               </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-[11px] leading-5 text-muted">
+              <Dialog.Description className="mt-1.5 text-[11.5px] leading-5 text-muted">
                 {reorderMode
-                  ? `调整卷顺序 · 共 ${series.volumes.length} 卷`
-                  : `已读 ${read} / ${series.volumes.length} 卷 · ${selectedLabel} ${status}`}
+                  ? '调整卷顺序 · 拖动行或使用上下箭头'
+                  : `已读 ${read} / ${series.volumes.length} 卷`}
               </Dialog.Description>
-              <div className="mt-2.5 flex w-[280px] gap-[3px]" aria-hidden="true">
+              <div
+                className="mt-3 flex w-full gap-[3px]"
+                role="img"
+                aria-label={`已读 ${read} / ${series.volumes.length} 卷`}
+              >
                 {series.volumes.map((volume, index) => (
                   <span
                     key={volume.folderPath}
+                    aria-hidden="true"
                     className={cn(
                       'h-[3px] flex-1 overflow-hidden rounded-[1px]',
                       volume.isMissing ? 'bg-line/60' : 'bg-line',
@@ -255,144 +297,154 @@ export function SeriesVolumesDialog({
               </div>
             </div>
 
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line pt-3.5">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                <h3 className="font-display text-[12px] font-semibold tracking-[.05em] text-ink-2">
+                  全部 {series.volumes.length} 卷
+                </h3>
+                {!reorderMode && (
+                  <span className="text-[9.5px] text-muted">
+                    拖动封面或使用方向键切换
+                  </span>
+                )}
+              </div>
+              {!reorderMode && (
+                <Button
+                  variant="outline"
+                  onClick={startReorder}
+                  className="h-8 gap-1.5 px-2.5 text-[10.5px]"
+                >
+                  <ArrowUpDown aria-hidden="true" strokeWidth={1.7} className="size-3.5" />
+                  调整顺序
+                </Button>
+              )}
+            </div>
+
             {reorderMode ? (
               <>
-                <div className="mt-3.5 flex items-center justify-between gap-3 border-t border-line pt-2.5">
-                  <span className="font-display text-[11.5px] font-semibold tracking-[.05em] text-ink-2">
-                    调整卷顺序
-                  </span>
-                  <span className="text-[9.5px] text-muted">
-                    拖动行或使用上下箭头
-                  </span>
-                </div>
-
-                <div className="mt-2 max-h-[320px] overflow-y-auto rounded-[4px] border border-line">
-                  {ordered.map((volume, index) => (
-                    <div
-                      key={volume.folderPath}
-                      draggable
-                      onDragStart={() => setDraggingIndex(index)}
-                      onDragOver={event => event.preventDefault()}
-                      onDrop={event => {
-                        event.preventDefault()
-                        if (draggingIndex !== null) moveVolume(draggingIndex, index)
-                        setDraggingIndex(null)
-                      }}
-                      onDragEnd={() => setDraggingIndex(null)}
-                      className={cn(
-                        'flex items-center gap-3 border-b border-line px-3 py-2 last:border-b-0',
-                        draggingIndex === index && 'opacity-55'
-                      )}
-                    >
-                      <GripVertical
-                        aria-hidden="true"
-                        className="size-3.5 flex-none cursor-grab text-muted/60"
-                      />
-                      <VolumeThumb volume={volume} index={index} seriesTitle={seriesTitle} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-display text-[13px] font-semibold tracking-[.03em] text-ink">
-                          {volumeDisplayTitle(volume, index, seriesTitle)}
-                        </div>
-                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[9.5px] text-muted">
-                          <span className="flex-none whitespace-nowrap">{volumeStatus(volume)}</span>
-                          {isNewVolume(series, volume) && <NewBadge />}
-                          {volumeFolderName(volume.folderPath) && (
-                            <span
-                              className="min-w-0 truncate font-mono text-[9px] text-muted/75"
-                              title={volume.folderPath}
-                            >
-                              {volumeFolderName(volume.folderPath)}
+                <div className="mt-2.5 max-h-[336px] overflow-y-auto rounded-[5px] border border-line bg-paper/50">
+                  {ordered.map((volume, index) => {
+                    const label = volumeDisplayTitle(volume, index, seriesTitle)
+                    const folderName = volumeFolderName(volume.folderPath)
+                    return (
+                      <div
+                        key={volume.folderPath}
+                        draggable
+                        onDragStart={() => setDraggingIndex(index)}
+                        onDragOver={event => event.preventDefault()}
+                        onDrop={event => {
+                          event.preventDefault()
+                          if (draggingIndex !== null) moveVolume(draggingIndex, index)
+                          setDraggingIndex(null)
+                        }}
+                        onDragEnd={() => setDraggingIndex(null)}
+                        className={cn(
+                          'flex items-center gap-3 border-b border-line px-3 py-2.5 transition-colors last:border-b-0 hover:bg-ink/[0.025]',
+                          draggingIndex === index && 'opacity-55'
+                        )}
+                      >
+                        <GripVertical
+                          aria-hidden="true"
+                          className="size-3.5 flex-none cursor-grab text-muted/60"
+                        />
+                        <VolumeThumb volume={volume} index={index} seriesTitle={seriesTitle} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="min-w-0 truncate font-display text-[13px] font-semibold tracking-[.03em] text-ink">
+                              {label}
                             </span>
+                            {isNewVolume(series, volume) && <NewBadge />}
+                            <VolumeKind volume={volume} />
+                          </div>
+                          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[9.5px] text-muted">
+                            <VolumeStatus volume={volume} />
+                            {folderName && (
+                              <>
+                                <span aria-hidden="true" className="text-muted/40">
+                                  /
+                                </span>
+                                <span
+                                  className="min-w-0 truncate font-mono text-[9px] text-muted/75"
+                                  title={volume.folderPath}
+                                >
+                                  {folderName}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-none items-center gap-1.5">
+                          {onOpenInfo && (
+                            <button
+                              type="button"
+                              aria-label={`查看${label}的卷信息`}
+                              title="卷信息"
+                              onClick={() => onOpenInfo(volume.folderPath)}
+                              className="flex size-8 items-center justify-center rounded-[3px] border border-line bg-paper text-muted transition-colors hover:border-tea hover:text-tea"
+                            >
+                              <Info aria-hidden="true" className="size-3.5" />
+                            </button>
                           )}
+                          <div className="flex items-center overflow-hidden rounded-[3px] border border-line bg-paper">
+                            <button
+                              type="button"
+                              aria-label={`上移${label}`}
+                              disabled={index === 0}
+                              onClick={() => moveVolume(index, index - 1)}
+                              className="flex size-8 items-center justify-center border-r border-line text-muted transition-colors hover:bg-ink/5 hover:text-tea disabled:cursor-default disabled:opacity-30"
+                            >
+                              <ChevronUp aria-hidden="true" className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`下移${label}`}
+                              disabled={index === ordered.length - 1}
+                              onClick={() => moveVolume(index, index + 1)}
+                              className="flex size-8 items-center justify-center text-muted transition-colors hover:bg-ink/5 hover:text-tea disabled:cursor-default disabled:opacity-30"
+                            >
+                              <ChevronDown aria-hidden="true" className="size-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </div>
-                      {onOpenInfo && (
-                        <button
-                          type="button"
-                          aria-label={`查看${volumeDisplayTitle(volume, index, seriesTitle)}的卷信息`}
-                          title="卷信息"
-                          onClick={() => onOpenInfo(volume.folderPath)}
-                          className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea"
-                        >
-                          <Info aria-hidden="true" className="size-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        aria-label={`上移${volumeDisplayTitle(volume, index, seriesTitle)}`}
-                        disabled={index === 0}
-                        onClick={() => moveVolume(index, index - 1)}
-                        className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea disabled:cursor-default disabled:opacity-30"
-                      >
-                        <ChevronUp aria-hidden="true" className="size-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`下移${volumeDisplayTitle(volume, index, seriesTitle)}`}
-                        disabled={index === ordered.length - 1}
-                        onClick={() => moveVolume(index, index + 1)}
-                        className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea disabled:cursor-default disabled:opacity-30"
-                      >
-                        <ChevronDown aria-hidden="true" className="size-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
 
-                <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3.5">
-                  <span className="text-[10px] leading-4 text-muted">
+                {orderError && (
+                  <p
+                    role="alert"
+                    className="mt-2.5 rounded-[3px] border border-tea/35 bg-tea/10 px-3 py-2 text-[10.5px] text-tea"
+                  >
+                    {orderError}
+                  </p>
+                )}
+
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3.5">
+                  <p className="max-w-[380px] text-[10px] leading-4 text-muted">
                     顺序会决定续读、上一卷 / 下一卷和封面堆叠，不改变卷标题。
-                  </span>
+                  </p>
                   <div className="flex flex-none items-center gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
                       onClick={() => setReorderMode(false)}
-                      className="h-9 rounded-button px-3 text-[11px] text-muted transition-colors hover:text-ink"
+                      disabled={savingOrder}
                     >
                       取消
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="primary"
                       onClick={() => void saveOrder()}
                       disabled={savingOrder}
-                      className="flex h-9 items-center rounded-button bg-tea px-4 text-[12px] font-medium text-paper-2 transition-colors hover:bg-tea-hi disabled:cursor-default disabled:opacity-60"
+                      className="h-9 px-4 text-[12px]"
                     >
                       {savingOrder ? '保存中…' : '保存顺序'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
-                {orderError && <p className="mt-2 text-[10px] text-tea">{orderError}</p>}
               </>
             ) : (
               <>
-                <div className="mt-3.5 flex items-center justify-between gap-3 border-t border-line pt-2.5">
-                  <span className="font-display text-[11.5px] font-semibold tracking-[.05em] text-ink-2">
-                    全部 {series.volumes.length} 卷
-                  </span>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={startReorder}
-                      className="text-[10px] text-tea transition-colors hover:text-tea-hi hover:underline underline-offset-2"
-                    >
-                      调整顺序
-                    </button>
-                    <span className="flex items-center gap-1.5 text-[9.5px] text-muted">
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                        aria-hidden="true"
-                        className="size-3.5"
-                      >
-                        <path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4" />
-                      </svg>
-                      按住封面左右拖动
-                    </span>
-                  </div>
-                </div>
-
                 <Coverflow
                   key={`${series.seriesPath}:${series.volumes.length}`}
                   volumes={series.volumes}
@@ -407,81 +459,110 @@ export function SeriesVolumesDialog({
                   }}
                 />
 
-                <div className="mt-1 flex items-center justify-between gap-4 border-t border-line pt-3.5">
-                  <div className="flex min-w-0 items-baseline gap-2.5">
-                    <span className="flex-none whitespace-nowrap font-display text-[16px] font-semibold leading-tight tracking-[.04em] text-ink">
-                      {selectedLabel}
-                    </span>
-                    <span className="flex-none whitespace-nowrap text-[11px] text-muted">
-                      {selected.issue ? issueDisplayLabel(selected.issue) : status}
-                    </span>
-                    {isNewVolume(series, selected) && <NewBadge />}
-                    {volumeKindLabel(selected.kind) && (
-                      <span className="flex-none whitespace-nowrap rounded-[2px] border border-line px-1.5 py-0.5 font-mono text-[8px] tracking-[.06em] text-muted">
-                        {volumeKindLabel(selected.kind)}
-                      </span>
-                    )}
-                    {onOpenInfo && (
-                      <button
-                        type="button"
-                        aria-label={`查看${selectedLabel}的卷信息`}
-                        title="卷信息"
-                        onClick={() => onOpenInfo(selected.folderPath)}
-                        className="flex size-6 flex-none items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea"
-                      >
-                        <Info aria-hidden="true" className="size-3" />
-                      </button>
-                    )}
-                    {volumeFolderName(selected.folderPath) && (
-                      <span
-                        className="min-w-0 truncate font-mono text-[9.5px] tracking-[.04em] text-muted"
-                        title={selected.folderPath}
-                      >
-                        {volumeFolderName(selected.folderPath)}
-                      </span>
-                    )}
-                    <span className="flex-none whitespace-nowrap font-mono text-[9.5px] tracking-[.06em] text-muted">
+                <section
+                  aria-label="当前选中的卷"
+                  className="mt-0.5 rounded-[5px] border border-line bg-paper/70 px-4 py-3"
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <h4 className="min-w-0 truncate font-display text-[18px] font-semibold leading-snug tracking-[.03em] text-ink">
+                          {selectedLabel}
+                        </h4>
+                        {isNewVolume(series, selected) && <NewBadge />}
+                        <VolumeKind volume={selected} />
+                      </div>
+                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-muted">
+                        <span className="inline-flex flex-none items-center gap-1.5 text-ink-2">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'size-1.5 rounded-full',
+                              statusDotClass(selected)
+                            )}
+                          />
+                          {selected.issue ? issueDisplayLabel(selected.issue) : status}
+                        </span>
+                        {volumeFolderName(selected.folderPath) && (
+                          <>
+                            <span aria-hidden="true" className="text-muted/40">
+                              /
+                            </span>
+                            <span
+                              className="min-w-0 truncate font-mono text-[9.5px] tracking-[.04em] text-muted"
+                              title={selected.folderPath}
+                            >
+                              {volumeFolderName(selected.folderPath)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className="flex-none pt-0.5 font-mono text-[10px] tracking-[.08em] text-muted"
+                      aria-label={`第 ${selectedIndex + 1} 卷，共 ${series.volumes.length} 卷`}
+                    >
                       {selectedIndex + 1} / {series.volumes.length}
                     </span>
                   </div>
-                  <div className="flex flex-none items-center gap-3">
-                    {selected.isMissing && (
-                      <div className="flex items-center gap-2.5">
-                        {onRelinkVolume && (
-                          <button
-                            type="button"
-                            onClick={() => onRelinkVolume(selected.folderPath)}
-                            className="text-[10px] text-tea transition-colors hover:text-tea-hi hover:underline underline-offset-2"
-                          >
-                            重新定位
-                          </button>
-                        )}
-                        {onRemoveVolume && (
-                          <button
-                            type="button"
-                            onClick={() => onRemoveVolume(selected.folderPath)}
-                            className="text-[10px] text-muted transition-colors hover:text-tea"
-                          >
-                            移除记录
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      disabled={selected.isMissing || selected.issue !== null}
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onOpenInfo && (
+                        <Button
+                          variant="outline"
+                          aria-label={`查看${selectedLabel}的卷信息`}
+                          onClick={() => onOpenInfo(selected.folderPath)}
+                          className="h-8 gap-1.5 px-2.5 text-[10.5px]"
+                        >
+                          <Info aria-hidden="true" strokeWidth={1.7} className="size-3.5" />
+                          卷信息
+                        </Button>
+                      )}
+                      {selected.isMissing && (
+                        <>
+                          {onRelinkVolume && (
+                            <Button
+                              variant="outline"
+                              onClick={() => onRelinkVolume(selected.folderPath)}
+                              className="h-8 border-tea/40 px-2.5 text-[10.5px] text-tea hover:border-tea hover:bg-tea/5 hover:text-tea-hi"
+                            >
+                              重新定位
+                            </Button>
+                          )}
+                          {onRemoveVolume && (
+                            <Button
+                              variant="ghost"
+                              onClick={() => onRemoveVolume(selected.folderPath)}
+                              className="h-8 px-2.5 text-[10.5px] text-muted hover:bg-ink/5 hover:text-ink"
+                            >
+                              移除记录
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <Button
+                      variant="primary"
+                      disabled={openDisabled}
                       onClick={handleOpen}
                       className={cn(
-                        'flex h-9 items-center gap-1.5 rounded-button px-4 text-[12px] font-medium transition-colors',
-                        selected.isMissing || selected.issue
-                          ? 'cursor-default bg-line text-muted'
-                          : 'bg-tea text-paper-2 hover:bg-tea-hi'
+                        'h-9 gap-1.5 px-4 text-[12px]',
+                        openDisabled &&
+                          'bg-line text-muted opacity-100 hover:bg-line disabled:opacity-100'
                       )}
                     >
                       {primaryLabel}
-                    </button>
+                      {!openDisabled && (
+                        <ArrowRight
+                          aria-hidden="true"
+                          strokeWidth={1.9}
+                          className="size-3.5"
+                        />
+                      )}
+                    </Button>
                   </div>
-                </div>
+                </section>
               </>
             )}
           </div>
