@@ -870,11 +870,10 @@ pub fn read_comic_info_form(dir: &Path) -> ComicInfoForm {
     };
     match inspect_comic_info_xml(text) {
         Ok((form, _)) => form,
-        Err(error) => {
-            let mut form = ComicInfoForm::default();
-            form.error = Some(error);
-            form
-        }
+        Err(error) => ComicInfoForm {
+            error: Some(error),
+            ..ComicInfoForm::default()
+        },
     }
 }
 

@@ -985,7 +985,7 @@ fn comic_info_volume_fields_round_trip_and_clear() {
     let mut conn = open_temp_library(root.path());
     add_watched_folder(&conn, &library_root).unwrap();
     let first = scan_watched_root(&library_root);
-    apply_scan(&mut conn, &first, &[library_root.clone()]).unwrap();
+    apply_scan(&mut conn, &first, std::slice::from_ref(&library_root)).unwrap();
 
     let snapshot = get_snapshot(&conn).unwrap();
     let volume = &snapshot.comics[0];
@@ -999,7 +999,7 @@ fn comic_info_volume_fields_round_trip_and_clear() {
     // 文件删除后重扫必须把 5 列全部置空
     fs::remove_file(folder.join("ComicInfo.xml")).unwrap();
     let second = scan_watched_root(&library_root);
-    apply_scan(&mut conn, &second, &[library_root.clone()]).unwrap();
+    apply_scan(&mut conn, &second, std::slice::from_ref(&library_root)).unwrap();
     let snapshot = get_snapshot(&conn).unwrap();
     let volume = &snapshot.comics[0];
     assert!(volume.comic_title.is_none());
@@ -1024,7 +1024,7 @@ fn pdf_and_epub_never_store_comic_info_volume_fields() {
     let mut conn = open_temp_library(root.path());
     add_watched_folder(&conn, &library_root).unwrap();
     let scanned = scan_watched_root(&library_root);
-    apply_scan(&mut conn, &scanned, &[library_root.clone()]).unwrap();
+    apply_scan(&mut conn, &scanned, std::slice::from_ref(&library_root)).unwrap();
 
     let snapshot = get_snapshot(&conn).unwrap();
     let volume = snapshot
@@ -1069,7 +1069,7 @@ fn new_volumes_sort_by_comic_info_number_and_keep_existing_order() {
     let mut conn = open_temp_library(root.path());
     add_watched_folder(&conn, &library_root).unwrap();
     let scanned = scan_watched_root(&library_root);
-    apply_scan(&mut conn, &scanned, &[library_root.clone()]).unwrap();
+    apply_scan(&mut conn, &scanned, std::slice::from_ref(&library_root)).unwrap();
     let snapshot = get_snapshot(&conn).unwrap();
     let titles: Vec<&str> = snapshot.series[0]
         .volumes
@@ -1096,7 +1096,7 @@ fn new_volumes_sort_by_comic_info_number_and_keep_existing_order() {
     )
     .unwrap();
     let scanned = scan_watched_root(&library_root);
-    apply_scan(&mut conn, &scanned, &[library_root.clone()]).unwrap();
+    apply_scan(&mut conn, &scanned, std::slice::from_ref(&library_root)).unwrap();
     let after = get_snapshot(&conn).unwrap();
     assert_eq!(
         after.series[0]

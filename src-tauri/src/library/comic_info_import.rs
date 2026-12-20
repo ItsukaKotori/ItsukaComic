@@ -193,9 +193,9 @@ enum ExistingFile {
     },
     Readable {
         text: String,
-        form: Option<ComicInfoForm>,
+        form: Option<Box<ComicInfoForm>>,
         other: Vec<String>,
-        parsed: Option<ComicInfo>,
+        parsed: Option<Box<ComicInfo>>,
         error: Option<ComicInfoWriteError>,
     },
 }
@@ -242,9 +242,9 @@ fn read_existing(dir: &Path) -> ExistingFile {
         Ok((form, other)) => match parse_comic_info_xml(&text) {
             Some(parsed) => ExistingFile::Readable {
                 text,
-                form: Some(form),
+                form: Some(Box::new(form)),
                 other,
-                parsed: Some(parsed),
+                parsed: Some(Box::new(parsed)),
                 error: None,
             },
             None => ExistingFile::Readable {
@@ -335,9 +335,9 @@ pub fn preview_import_xml(
             error,
         } => (
             true,
-            form.clone(),
+            form.as_deref().cloned(),
             other.clone(),
-            parsed.as_ref(),
+            parsed.as_deref(),
             *error,
             Some(text.clone()),
         ),

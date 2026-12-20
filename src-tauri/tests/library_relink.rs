@@ -354,25 +354,19 @@ fn relink_keeps_stored_comic_info_volume_fields() {
     );
     assert!(matches!(result, RelinkResult::Ok(_)));
 
-    let (title, series, number, count, volume): (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = conn
+    let [title, series, number, count, volume]: [Option<String>; 5] = conn
         .query_row(
             "SELECT comic_title, comic_series, comic_number, comic_count, comic_volume
              FROM comics WHERE folder_path = '/lib/Series/New'",
             [],
             |row| {
-                Ok((
+                Ok([
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                ))
+                ])
             },
         )
         .unwrap();

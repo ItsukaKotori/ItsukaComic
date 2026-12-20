@@ -329,13 +329,11 @@ impl ComicInfoField {
             Some(Self::PageCount)
         } else if name.eq_ignore_ascii_case("Year") {
             Some(Self::Year)
-        } else if let Some(index) = EXTRA_FIELD_TAGS
-            .iter()
-            .position(|tag| name.eq_ignore_ascii_case(tag))
-        {
-            Some(Self::Extra(index))
         } else {
-            None
+            EXTRA_FIELD_TAGS
+                .iter()
+                .position(|tag| name.eq_ignore_ascii_case(tag))
+                .map(Self::Extra)
         }
     }
 }

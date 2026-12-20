@@ -698,10 +698,10 @@ fn handle_import_comic_info(
             });
         }
     };
-    if status != ComicInfoImportResultStatus::Unchanged {
-        if let Err(error) = refresh_written_volumes(core, &[path.to_path_buf()]) {
-            eprintln!("failed to refresh volume after ComicInfo import: {error}");
-        }
+    if status != ComicInfoImportResultStatus::Unchanged
+        && let Err(error) = refresh_written_volumes(core, &[path.to_path_buf()])
+    {
+        eprintln!("failed to refresh volume after ComicInfo import: {error}");
     }
     Ok(ComicInfoImportReport {
         status,
