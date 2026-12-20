@@ -1768,6 +1768,7 @@ export function ReaderView(props: {
           open={volumesOpen}
           volumes={volumes}
           currentPath={detail.folderPath}
+          seriesTitle={detail.seriesTitle}
           onClose={() => setVolumesOpen(false)}
           onSwitch={switchVolume}
         />

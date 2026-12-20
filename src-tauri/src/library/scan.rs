@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::collation::compare_paths;
 use super::error::LibraryError;
-use super::natural_sort::natural_compare;
+use super::volume_key::{VolumeSortKey, compare_volume_sort};
 use crate::clock::now_iso;
 use crate::paths::resolve_path;
 use crate::scanner::document::{decode_uri_component, encode_uri_component};
@@ -162,12 +161,22 @@ pub fn apply_scan(
         let mut new_order: HashMap<String, i64> = HashMap::new();
         for (series_path, mut list) in new_by_series {
             list.sort_by(|a, b| {
-                natural_compare(&a.title, &b.title).then_with(|| {
-                    compare_paths(
-                        &a.folder_path.to_string_lossy(),
-                        &b.folder_path.to_string_lossy(),
-                    )
-                })
+                let a_path = a.folder_path.to_string_lossy();
+                let b_path = b.folder_path.to_string_lossy();
+                compare_volume_sort(
+                    &VolumeSortKey {
+                        title: &a.title,
+                        folder_path: &a_path,
+                        number: a.comic_number.as_deref(),
+                        volume: a.comic_volume.as_deref(),
+                    },
+                    &VolumeSortKey {
+                        title: &b.title,
+                        folder_path: &b_path,
+                        number: b.comic_number.as_deref(),
+                        volume: b.comic_volume.as_deref(),
+                    },
+                )
             });
             let start = max_order.get(&series_path).copied().unwrap_or(-1) + 1;
             for (next, item) in (start..).zip(list) {
@@ -187,8 +196,10 @@ pub fn apply_scan(
         let mut update_comic = conn.prepare(
             "UPDATE comics
              SET title = ?1, cover_path = ?2, page_count = ?3, is_missing = 0,
-                 kind = ?4, epub_mode = ?5, issue = ?6, year_auto = ?7, author_auto = ?8
-             WHERE folder_path = ?9",
+                 kind = ?4, epub_mode = ?5, issue = ?6, year_auto = ?7, author_auto = ?8,
+                 comic_title = ?9, comic_series = ?10, comic_number = ?11,
+                 comic_count = ?12, comic_volume = ?13
+             WHERE folder_path = ?14",
         )?;
         let mut update_unopenable_comic = conn.prepare(
             "UPDATE comics
@@ -201,8 +212,9 @@ pub fn apply_scan(
             "INSERT INTO comics (
                folder_path, series_path, title, custom_title, author, kind, epub_mode, issue,
                cover_path, page_count, last_page_index, progress, last_read_at,
-               is_finished, is_missing, added_at, sort_order, year_auto, author_auto
-             ) VALUES (?1, ?2, ?3, NULL, '', ?4, ?5, ?6, ?7, ?8, 0, 0, NULL, 0, 0, ?9, ?10, ?11, ?12)",
+               is_finished, is_missing, added_at, sort_order, year_auto, author_auto,
+               comic_title, comic_series, comic_number, comic_count, comic_volume
+             ) VALUES (?1, ?2, ?3, NULL, '', ?4, ?5, ?6, ?7, ?8, 0, 0, NULL, 0, 0, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         )?;
         let mut delete_pages = conn.prepare("DELETE FROM comic_pages WHERE folder_path = ?1")?;
         let mut insert_page = conn.prepare(
@@ -268,6 +280,11 @@ pub fn apply_scan(
                     scanned.issue.as_deref(),
                     scanned.metadata.year,
                     &scanned.metadata.author,
+                    scanned.comic_title.as_deref(),
+                    scanned.comic_series.as_deref(),
+                    scanned.comic_number.as_deref(),
+                    scanned.comic_count.as_deref(),
+                    scanned.comic_volume.as_deref(),
                     folder_path.as_ref(),
                 ])?;
             } else {
@@ -285,6 +302,11 @@ pub fn apply_scan(
                     order,
                     scanned.metadata.year,
                     &scanned.metadata.author,
+                    scanned.comic_title.as_deref(),
+                    scanned.comic_series.as_deref(),
+                    scanned.comic_number.as_deref(),
+                    scanned.comic_count.as_deref(),
+                    scanned.comic_volume.as_deref(),
                 ])?;
             }
 
@@ -1140,6 +1162,11 @@ mod tests {
             cover_path,
             issue: None,
             metadata,
+            comic_title: None,
+            comic_series: None,
+            comic_number: None,
+            comic_count: None,
+            comic_volume: None,
         }
     }
 

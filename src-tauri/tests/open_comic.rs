@@ -120,3 +120,26 @@ fn open_comic_marks_previous_and_next() {
     assert_eq!(result.previous_volume.as_ref().unwrap().title, "第 1 卷");
     assert_eq!(result.next_volume.as_ref().unwrap().title, "第 3 卷");
 }
+
+#[test]
+fn open_comic_uses_comic_info_volume_titles_and_adjacent_titles() {
+    let (_dir, conn) = database();
+    add_volume(&conn, "/lib/Series/Vol 1", "Vol 1", &["/p/1.webp"], 0);
+    add_volume(&conn, "/lib/Series/Vol 2", "Vol 2", &["/p/2.webp"], 0);
+    add_volume(&conn, "/lib/Series/Vol 3", "Vol 3", &["/p/3.webp"], 0);
+    conn.execute(
+        "UPDATE comics SET sort_order = CASE folder_path
+            WHEN '/lib/Series/Vol 1' THEN 0 WHEN '/lib/Series/Vol 2' THEN 1 ELSE 2 END,
+            comic_number = CASE folder_path WHEN '/lib/Series/Vol 1' THEN '1'
+                WHEN '/lib/Series/Vol 2' THEN '1.5' ELSE 'Extra' END,
+            comic_title = CASE folder_path WHEN '/lib/Series/Vol 2' THEN '番外' END,
+            comic_series = 'Series'
+         WHERE series_path = '/lib/Series'",
+        [],
+    )
+    .unwrap();
+    let second = open_comic(&conn, "/lib/Series/Vol 2").expect("open");
+    assert_eq!(second.volume_title, "第 1.5 卷 · 番外");
+    assert_eq!(second.previous_volume.unwrap().title, "第 1 卷");
+    assert_eq!(second.next_volume.unwrap().title, "Extra");
+}

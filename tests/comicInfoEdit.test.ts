@@ -3,7 +3,11 @@ import type { ComicInfoWriteReport } from '@shared/types'
 import {
   buildBatchComicInfoPatch,
   buildComicInfoPatch,
+  comicInfoValidationError,
+  dayError,
+  EMPTY_COMIC_INFO_FORM,
   formatChange,
+  monthError,
   pickSingleWrite,
   splitList,
   writeErrorText,
@@ -12,6 +16,7 @@ import {
 } from '@shared/comicInfoEdit'
 
 const initial: ComicInfoFormValues = {
+  ...EMPTY_COMIC_INFO_FORM,
   title: '第1话',
   series: '系列',
   number: '1',
@@ -148,5 +153,76 @@ describe('formatChange', () => {
       formatChange({ field: 'tags', from: 'a', to: null })
     ).toBe('标签：a → （删除）')
     expect(formatChange({ field: 'unknown', from: 'x', to: 'y' })).toBe('unknown：x → y')
+  })
+})
+
+
+describe('extended ComicInfo editing', () => {
+  it('validates month and day', () => {
+    expect(monthError('')).toBeNull()
+    expect(monthError('1')).toBeNull()
+    expect(monthError('12')).toBeNull()
+    expect(monthError('0')).toBe('月份需在 1–12 之间')
+    expect(monthError('13')).toBe('月份需在 1–12 之间')
+    expect(monthError('1.5')).toBe('月份需在 1–12 之间')
+    expect(dayError('31')).toBeNull()
+    expect(dayError('32')).toBe('日期需在 1–31 之间')
+    const values = { ...EMPTY_COMIC_INFO_FORM, month: '13' }
+    expect(comicInfoValidationError(values)).toBe('月份需在 1–12 之间')
+  })
+
+  it('builds patches for all editable fields and keeps batch per-volume rules', () => {
+    const initial = {
+      ...EMPTY_COMIC_INFO_FORM,
+      title: 'Old',
+      number: '1',
+      genre: '旧类型',
+      month: '1'
+    }
+    const changed = {
+      ...initial,
+      title: 'New',
+      number: '1.5',
+      genre: '新类型, 喜剧',
+      month: '2',
+      alternateSeries: '外传',
+      blackAndWhite: 'Yes',
+      notes: '备注'
+    }
+    const patch = buildComicInfoPatch(initial, changed)
+    expect(patch.title).toBe('New')
+    expect(patch.number).toBe('1.5')
+    expect(patch.genres).toEqual(['新类型', '喜剧'])
+    expect(patch.month).toBe('2')
+    expect(patch.alternateSeries).toBe('外传')
+    expect(patch.blackAndWhite).toBe('Yes')
+    expect(patch.notes).toBe('备注')
+    expect(patch.scanInformation).toBeNull()
+    expect('pageCount' in patch).toBe(false)
+
+    const batch = buildBatchComicInfoPatch({
+      month: '3',
+      alternateSeries: '外传',
+      notes: '  ',
+      title: 'ignored',
+      summary: 'ignored'
+    })
+    expect(batch.month).toBe('3')
+    expect(batch.alternateSeries).toBe('外传')
+    expect(batch.notes).toBeNull()
+    expect(batch.title).toBeNull()
+    expect(batch.summary).toBeNull()
+    expect(batch.number).toBeNull()
+    expect(batch.volume).toBeNull()
+    expect(batch.scanInformation).toBeNull()
+  })
+
+  it('maps new errors and change labels', () => {
+    expect(writeErrorText('invalid-month')).toBe('月份需在 1–12 之间')
+    expect(writeErrorText('invalid-day')).toBe('日期需在 1–31 之间')
+    expect(formatChange({ field: 'blackAndWhite', from: 'Yes', to: 'No' })).toBe(
+      '黑白：Yes → No'
+    )
+    expect(formatChange({ field: 'genres', from: '旧', to: '新' })).toBe('类型：旧 → 新')
   })
 })

@@ -33,6 +33,34 @@ pub struct ComicInfoPatch {
     pub language: Option<String>,
     pub status: Option<String>,
     pub format: Option<String>,
+    pub month: Option<String>,
+    pub day: Option<String>,
+    pub imprint: Option<String>,
+    pub web: Option<String>,
+    pub gtin: Option<String>,
+    pub isbn: Option<String>,
+    pub digital: Option<String>,
+    pub alternate_series: Option<String>,
+    pub alternate_number: Option<String>,
+    pub alternate_count: Option<String>,
+    pub story_arc: Option<String>,
+    pub story_arc_number: Option<String>,
+    pub series_group: Option<String>,
+    pub inker: Option<String>,
+    pub colorist: Option<String>,
+    pub letterer: Option<String>,
+    pub cover_artist: Option<String>,
+    pub editor: Option<String>,
+    pub translator: Option<String>,
+    pub age_rating: Option<String>,
+    pub manga: Option<String>,
+    pub black_and_white: Option<String>,
+    pub characters: Option<String>,
+    pub teams: Option<String>,
+    pub locations: Option<String>,
+    pub main_character_or_team: Option<String>,
+    pub notes: Option<String>,
+    pub scan_information: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -40,6 +68,8 @@ pub struct ComicInfoPatch {
 pub enum ComicInfoWriteError {
     InvalidValue,
     InvalidYear,
+    InvalidMonth,
+    InvalidDay,
     InvalidCharacter,
     MalformedXml,
     UnsupportedEncoding,
@@ -72,7 +102,7 @@ pub struct ComicInfoWriteOutcome {
     pub changed: bool,
 }
 
-const MAX_XML_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_XML_BYTES: usize = 256 * 1024;
 
 fn invalid_character(value: &str) -> bool {
     value
@@ -96,23 +126,18 @@ fn join_list(values: &[String]) -> String {
     parts.join(", ")
 }
 
+fn bounded_number(value: &str, min: u32, max: u32) -> Option<u32> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = trimmed.parse::<u32>().ok()?;
+    (min..=max).contains(&number).then_some(number)
+}
+
 impl ComicInfoPatch {
     pub fn is_empty(&self) -> bool {
-        self.title.is_none()
-            && self.series.is_none()
-            && self.number.is_none()
-            && self.count.is_none()
-            && self.volume.is_none()
-            && self.writer.is_none()
-            && self.penciller.is_none()
-            && self.publisher.is_none()
-            && self.year.is_none()
-            && self.summary.is_none()
-            && self.genres.is_none()
-            && self.tags.is_none()
-            && self.language.is_none()
-            && self.status.is_none()
-            && self.format.is_none()
+        self.entries().is_empty()
     }
 
     pub fn validate(&self) -> Result<(), ComicInfoWriteError> {
@@ -130,6 +155,34 @@ impl ComicInfoPatch {
             self.language.as_deref(),
             self.status.as_deref(),
             self.format.as_deref(),
+            self.month.as_deref(),
+            self.day.as_deref(),
+            self.imprint.as_deref(),
+            self.web.as_deref(),
+            self.gtin.as_deref(),
+            self.isbn.as_deref(),
+            self.digital.as_deref(),
+            self.alternate_series.as_deref(),
+            self.alternate_number.as_deref(),
+            self.alternate_count.as_deref(),
+            self.story_arc.as_deref(),
+            self.story_arc_number.as_deref(),
+            self.series_group.as_deref(),
+            self.inker.as_deref(),
+            self.colorist.as_deref(),
+            self.letterer.as_deref(),
+            self.cover_artist.as_deref(),
+            self.editor.as_deref(),
+            self.translator.as_deref(),
+            self.age_rating.as_deref(),
+            self.manga.as_deref(),
+            self.black_and_white.as_deref(),
+            self.characters.as_deref(),
+            self.teams.as_deref(),
+            self.locations.as_deref(),
+            self.main_character_or_team.as_deref(),
+            self.notes.as_deref(),
+            self.scan_information.as_deref(),
         ];
         for text in texts.into_iter().flatten() {
             if invalid_character(text) {
@@ -154,6 +207,24 @@ impl ComicInfoPatch {
             && normalize_year_str(year).is_none()
         {
             return Err(ComicInfoWriteError::InvalidYear);
+        }
+        if let Some(month) = self
+            .month
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            && bounded_number(month, 1, 12).is_none()
+        {
+            return Err(ComicInfoWriteError::InvalidMonth);
+        }
+        if let Some(day) = self
+            .day
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            && bounded_number(day, 1, 31).is_none()
+        {
+            return Err(ComicInfoWriteError::InvalidDay);
         }
         Ok(())
     }
@@ -210,6 +281,34 @@ impl ComicInfoPatch {
         push("LanguageISO", text(&self.language));
         push("Status", text(&self.status));
         push("Format", text(&self.format));
+        push("Month", text(&self.month));
+        push("Day", text(&self.day));
+        push("Imprint", text(&self.imprint));
+        push("Web", text(&self.web));
+        push("GTIN", text(&self.gtin));
+        push("ISBN", text(&self.isbn));
+        push("Digital", text(&self.digital));
+        push("AlternateSeries", text(&self.alternate_series));
+        push("AlternateNumber", text(&self.alternate_number));
+        push("AlternateCount", text(&self.alternate_count));
+        push("StoryArc", text(&self.story_arc));
+        push("StoryArcNumber", text(&self.story_arc_number));
+        push("SeriesGroup", text(&self.series_group));
+        push("Inker", text(&self.inker));
+        push("Colorist", text(&self.colorist));
+        push("Letterer", text(&self.letterer));
+        push("CoverArtist", text(&self.cover_artist));
+        push("Editor", text(&self.editor));
+        push("Translator", text(&self.translator));
+        push("AgeRating", text(&self.age_rating));
+        push("Manga", text(&self.manga));
+        push("BlackAndWhite", text(&self.black_and_white));
+        push("Characters", text(&self.characters));
+        push("Teams", text(&self.teams));
+        push("Locations", text(&self.locations));
+        push("MainCharacterOrTeam", text(&self.main_character_or_team));
+        push("Notes", text(&self.notes));
+        push("ScanInformation", text(&self.scan_information));
         entries
     }
 }
@@ -630,6 +729,124 @@ pub struct ComicInfoForm {
     pub language: String,
     pub status: String,
     pub format: String,
+    pub page_count: String,
+    pub month: String,
+    pub day: String,
+    pub imprint: String,
+    pub web: String,
+    pub gtin: String,
+    pub isbn: String,
+    pub digital: String,
+    pub alternate_series: String,
+    pub alternate_number: String,
+    pub alternate_count: String,
+    pub story_arc: String,
+    pub story_arc_number: String,
+    pub series_group: String,
+    pub inker: String,
+    pub colorist: String,
+    pub letterer: String,
+    pub cover_artist: String,
+    pub editor: String,
+    pub translator: String,
+    pub age_rating: String,
+    pub manga: String,
+    pub black_and_white: String,
+    pub characters: String,
+    pub teams: String,
+    pub locations: String,
+    pub main_character_or_team: String,
+    pub notes: String,
+    pub scan_information: String,
+}
+
+fn form_from_root(root: &Element) -> (ComicInfoForm, Vec<String>) {
+    let values = |tag: &str| -> Vec<String> {
+        root.children
+            .iter()
+            .filter_map(|node| match node {
+                Node::Element(element) if element.name.eq_ignore_ascii_case(tag) => {
+                    text_of(element)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let first = |tag: &str| values(tag).into_iter().next().unwrap_or_default();
+    let trimmed = |tag: &str| first(tag).trim().to_string();
+    let joined = |tag: &str| values(tag).join(", ");
+
+    let mut form = ComicInfoForm {
+        present: true,
+        ..ComicInfoForm::default()
+    };
+    form.title = trimmed("Title");
+    form.series = trimmed("Series");
+    form.number = trimmed("Number");
+    form.count = trimmed("Count");
+    form.volume = trimmed("Volume");
+    form.writer = trimmed("Writer");
+    form.penciller = trimmed("Penciller");
+    form.publisher = trimmed("Publisher");
+    form.year = trimmed("Year");
+    form.summary = first("Summary");
+    form.genre = joined("Genre").trim().to_string();
+    form.tags = joined("Tags").trim().to_string();
+    form.language = trimmed("LanguageISO");
+    form.status = trimmed("Status");
+    form.format = trimmed("Format");
+    form.page_count = trimmed("PageCount");
+    form.month = trimmed("Month");
+    form.day = trimmed("Day");
+    form.imprint = trimmed("Imprint");
+    form.web = trimmed("Web");
+    form.gtin = trimmed("GTIN");
+    form.isbn = trimmed("ISBN");
+    form.digital = trimmed("Digital");
+    form.alternate_series = trimmed("AlternateSeries");
+    form.alternate_number = trimmed("AlternateNumber");
+    form.alternate_count = trimmed("AlternateCount");
+    form.story_arc = trimmed("StoryArc");
+    form.story_arc_number = trimmed("StoryArcNumber");
+    form.series_group = trimmed("SeriesGroup");
+    form.inker = trimmed("Inker");
+    form.colorist = trimmed("Colorist");
+    form.letterer = trimmed("Letterer");
+    form.cover_artist = trimmed("CoverArtist");
+    form.editor = trimmed("Editor");
+    form.translator = trimmed("Translator");
+    form.age_rating = trimmed("AgeRating");
+    form.manga = trimmed("Manga");
+    form.black_and_white = trimmed("BlackAndWhite");
+    form.characters = trimmed("Characters");
+    form.teams = trimmed("Teams");
+    form.locations = trimmed("Locations");
+    form.main_character_or_team = trimmed("MainCharacterOrTeam");
+    form.notes = trimmed("Notes");
+    form.scan_information = trimmed("ScanInformation");
+
+    let mut other = Vec::new();
+    for node in &root.children {
+        if let Node::Element(element) = node
+            && !crate::scanner::metadata::is_known_field_tag(&element.name)
+        {
+            other.push(element.name.clone());
+        }
+    }
+    (form, other)
+}
+
+/// 解析 XML 为只读表单与未识别根级子元素名；调用方负责文件大小/读取错误。
+pub fn inspect_comic_info_xml(
+    xml: &str,
+) -> Result<(ComicInfoForm, Vec<String>), ComicInfoWriteError> {
+    let xml = xml.strip_prefix('\u{FEFF}').unwrap_or(xml);
+    let document = parse_document(xml)?;
+    let root_index = find_root(&document)?;
+    let Node::Element(root) = &document[root_index] else {
+        return Err(ComicInfoWriteError::MalformedXml);
+    };
+    Ok(form_from_root(root))
 }
 
 /// 读取卷目录下 ComicInfo.xml 的原始字段值，供编辑表单使用。
@@ -651,56 +868,14 @@ pub fn read_comic_info_form(dir: &Path) -> ComicInfoForm {
         form.error = Some(ComicInfoWriteError::UnsupportedEncoding);
         return form;
     };
-    let document = match parse_document(text) {
-        Ok(document) => document,
+    match inspect_comic_info_xml(text) {
+        Ok((form, _)) => form,
         Err(error) => {
+            let mut form = ComicInfoForm::default();
             form.error = Some(error);
-            return form;
+            form
         }
-    };
-    let root_index = match find_root(&document) {
-        Ok(index) => index,
-        Err(error) => {
-            form.error = Some(error);
-            return form;
-        }
-    };
-    let Node::Element(root) = &document[root_index] else {
-        form.error = Some(ComicInfoWriteError::MalformedXml);
-        return form;
-    };
-
-    let values = |tag: &str| -> Vec<String> {
-        root.children
-            .iter()
-            .filter_map(|node| match node {
-                Node::Element(element) if element.name.eq_ignore_ascii_case(tag) => {
-                    text_of(element)
-                }
-                _ => None,
-            })
-            .collect()
-    };
-    let first = |tag: &str| values(tag).into_iter().next().unwrap_or_default();
-    let joined = |tag: &str| values(tag).join(", ");
-
-    form.present = true;
-    form.title = first("Title").trim().to_string();
-    form.series = first("Series").trim().to_string();
-    form.number = first("Number").trim().to_string();
-    form.count = first("Count").trim().to_string();
-    form.volume = first("Volume").trim().to_string();
-    form.writer = first("Writer").trim().to_string();
-    form.penciller = first("Penciller").trim().to_string();
-    form.publisher = first("Publisher").trim().to_string();
-    form.year = first("Year").trim().to_string();
-    form.summary = first("Summary");
-    form.genre = joined("Genre").trim().to_string();
-    form.tags = joined("Tags").trim().to_string();
-    form.language = first("LanguageISO").trim().to_string();
-    form.status = first("Status").trim().to_string();
-    form.format = first("Format").trim().to_string();
-    form
+    }
 }
 
 /// 现有子元素使用的换行符：CRLF 文件追加字段时保持 CRLF。
@@ -1313,5 +1488,160 @@ mod tests {
             fs::read(dir.path().join("ComicInfo.xml")).unwrap(),
             broken.to_vec()
         );
+    }
+
+    #[test]
+    fn validates_month_and_day_ranges() {
+        for (month, expected) in [
+            (Some("0"), Some(ComicInfoWriteError::InvalidMonth)),
+            (Some("13"), Some(ComicInfoWriteError::InvalidMonth)),
+            (Some("abc"), Some(ComicInfoWriteError::InvalidMonth)),
+            (Some("01"), None),
+            (Some("12"), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            let patch = ComicInfoPatch {
+                month: month.map(str::to_string),
+                ..patch()
+            };
+            assert_eq!(patch.validate().err(), expected, "{month:?}");
+        }
+        for (day, expected) in [
+            (Some("0"), Some(ComicInfoWriteError::InvalidDay)),
+            (Some("32"), Some(ComicInfoWriteError::InvalidDay)),
+            (Some("1.5"), Some(ComicInfoWriteError::InvalidDay)),
+            (Some("31"), None),
+            (None, None),
+        ] {
+            let patch = ComicInfoPatch {
+                day: day.map(str::to_string),
+                ..patch()
+            };
+            assert_eq!(patch.validate().err(), expected, "{day:?}");
+        }
+        let control = ComicInfoPatch {
+            notes: Some("bad\u{0001}".into()),
+            ..patch()
+        };
+        assert_eq!(
+            control.validate().err(),
+            Some(ComicInfoWriteError::InvalidCharacter)
+        );
+    }
+
+    #[test]
+    fn writes_extended_fields_in_canonical_order_after_format() {
+        let patch = ComicInfoPatch {
+            title: Some("T".into()),
+            format: Some("Comic".into()),
+            month: Some("1".into()),
+            day: Some("15".into()),
+            imprint: Some("Imprint".into()),
+            web: Some("https://example.test".into()),
+            gtin: Some("g".into()),
+            isbn: Some("i".into()),
+            digital: Some("Yes".into()),
+            alternate_series: Some("Alt".into()),
+            alternate_number: Some("2".into()),
+            alternate_count: Some("3".into()),
+            story_arc: Some("Arc".into()),
+            story_arc_number: Some("1".into()),
+            series_group: Some("Group".into()),
+            inker: Some("Ink".into()),
+            colorist: Some("Color".into()),
+            letterer: Some("Letter".into()),
+            cover_artist: Some("Cover".into()),
+            editor: Some("Editor".into()),
+            translator: Some("Trans".into()),
+            age_rating: Some("Teen".into()),
+            manga: Some("YesAndRightToLeft".into()),
+            black_and_white: Some("Yes".into()),
+            characters: Some("A, B".into()),
+            teams: Some("Team".into()),
+            locations: Some("Place".into()),
+            main_character_or_team: Some("Main".into()),
+            notes: Some("Note".into()),
+            scan_information: Some("Scan".into()),
+            ..patch()
+        };
+        let tags: Vec<&str> = patch.entries().iter().map(|entry| entry.tag).collect();
+        assert_eq!(
+            tags,
+            [
+                "Title",
+                "Format",
+                "Month",
+                "Day",
+                "Imprint",
+                "Web",
+                "GTIN",
+                "ISBN",
+                "Digital",
+                "AlternateSeries",
+                "AlternateNumber",
+                "AlternateCount",
+                "StoryArc",
+                "StoryArcNumber",
+                "SeriesGroup",
+                "Inker",
+                "Colorist",
+                "Letterer",
+                "CoverArtist",
+                "Editor",
+                "Translator",
+                "AgeRating",
+                "Manga",
+                "BlackAndWhite",
+                "Characters",
+                "Teams",
+                "Locations",
+                "MainCharacterOrTeam",
+                "Notes",
+                "ScanInformation"
+            ]
+        );
+        let out = patch_comic_info_xml(None, &patch).unwrap().unwrap();
+        let parsed = parse_comic_info_xml(&out).unwrap();
+        assert_eq!(parsed.month.as_deref(), Some("1"));
+        assert_eq!(parsed.alternate_series.as_deref(), Some("Alt"));
+        assert_eq!(parsed.black_and_white.as_deref(), Some("Yes"));
+        assert_eq!(parsed.main_character_or_team.as_deref(), Some("Main"));
+        assert_eq!(parsed.scan_information.as_deref(), Some("Scan"));
+        let format_at = out.find("<Format>Comic</Format>").unwrap();
+        let month_at = out.find("<Month>1</Month>").unwrap();
+        let scan_at = out.find("<ScanInformation>Scan</ScanInformation>").unwrap();
+        assert!(format_at < month_at && month_at < scan_at, "{out}");
+        assert!(out.contains("<Characters>A, B</Characters>"));
+        assert!(out.contains("<Notes>Note</Notes>"));
+    }
+
+    #[test]
+    fn appends_missing_extended_fields_after_existing_content_and_preserves_unknown() {
+        let existing = "<ComicInfo>\n  <Title>Old</Title>\n  <Custom>keep</Custom>\n  <Month>1</Month>\n  <Pages><Page Image=\"0\" /></Pages>\n</ComicInfo>\n";
+        let out = apply(
+            existing,
+            &ComicInfoPatch {
+                month: Some("2".into()),
+                series: Some("S".into()),
+                scan_information: Some("Scan".into()),
+                ..patch()
+            },
+        );
+        assert_eq!(
+            out,
+            "<ComicInfo>\n  <Title>Old</Title>\n  <Custom>keep</Custom>\n  <Month>2</Month>\n  <Pages><Page Image=\"0\" /></Pages>\n  <Series>S</Series>\n  <ScanInformation>Scan</ScanInformation>\n</ComicInfo>\n"
+        );
+    }
+
+    #[test]
+    fn inspect_reports_known_fields_and_unknown_root_element_names() {
+        let xml = "<ComicInfo>\n  <Title>T</Title>\n  <PageCount>20</PageCount>\n  <Month>3</Month>\n  <Custom>x</Custom>\n  <Pages><Page Image=\"0\" /></Pages>\n</ComicInfo>";
+        let (form, other) = inspect_comic_info_xml(xml).unwrap();
+        assert!(form.present);
+        assert_eq!(form.title, "T");
+        assert_eq!(form.page_count, "20");
+        assert_eq!(form.month, "3");
+        assert_eq!(other, ["Custom", "Pages"]);
     }
 }

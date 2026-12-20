@@ -36,7 +36,7 @@ function volumeStatus(volume: ComicSummary): string {
   return '未读'
 }
 
-function VolumeThumb({ volume, index }: { volume: ComicSummary; index: number }) {
+function VolumeThumb({ volume, index, seriesTitle }: { volume: ComicSummary; index: number; seriesTitle?: string }) {
   const cover = useImageFallback(volume.coverPath, { width: 480 })
 
   return (
@@ -44,7 +44,7 @@ function VolumeThumb({ volume, index }: { volume: ComicSummary; index: number })
       {cover.src && !cover.failed ? (
         <img
           src={cover.src}
-          alt={`${volumeDisplayTitle(volume, index)}封面`}
+          alt={`${volumeDisplayTitle(volume, index, seriesTitle)}封面`}
           loading="lazy"
           draggable={false}
           onError={cover.onError}
@@ -122,11 +122,12 @@ export function SeriesVolumesDialog({
 
   if (!series || series.volumes.length === 0) return null
 
+  const seriesTitle = seriesDisplayTitle(series)
   const selected = series.volumes[Math.min(selectedIndex, series.volumes.length - 1)]
   const target = continueTarget(series)
   const read = seriesReadCount(series)
   const finished = seriesIsFinished(series)
-  const selectedLabel = volumeDisplayTitle(selected, selectedIndex)
+  const selectedLabel = volumeDisplayTitle(selected, selectedIndex, seriesTitle)
   const status = volumeStatus(selected)
   const isTarget = target?.index === selectedIndex
   let primaryLabel = `打开${selectedLabel}`
@@ -287,10 +288,10 @@ export function SeriesVolumesDialog({
                         aria-hidden="true"
                         className="size-3.5 flex-none cursor-grab text-muted/60"
                       />
-                      <VolumeThumb volume={volume} index={index} />
+                      <VolumeThumb volume={volume} index={index} seriesTitle={seriesTitle} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-display text-[13px] font-semibold tracking-[.03em] text-ink">
-                          {volumeDisplayTitle(volume, index)}
+                          {volumeDisplayTitle(volume, index, seriesTitle)}
                         </div>
                         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[9.5px] text-muted">
                           <span className="flex-none whitespace-nowrap">{volumeStatus(volume)}</span>
@@ -308,7 +309,7 @@ export function SeriesVolumesDialog({
                       {onOpenInfo && (
                         <button
                           type="button"
-                          aria-label={`查看${volumeDisplayTitle(volume, index)}的卷信息`}
+                          aria-label={`查看${volumeDisplayTitle(volume, index, seriesTitle)}的卷信息`}
                           title="卷信息"
                           onClick={() => onOpenInfo(volume.folderPath)}
                           className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea"
@@ -318,7 +319,7 @@ export function SeriesVolumesDialog({
                       )}
                       <button
                         type="button"
-                        aria-label={`上移${volumeDisplayTitle(volume, index)}`}
+                        aria-label={`上移${volumeDisplayTitle(volume, index, seriesTitle)}`}
                         disabled={index === 0}
                         onClick={() => moveVolume(index, index - 1)}
                         className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea disabled:cursor-default disabled:opacity-30"
@@ -327,7 +328,7 @@ export function SeriesVolumesDialog({
                       </button>
                       <button
                         type="button"
-                        aria-label={`下移${volumeDisplayTitle(volume, index)}`}
+                        aria-label={`下移${volumeDisplayTitle(volume, index, seriesTitle)}`}
                         disabled={index === ordered.length - 1}
                         onClick={() => moveVolume(index, index + 1)}
                         className="flex size-7 items-center justify-center rounded-[3px] border border-line text-muted transition-colors hover:border-tea hover:text-tea disabled:cursor-default disabled:opacity-30"
@@ -340,7 +341,7 @@ export function SeriesVolumesDialog({
 
                 <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3.5">
                   <span className="text-[10px] leading-4 text-muted">
-                    顺序会决定「第 N 卷」和快速续读。
+                    顺序会决定续读、上一卷 / 下一卷和封面堆叠，不改变卷标题。
                   </span>
                   <div className="flex flex-none items-center gap-2">
                     <button
@@ -396,6 +397,7 @@ export function SeriesVolumesDialog({
                   key={`${series.seriesPath}:${series.volumes.length}`}
                   volumes={series.volumes}
                   initialIndex={initialIndex}
+                  seriesTitle={seriesTitle}
                   onSelect={setSelectedIndex}
                   onOpen={index => {
                     const volume = series.volumes[index]

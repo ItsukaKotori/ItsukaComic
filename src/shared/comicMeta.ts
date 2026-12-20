@@ -22,12 +22,73 @@ export function seriesDisplayAuthor(series: Pick<SeriesMeta, 'author'>): string 
   return series.author?.trim() ?? ''
 }
 
+export interface VolumeTitleInput {
+  customTitle?: string | null
+  comicTitle?: string | null
+  comicSeries?: string | null
+  number?: string | null
+  volume?: string | null
+}
+
+const NUMERIC_VOLUME = /^\d+(?:\.\d+)?$/
+
+export function effectiveVolumeNumber(
+  volume: Pick<VolumeTitleInput, 'number' | 'volume'>
+): string | null {
+  const number = volume.number?.trim()
+  if (number) return number
+  const vol = volume.volume?.trim()
+  return vol ? vol : null
+}
+
 export function volumeDisplayTitle(
-  volume: Pick<ComicSummary, 'customTitle'>,
-  index: number
+  volume: VolumeTitleInput,
+  index: number,
+  seriesTitle?: string | null
 ): string {
   const custom = volume.customTitle?.trim()
-  return custom && custom.length > 0 ? custom : `第 ${index + 1} 卷`
+  if (custom) return custom
+  const effective = effectiveVolumeNumber(volume)
+  const base = !effective
+    ? `第 ${index + 1} 卷`
+    : NUMERIC_VOLUME.test(effective)
+      ? `第 ${effective} 卷`
+      : effective
+  const comicTitle = volume.comicTitle?.trim()
+  if (!comicTitle) return base
+  const lowerTitle = comicTitle.toLowerCase()
+  const seriesField = volume.comicSeries?.trim()
+  if (seriesField && seriesField.toLowerCase() === lowerTitle) return base
+  const displaySeries = seriesTitle?.trim()
+  if (displaySeries && displaySeries.toLowerCase() === lowerTitle) return base
+  return `${base} · ${comicTitle}`
+}
+
+export interface VolumeSearchInput extends VolumeTitleInput {
+  title: string
+  customTitle?: string | null
+  count?: string | null
+}
+
+export function volumeSearchTexts(
+  volume: VolumeSearchInput,
+  index: number,
+  seriesTitle?: string | null
+): string[] {
+  const values = [
+    volumeDisplayTitle(volume, index, seriesTitle),
+    volumeDisplayTitle({ ...volume, customTitle: null }, index, seriesTitle),
+    volume.title,
+    volume.customTitle,
+    volume.comicTitle,
+    volume.comicSeries,
+    volume.number,
+    volume.volume,
+    volume.count
+  ]
+  return values
+    .map(value => value?.trim().toLowerCase())
+    .filter((value): value is string => Boolean(value))
 }
 
 /** 卷目录/文件的实际名字；用于在界面展示磁盘上的目录名。 */

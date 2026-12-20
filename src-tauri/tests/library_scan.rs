@@ -963,3 +963,147 @@ fn unopenable_document_rescan_preserves_existing_data_and_recovers() {
         assert_eq!(bookmark_count, 1);
     }
 }
+
+#[test]
+fn comic_info_volume_fields_round_trip_and_clear() {
+    let root = TempDir::new().unwrap();
+    let library_root = root.path().join("library");
+    let series = library_root.join("Series");
+    let folder = make_comic_dir(&series, "Vol 1", &["001.webp"]);
+    write_file(
+        &folder.join("ComicInfo.xml"),
+        r#"<ComicInfo>
+          <Title>卷第1.5</Title>
+          <Series>Series</Series>
+          <Number>1.5</Number>
+          <Count>4</Count>
+          <Volume>2</Volume>
+        </ComicInfo>"#
+            .as_bytes(),
+    );
+
+    let mut conn = open_temp_library(root.path());
+    add_watched_folder(&conn, &library_root).unwrap();
+    let first = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &first, &[library_root.clone()]).unwrap();
+
+    let snapshot = get_snapshot(&conn).unwrap();
+    let volume = &snapshot.comics[0];
+    assert_eq!(volume.comic_title.as_deref(), Some("卷第1.5"));
+    assert_eq!(volume.comic_series.as_deref(), Some("Series"));
+    assert_eq!(volume.number.as_deref(), Some("1.5"));
+    assert_eq!(volume.count.as_deref(), Some("4"));
+    assert_eq!(volume.volume.as_deref(), Some("2"));
+    assert_eq!(snapshot.series[0].volumes[0].number.as_deref(), Some("1.5"));
+
+    // 文件删除后重扫必须把 5 列全部置空
+    fs::remove_file(folder.join("ComicInfo.xml")).unwrap();
+    let second = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &second, &[library_root.clone()]).unwrap();
+    let snapshot = get_snapshot(&conn).unwrap();
+    let volume = &snapshot.comics[0];
+    assert!(volume.comic_title.is_none());
+    assert!(volume.comic_series.is_none());
+    assert!(volume.number.is_none());
+    assert!(volume.count.is_none());
+    assert!(volume.volume.is_none());
+}
+
+#[test]
+fn pdf_and_epub_never_store_comic_info_volume_fields() {
+    let root = TempDir::new().unwrap();
+    let fixture = fixture_scan_root();
+    let library_root = root.path().join("library");
+    fs::create_dir_all(library_root.join("Series")).unwrap();
+    fs::copy(
+        fixture.join("系列A/第2卷.pdf"),
+        library_root.join("Series/a.pdf"),
+    )
+    .unwrap();
+
+    let mut conn = open_temp_library(root.path());
+    add_watched_folder(&conn, &library_root).unwrap();
+    let scanned = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &scanned, &[library_root.clone()]).unwrap();
+
+    let snapshot = get_snapshot(&conn).unwrap();
+    let volume = snapshot
+        .comics
+        .iter()
+        .find(|comic| comic.kind == "pdf")
+        .unwrap();
+    assert!(volume.comic_title.is_none());
+    assert!(volume.comic_series.is_none());
+    assert!(volume.number.is_none());
+    assert!(volume.count.is_none());
+    assert!(volume.volume.is_none());
+}
+
+#[test]
+fn new_volumes_sort_by_comic_info_number_and_keep_existing_order() {
+    let root = TempDir::new().unwrap();
+    let library_root = root.path().join("library");
+    let series = library_root.join("Series");
+    let empty = make_comic_dir(&series, "Empty", &["001.webp"]);
+    fs::write(
+        empty.join("ComicInfo.xml"),
+        "<ComicInfo><Title>无卷号</Title></ComicInfo>",
+    )
+    .unwrap();
+    for (name, tag, value) in [
+        ("Ten", "Number", "10"),
+        ("Two", "Number", "2"),
+        ("Half", "Number", "1.5"),
+        ("One", "Number", "1"),
+        ("Extra", "Number", "Extra"),
+        ("Special", "Number", "番外"),
+    ] {
+        let dir = make_comic_dir(&series, name, &["001.webp"]);
+        fs::write(
+            dir.join("ComicInfo.xml"),
+            format!("<ComicInfo><{tag}>{value}</{tag}></ComicInfo>"),
+        )
+        .unwrap();
+    }
+
+    let mut conn = open_temp_library(root.path());
+    add_watched_folder(&conn, &library_root).unwrap();
+    let scanned = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &scanned, &[library_root.clone()]).unwrap();
+    let snapshot = get_snapshot(&conn).unwrap();
+    let titles: Vec<&str> = snapshot.series[0]
+        .volumes
+        .iter()
+        .map(|volume| volume.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        ["One", "Half", "Two", "Ten", "Extra", "Special", "Empty"]
+    );
+
+    // 手动改序后再刷新已有卷：不得重排
+    let ordered: Vec<String> = snapshot.series[0]
+        .volumes
+        .iter()
+        .map(|volume| volume.folder_path.clone())
+        .collect();
+    let mut manual = ordered.clone();
+    manual.reverse();
+    itsuka_comic_lib::library::metadata::reorder_volumes(
+        &mut conn,
+        &snapshot.series[0].meta.series_path,
+        &manual,
+    )
+    .unwrap();
+    let scanned = scan_watched_root(&library_root);
+    apply_scan(&mut conn, &scanned, &[library_root.clone()]).unwrap();
+    let after = get_snapshot(&conn).unwrap();
+    assert_eq!(
+        after.series[0]
+            .volumes
+            .iter()
+            .map(|volume| volume.folder_path.as_str())
+            .collect::<Vec<_>>(),
+        manual.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+}

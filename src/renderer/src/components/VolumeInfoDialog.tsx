@@ -1,39 +1,23 @@
 import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { ComicInfoForm, VolumeInfo } from '@shared/types'
+import type { VolumeInfo } from '@shared/types'
 import {
   buildComicInfoPatch,
+  comicInfoFormValues,
+  comicInfoValidationError,
   patchIsEmpty,
   pickSingleWrite,
   previewErrorText,
   writeErrorText,
-  yearError,
   type ComicInfoFormValues
 } from '@shared/comicInfoEdit'
+import { volumeInfoComicInfoValues } from '@shared/comicInfoView'
 import { api } from '../api'
 import { ComicInfoFieldsForm } from './ComicInfoFieldsForm'
+import { ComicInfoImportDialog } from './ComicInfoImportDialog'
+import { ComicInfoReadOnly } from './ComicInfoReadOnly'
 import { Button } from './ui/Button'
-
-function formValues(form: ComicInfoForm): ComicInfoFormValues {
-  return {
-    title: form.title,
-    series: form.series,
-    number: form.number,
-    count: form.count,
-    volume: form.volume,
-    writer: form.writer,
-    penciller: form.penciller,
-    publisher: form.publisher,
-    year: form.year,
-    summary: form.summary,
-    genre: form.genre,
-    tags: form.tags,
-    language: form.language,
-    status: form.status,
-    format: form.format
-  }
-}
 
 function Field(props: { label: string; value: string | null | undefined }) {
   if (!props.value) return null
@@ -60,6 +44,7 @@ export function VolumeInfoDialog(props: {
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -91,7 +76,7 @@ export function VolumeInfoDialog(props: {
         setFormError(writeErrorText(values.error))
         return
       }
-      const next = formValues(values)
+      const next = comicInfoFormValues(values)
       setInitialForm(next)
       setForm(next)
       setEditing(true)
@@ -109,9 +94,9 @@ export function VolumeInfoDialog(props: {
 
   async function save(): Promise<void> {
     if (!form || !initialForm || saving) return
-    const yearMessage = yearError(form.year)
-    if (yearMessage) {
-      setFormError(yearMessage)
+    const validation = comicInfoValidationError(form)
+    if (validation) {
+      setFormError(validation)
       return
     }
     const patch = buildComicInfoPatch(initialForm, form)
@@ -141,16 +126,6 @@ export function VolumeInfoDialog(props: {
     }
   }
 
-  const number =
-    info && (info.number || info.count || info.volume)
-      ? [
-          info.number ? `#${info.number}` : null,
-          info.count ? `共 ${info.count}` : null,
-          info.volume ? `第 ${info.volume} 卷` : null
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : null
   const disabled = Boolean(info?.isMissing || info?.issue)
   const editable = info?.kind === 'images' && !disabled
   const readLabel = info?.isFinished
@@ -158,6 +133,30 @@ export function VolumeInfoDialog(props: {
     : info && info.progress > 0
       ? '继续阅读'
       : '开始阅读'
+
+  if (importing && info) {
+    return (
+      <ComicInfoImportDialog
+        folderPath={folderPath}
+        seriesName={info.seriesTitle}
+        volumeName={info.comicTitle ?? info.title}
+        folderName={info.folderName}
+        onClose={() => setImporting(false)}
+        onImported={status => {
+          setImporting(false)
+          setNotice(
+            status === 'created' ? '已创建 ComicInfo.xml' : '已替换 ComicInfo.xml'
+          )
+          void api
+            .getVolumeInfo(folderPath)
+            .then(setInfo)
+            .catch(() => {
+              // 保留当前卷信息，用户可稍后重新打开刷新
+            })
+        }}
+      />
+    )
+  }
 
   return (
     <Dialog.Root
@@ -214,78 +213,14 @@ export function VolumeInfoDialog(props: {
                     {formError}
                   </p>
                 )}
-                <dl className="grid grid-cols-2 gap-x-6 gap-y-3">
-                  <Field label="系列" value={info.series} />
-                  <Field label="编号" value={number} />
-                  <Field label="作者" value={info.writer} />
-                  <Field label="作画" value={info.penciller} />
-                  <Field label="出版社" value={info.publisher} />
-                  <Field label="年份" value={info.year ? String(info.year) : null} />
-                  <Field label="语言" value={info.language} />
-                  <Field label="状态" value={info.status} />
-                  <Field label="格式" value={info.format} />
-                  <Field
-                    label="页数"
-                    value={
-                      info.comicInfoPageCount
-                        ? `${info.comicInfoPageCount}（ComicInfo）`
-                        : String(info.pageCount)
-                    }
-                  />
+                <ComicInfoReadOnly values={volumeInfoComicInfoValues(info)} />
+                <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-line pt-3">
                   <Field label="目录名" value={info.folderName} />
-                  <Field label="阅读进度" value={`${Math.round(info.progress * 100)}%`} />
+                  <Field
+                    label="阅读进度"
+                    value={`${Math.round(info.progress * 100)}%`}
+                  />
                 </dl>
-
-                {info.summary && (
-                  <div>
-                    <div className="font-mono text-[8.5px] tracking-[.14em] text-muted">
-                      简介
-                    </div>
-                    <p className="mt-1 whitespace-pre-wrap text-[12px] leading-6 text-ink-2">
-                      {info.summary}
-                    </p>
-                  </div>
-                )}
-
-                {(info.genres.length > 0 || info.tags.length > 0) && (
-                  <div className="space-y-2">
-                    {info.genres.length > 0 && (
-                      <div>
-                        <div className="font-mono text-[8.5px] tracking-[.14em] text-muted">
-                          GENRE
-                        </div>
-                        <div className="mt-1 flex flex-wrap gap-1.5">
-                          {info.genres.map(value => (
-                            <span
-                              key={value}
-                              className="rounded-[2px] bg-paper-3 px-1.5 py-0.5 text-[10.5px] text-ink-2"
-                            >
-                              {value}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {info.tags.length > 0 && (
-                      <div>
-                        <div className="font-mono text-[8.5px] tracking-[.14em] text-muted">
-                          TAGS
-                        </div>
-                        <div className="mt-1 flex flex-wrap gap-1.5">
-                          {info.tags.map(value => (
-                            <span
-                              key={value}
-                              className="rounded-[2px] bg-paper-3 px-1.5 py-0.5 text-[10.5px] text-ink-2"
-                            >
-                              {value}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
                 {info.comicInfoPresent && (
                   <p className="text-[10px] text-muted">
                     来自卷目录下的 ComicInfo.xml；其余信息来自书库与文件检测。
@@ -313,7 +248,7 @@ export function VolumeInfoDialog(props: {
                       !form ||
                       !initialForm ||
                       patchIsEmpty(buildComicInfoPatch(initialForm, form)) ||
-                      Boolean(yearError(form.year))
+                      Boolean(comicInfoValidationError(form))
                     }
                   >
                     {saving ? '保存中…' : '保存'}
@@ -325,9 +260,21 @@ export function VolumeInfoDialog(props: {
                     关闭
                   </Button>
                   {editable && (
-                    <Button variant="ghost" onClick={() => void startEditing()}>
-                      编辑
-                    </Button>
+                    <>
+                      <Button variant="ghost" onClick={() => void startEditing()}>
+                        编辑
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => {
+                          setFormError(null)
+                          setNotice(null)
+                          setImporting(true)
+                        }}
+                      >
+                        导入 XML…
+                      </Button>
+                    </>
                   )}
                   {!disabled && (
                     <Button variant="ink" onClick={() => onRead(folderPath)}>

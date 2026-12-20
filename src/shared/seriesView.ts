@@ -1,7 +1,8 @@
 import type { ComicSummary, SeriesSummary } from './types'
 import {
   seriesDisplayAuthor,
-  seriesDisplayTitle
+  seriesDisplayTitle,
+  volumeSearchTexts
 } from './comicMeta'
 import { naturalCompare } from './naturalSort'
 
@@ -151,13 +152,11 @@ export function seriesMatchesQuery(series: SeriesSummary, query: string): boolea
   ) {
     return true
   }
-  return series.volumes.some(volume => {
-    const custom = volume.customTitle?.trim().toLowerCase() ?? ''
-    return (
-      custom.includes(q) ||
-      volume.title.toLowerCase().includes(q)
+  return series.volumes.some((volume, index) =>
+    volumeSearchTexts(volume, index, seriesDisplayTitle(series)).some(text =>
+      text.includes(q)
     )
-  })
+  )
 }
 
 function byLastRead(a: SeriesSummary, b: SeriesSummary): number {

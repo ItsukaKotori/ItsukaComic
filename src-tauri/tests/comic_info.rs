@@ -572,3 +572,61 @@ fn write_job_refreshes_volumes_outside_watched_roots() {
             .any(|comic| comic.folder_path == external.to_string_lossy())
     );
 }
+
+#[test]
+fn previews_extended_patch_fields_with_camel_case_change_keys() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    let folder = add_volume(
+        &conn,
+        &series,
+        "vol",
+        0,
+        "images",
+        Some("<ComicInfo><Month>1</Month><BlackAndWhite>Yes</BlackAndWhite></ComicInfo>"),
+    );
+    let preview = preview_volume_write(
+        &conn,
+        &folder.to_string_lossy(),
+        &ComicInfoPatch {
+            month: Some("2".into()),
+            alternate_series: Some("外传".into()),
+            black_and_white: Some("No".into()),
+            notes: Some("备注".into()),
+            ..ComicInfoPatch::default()
+        },
+    );
+    assert_eq!(preview.status, ComicInfoWriteStatus::Write);
+    assert_eq!(
+        changes(&preview),
+        vec![
+            (
+                "month".to_string(),
+                Some("1".to_string()),
+                Some("2".to_string())
+            ),
+            (
+                "alternateSeries".to_string(),
+                None,
+                Some("外传".to_string())
+            ),
+            (
+                "blackAndWhite".to_string(),
+                Some("Yes".to_string()),
+                Some("No".to_string())
+            ),
+            ("notes".to_string(), None, Some("备注".to_string())),
+        ]
+    );
+
+    let invalid = preview_volume_write(
+        &conn,
+        &folder.to_string_lossy(),
+        &ComicInfoPatch {
+            month: Some("13".into()),
+            ..ComicInfoPatch::default()
+        },
+    );
+    assert_eq!(invalid.error, Some(ComicInfoWriteError::InvalidMonth));
+    assert_eq!(invalid.message.as_deref(), Some("月份需在 1–12 之间"));
+}

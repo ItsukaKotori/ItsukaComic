@@ -36,6 +36,34 @@ export interface VolumeInfo {
   language: string | null
   status: string | null
   format: string | null
+  month: string | null
+  day: string | null
+  imprint: string | null
+  web: string | null
+  gtin: string | null
+  isbn: string | null
+  digital: string | null
+  alternateSeries: string | null
+  alternateNumber: string | null
+  alternateCount: string | null
+  storyArc: string | null
+  storyArcNumber: string | null
+  seriesGroup: string | null
+  inker: string | null
+  colorist: string | null
+  letterer: string | null
+  coverArtist: string | null
+  editor: string | null
+  translator: string | null
+  ageRating: string | null
+  manga: string | null
+  blackAndWhite: string | null
+  characters: string | null
+  teams: string | null
+  locations: string | null
+  mainCharacterOrTeam: string | null
+  notes: string | null
+  scanInformation: string | null
   comicInfoPageCount: string | null
 }
 
@@ -45,6 +73,11 @@ export interface ComicSummary {
   seriesPath: string
   title: string
   customTitle?: string | null
+  comicTitle: string | null
+  comicSeries: string | null
+  number: string | null
+  count: string | null
+  volume: string | null
   author?: string
   kind: ComicKind
   epubMode: EpubMode | null
@@ -163,6 +196,8 @@ export interface VolumeRenameReport {
 export type ComicInfoWriteError =
   | 'invalid-value'
   | 'invalid-year'
+  | 'invalid-month'
+  | 'invalid-day'
   | 'invalid-character'
   | 'malformed-xml'
   | 'unsupported-encoding'
@@ -190,6 +225,34 @@ export interface ComicInfoPatch {
   language: string | null
   status: string | null
   format: string | null
+  month: string | null
+  day: string | null
+  imprint: string | null
+  web: string | null
+  gtin: string | null
+  isbn: string | null
+  digital: string | null
+  alternateSeries: string | null
+  alternateNumber: string | null
+  alternateCount: string | null
+  storyArc: string | null
+  storyArcNumber: string | null
+  seriesGroup: string | null
+  inker: string | null
+  colorist: string | null
+  letterer: string | null
+  coverArtist: string | null
+  editor: string | null
+  translator: string | null
+  ageRating: string | null
+  manga: string | null
+  blackAndWhite: string | null
+  characters: string | null
+  teams: string | null
+  locations: string | null
+  mainCharacterOrTeam: string | null
+  notes: string | null
+  scanInformation: string | null
 }
 
 /** 卷目录下 ComicInfo.xml 的原始字段值。 */
@@ -211,6 +274,35 @@ export interface ComicInfoForm {
   language: string
   status: string
   format: string
+  pageCount: string
+  month: string
+  day: string
+  imprint: string
+  web: string
+  gtin: string
+  isbn: string
+  digital: string
+  alternateSeries: string
+  alternateNumber: string
+  alternateCount: string
+  storyArc: string
+  storyArcNumber: string
+  seriesGroup: string
+  inker: string
+  colorist: string
+  letterer: string
+  coverArtist: string
+  editor: string
+  translator: string
+  ageRating: string
+  manga: string
+  blackAndWhite: string
+  characters: string
+  teams: string
+  locations: string
+  mainCharacterOrTeam: string
+  notes: string
+  scanInformation: string
 }
 
 export interface ComicInfoChange {
@@ -233,6 +325,39 @@ export interface ComicInfoWriteReport {
   written: ComicInfoWritePreview[]
   unchanged: ComicInfoWritePreview[]
   failed: ComicInfoWritePreview[]
+}
+
+export type ComicInfoImportStatus = 'create' | 'replace' | 'unchanged' | 'error'
+export type ComicInfoImportResultStatus = 'created' | 'replaced' | 'unchanged' | 'error'
+
+export interface ComicInfoImportPreview {
+  folderPath: string
+  folderName: string
+  status: ComicInfoImportStatus
+  hasExisting: boolean
+  existingError: ComicInfoWriteError | null
+  error: ComicInfoWriteError | null
+  message: string | null
+  existing: ComicInfoForm | null
+  incoming: ComicInfoForm | null
+  changes: ComicInfoChange[]
+  existingText: string | null
+  existingOther: string[]
+  incomingOther: string[]
+}
+
+export interface ComicInfoImportFile {
+  fileName: string
+  xml: string | null
+  error: ComicInfoWriteError | null
+  message: string | null
+  preview: ComicInfoImportPreview | null
+}
+
+export interface ComicInfoImportReport {
+  status: ComicInfoImportResultStatus
+  error: ComicInfoWriteError | null
+  message: string | null
 }
 
 export interface BackupManifest {
@@ -483,6 +608,9 @@ export interface ComicApi {
     patch: ComicInfoPatch,
     autoNumber: boolean
   ): Promise<ComicInfoWriteReport>
+  previewComicInfoImport(folderPath: string, xml: string): Promise<ComicInfoImportPreview>
+  pickComicInfoFile(folderPath: string): Promise<ComicInfoImportFile | null>
+  importComicInfo(folderPath: string, xml: string): Promise<ComicInfoImportReport>
   onArchiveCommand(listener: (command: 'open' | 'recent') => void): () => void
   onFileDrop(listener: (paths: string[]) => void): () => void
   onFileDragActive(listener: (active: boolean) => void): () => void

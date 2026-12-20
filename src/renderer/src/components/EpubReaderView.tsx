@@ -1051,6 +1051,7 @@ export function EpubReaderView(props: {
           open={volumesOpen}
           volumes={volumes}
           currentPath={detail.folderPath}
+          seriesTitle={detail.seriesTitle}
           onClose={() => setVolumesOpen(false)}
           onSwitch={switchVolume}
         />

@@ -167,7 +167,7 @@ export function MetadataDialog(props: {
           </div>
 
           <Dialog.Description className="mt-2.5 text-[11.5px] leading-[1.75] text-muted">
-            系列名会替换文件夹名显示；作者、年份和标签会参与搜索与筛选。卷按顺序显示为第 1 卷、第 2 卷…
+            系列名会替换文件夹名显示；作者、年份和标签会参与搜索与筛选。卷标题优先显示 ComicInfo 卷号（支持 1.5、Extra 等），无卷号时按顺序显示为第 1 卷、第 2 卷…
           </Dialog.Description>
 
           {loading ? (

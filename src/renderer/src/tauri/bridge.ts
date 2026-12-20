@@ -9,6 +9,9 @@ import type {
   CacheStatus,
   ComicApi,
   ComicInfoForm,
+  ComicInfoImportFile,
+  ComicInfoImportPreview,
+  ComicInfoImportReport,
   ComicInfoPatch,
   ComicInfoWritePreview,
   ComicInfoWriteReport,
@@ -199,6 +202,15 @@ export async function installTauriBridge(): Promise<void> {
         patch,
         autoNumber
       }),
+    previewComicInfoImport: (folderPath: string, xml: string) =>
+      invoke<ComicInfoImportPreview>('preview_comic_info_import', {
+        folderPath,
+        xml
+      }),
+    pickComicInfoFile: (folderPath: string) =>
+      invoke<ComicInfoImportFile | null>('pick_comic_info_file', { folderPath }),
+    importComicInfo: (folderPath: string, xml: string) =>
+      invoke<ComicInfoImportReport>('import_comic_info', { folderPath, xml }),
     onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) =>
       subscribe('library:changed', listener),
     onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>

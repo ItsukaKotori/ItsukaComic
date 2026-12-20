@@ -3,6 +3,7 @@
 pub mod bookmarks;
 pub mod collation;
 pub mod comic_info;
+pub mod comic_info_import;
 pub mod error;
 pub mod first_run;
 pub mod hidden;
@@ -21,6 +22,7 @@ pub mod schema;
 pub mod settings;
 pub mod snapshot;
 pub mod volume_info;
+pub mod volume_key;
 
 pub use bookmarks::{
     Bookmark, ComicPageState, get_bookmarks, get_page_state, save_progress, toggle_bookmark,
@@ -30,6 +32,11 @@ pub use comic_info::{
     ComicInfoChange, ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest,
     ComicInfoWriteStatus, error_code, image_volumes, preview_image_volume, preview_series_writes,
     preview_volume_write, series_write_requests,
+};
+pub use comic_info_import::{
+    ComicInfoImportFile, ComicInfoImportPreview, ComicInfoImportReport,
+    ComicInfoImportResultStatus, ComicInfoImportStatus, preview_import_xml, read_import_file,
+    volume_import_error, write_import_file,
 };
 pub use error::LibraryError;
 pub use first_run::{FirstRunReport, LocalStorageMigration, run_first_run};
@@ -46,7 +53,7 @@ pub use metadata::{
 pub use migrate::{
     assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, migrate_v6_to_v7,
-    migrate_v7_to_v8, migrate_v8_to_v9,
+    migrate_v7_to_v8, migrate_v8_to_v9, migrate_v9_to_v10,
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;
@@ -71,3 +78,6 @@ pub use schema::{SCHEMA_VERSION, create_schema};
 pub use settings::{SettingsError, get_setting, set_setting, validate_key};
 pub use snapshot::{ComicSummary, LibrarySnapshot, SeriesMeta, SeriesSummary, get_snapshot};
 pub use volume_info::{VolumeInfo, get_volume_info};
+pub use volume_key::{
+    VolumeSortKey, VolumeTitle, compare_volume_sort, effective_volume_number, volume_display_title,
+};

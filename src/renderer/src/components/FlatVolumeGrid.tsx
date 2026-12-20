@@ -33,7 +33,8 @@ function FlatVolumeCard(props: {
   const { item, onOpenVolume, onOpenInfo } = props
   const { series, volume, index } = item
   const cover = useImageFallback(volume.coverPath, { width: 480 })
-  const title = volumeDisplayTitle(volume, index)
+  const seriesTitle = seriesDisplayTitle(series)
+  const title = volumeDisplayTitle(volume, index, seriesTitle)
   const disabled = volume.isMissing || Boolean(volume.issue)
   const folderName = volumeFolderName(volume.folderPath)
 
@@ -48,7 +49,7 @@ function FlatVolumeCard(props: {
         type="button"
         onClick={open}
         disabled={disabled}
-        aria-label={`打开《${seriesDisplayTitle(series)}》${title}`}
+        aria-label={`打开《${seriesTitle}》${title}`}
         className={cn(
           'group relative aspect-[150/200] w-full overflow-hidden rounded-cover border border-line-2 bg-paper-3 shadow-cover transition-transform',
           disabled ? 'cursor-default opacity-55' : 'hover:-translate-y-[3px]'
@@ -77,7 +78,7 @@ function FlatVolumeCard(props: {
       <button
         type="button"
         onClick={() => onOpenInfo(volume.folderPath)}
-        aria-label={`查看《${seriesDisplayTitle(series)}》${title}的卷信息`}
+        aria-label={`查看《${seriesTitle}》${title}的卷信息`}
         title="卷信息"
         className="absolute bottom-2 right-2 z-10 flex size-7 items-center justify-center rounded-full border border-paper/40 bg-ink/65 text-paper shadow-menu backdrop-blur transition-colors hover:bg-ink"
       >
@@ -100,7 +101,7 @@ function FlatVolumeCard(props: {
           {title}
         </button>
         <div className="mt-0.5 truncate text-center text-[10px] text-muted">
-          {seriesDisplayTitle(series)}
+          {seriesTitle}
         </div>
         <div className="mt-1 flex items-center justify-center gap-1.5 text-[9.5px] text-muted">
           <span

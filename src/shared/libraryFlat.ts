@@ -2,10 +2,11 @@ import type { ComicSummary, SeriesSummary } from './types'
 import {
   seriesDisplayAuthor,
   seriesDisplayTitle,
-  volumeDisplayTitle,
-  volumeFolderName
+  volumeFolderName,
+  volumeSearchTexts
 } from './comicMeta'
 import { naturalCompare } from './naturalSort'
+import { compareVolumeSort } from './volumeSort'
 import { isNewVolume } from './seriesView'
 import {
   compileFilters,
@@ -34,11 +35,18 @@ export function volumeReadingState(volume: ComicSummary): SeriesReadingState | n
   return 'unread'
 }
 
-function matchesVolumeQuery(volume: ComicSummary, index: number, query: string): boolean {
+function matchesVolumeQuery(
+  volume: ComicSummary,
+  index: number,
+  seriesTitle: string,
+  query: string
+): boolean {
   if (volume.title.toLowerCase().includes(query)) return true
-  const custom = volume.customTitle?.trim().toLowerCase() ?? ''
-  if (custom.length > 0 && custom.includes(query)) return true
-  if (volumeDisplayTitle(volume, index).toLowerCase().includes(query)) return true
+  if (
+    volumeSearchTexts(volume, index, seriesTitle).some(text => text.includes(query))
+  ) {
+    return true
+  }
   const folder = volumeFolderName(volume.folderPath).toLowerCase()
   if (folder.length > 0 && folder.includes(query)) return true
   const author = volume.author?.trim().toLowerCase() ?? ''
@@ -87,7 +95,10 @@ export function flattenVolumes(
       if (compiled.new_only && !isNewVolume(item, volume)) {
         continue
       }
-      if (!seriesQueryHit && !matchesVolumeQuery(volume, index, compiled.query)) {
+      if (
+        !seriesQueryHit &&
+        !matchesVolumeQuery(volume, index, seriesDisplayTitle(item), compiled.query)
+      ) {
         continue
       }
       items.push({ series: item, volume, index })
@@ -124,10 +135,7 @@ export function flattenVolumes(
       )
       if (seriesOrder !== 0) return seriesOrder
     }
-    return naturalCompare(
-      volumeDisplayTitle(left.volume, left.index),
-      volumeDisplayTitle(right.volume, right.index)
-    )
+    return compareVolumeSort(left.volume, right.volume)
   })
   return items
 }

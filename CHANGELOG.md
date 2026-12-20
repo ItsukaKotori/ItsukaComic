@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### 卷维度与 ComicInfo 字段
+
+- 扫描导入 ComicInfo.xml 的 Title、Series、Number、Count、Volume：卷显示使用有效卷号与标题（支持 `1.5`、`2.5`、`Extra` 等非整数/特殊卷号），没有卷号时回退「第 N 卷」并按位置排序。
+- 新扫描的卷按有效卷号排序；已有卷顺序与手动拖动顺序保持不变；搜索匹配卷标题、卷号、卷数与系列名。
+- 扩展 28 个 ComicInfo 标准字段的解析、卷信息只读展示、单卷编辑和系列批量写入：Month、Day、Imprint、Web、GTIN、ISBN、Digital、AlternateSeries、AlternateNumber、AlternateCount、StoryArc、StoryArcNumber、SeriesGroup、Inker、Colorist、Letterer、CoverArtist、Editor、Translator、AgeRating、Manga、BlackAndWhite、Characters、Teams、Locations、MainCharacterOrTeam、Notes、ScanInformation。
+- 单卷编辑表单按基本 / 出版 / 制作 / 系列与篇章 / 内容分组，新增 Month 1–12、Day 1–31 校验与 Manga / BlackAndWhite / Digital / AgeRating 下拉选项；PageCount 保持只读。
+- 卷信息弹窗新增「导入 XML…」：可粘贴 ComicInfo.xml 内容或导入本地 `.xml` 文件，确认后整体创建或替换该卷的 ComicInfo.xml；支持损坏/非 UTF-8/超大旧文件仍用合法内容替换，保留现有文件名大小写与 UTF-8 BOM 状态，仅换行/BOM 不同视为无需修改且不写盘、不重扫。
+- 导入前提供两种可切换预览：「预览差异」按字段分组并排展示当前/导入后差异（修改/新增/删除高亮与文字徽标），「原文差异」为无第三方依赖的逐行 Myers diff（旧/新行号、`+`/`-` 标记与高亮），并提示将写入或移除的未识别元素。
+
+### 数据与内部
+
+- 书库 schema 升到 v10，`comics` 表新增 5 个 ComicInfo 卷级字段；旧库自动迁移，v9 迁移前备份为 `library.sqlite.v9.bak`，随后扫描自动回填。
+- 新增 `preview_comic_info_import` / `pick_comic_info_file` / `import_comic_info` 命令；导入作为扫描工作线程上的串行任务执行，与目录监听重扫互斥。
+
 ## [0.9.0] - 2026-12-15
 
 ### 界面与导航

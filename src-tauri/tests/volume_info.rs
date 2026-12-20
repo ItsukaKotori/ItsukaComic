@@ -105,3 +105,73 @@ fn falls_back_to_series_auto_author_and_year_without_comic_info() {
     assert_eq!(info.writer, "自动作者");
     assert_eq!(info.year, Some(2021));
 }
+
+#[test]
+fn returns_extended_comic_info_fields() {
+    let (dir, conn) = database();
+    let series = dir.path().join("Series");
+    let folder = series.join("Vol 1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("ComicInfo.xml"),
+        "<ComicInfo>\
+          <Month>1</Month><Day>15</Day><Imprint>印</Imprint><Web>https://example.test</Web>\
+          <GTIN>g</GTIN><ISBN>i</ISBN><Digital>Yes</Digital>\
+          <AlternateSeries>外传</AlternateSeries><AlternateNumber>2</AlternateNumber>\
+          <AlternateCount>3</AlternateCount><StoryArc>篇章</StoryArc>\
+          <StoryArcNumber>1</StoryArcNumber><SeriesGroup>组</SeriesGroup>\
+          <Inker>勾</Inker><Colorist>上</Colorist><Letterer>嵌</Letterer>\
+          <CoverArtist>封</CoverArtist><Editor>编</Editor><Translator>译</Translator>\
+          <AgeRating>Teen</AgeRating><Manga>YesAndRightToLeft</Manga>\
+          <BlackAndWhite>Yes</BlackAndWhite><Characters>栞, 瑞樹</Characters>\
+          <Teams>队</Teams><Locations>地</Locations>\
+          <MainCharacterOrTeam>主</MainCharacterOrTeam><Notes>注</Notes>\
+          <ScanInformation>扫</ScanInformation>\
+        </ComicInfo>",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO series(series_path, title, author, author_auto, tags_manual)
+         VALUES (?1, '系列', '', '', 0)",
+        params![series.to_string_lossy()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO comics(folder_path, series_path, title, author, kind, page_count,
+                            last_page_index, progress, is_finished, added_at, sort_order, is_missing)
+         VALUES (?1, ?2, 'Vol 1', '', 'images', 1, 0, 0, 0, '2026-01-01', 0, 0)",
+        params![folder.to_string_lossy(), series.to_string_lossy()],
+    )
+    .unwrap();
+    let info = get_volume_info(&conn, &folder.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert_eq!(info.month.as_deref(), Some("1"));
+    assert_eq!(info.day.as_deref(), Some("15"));
+    assert_eq!(info.imprint.as_deref(), Some("印"));
+    assert_eq!(info.web.as_deref(), Some("https://example.test"));
+    assert_eq!(info.gtin.as_deref(), Some("g"));
+    assert_eq!(info.isbn.as_deref(), Some("i"));
+    assert_eq!(info.digital.as_deref(), Some("Yes"));
+    assert_eq!(info.alternate_series.as_deref(), Some("外传"));
+    assert_eq!(info.alternate_number.as_deref(), Some("2"));
+    assert_eq!(info.alternate_count.as_deref(), Some("3"));
+    assert_eq!(info.story_arc.as_deref(), Some("篇章"));
+    assert_eq!(info.story_arc_number.as_deref(), Some("1"));
+    assert_eq!(info.series_group.as_deref(), Some("组"));
+    assert_eq!(info.inker.as_deref(), Some("勾"));
+    assert_eq!(info.colorist.as_deref(), Some("上"));
+    assert_eq!(info.letterer.as_deref(), Some("嵌"));
+    assert_eq!(info.cover_artist.as_deref(), Some("封"));
+    assert_eq!(info.editor.as_deref(), Some("编"));
+    assert_eq!(info.translator.as_deref(), Some("译"));
+    assert_eq!(info.age_rating.as_deref(), Some("Teen"));
+    assert_eq!(info.manga.as_deref(), Some("YesAndRightToLeft"));
+    assert_eq!(info.black_and_white.as_deref(), Some("Yes"));
+    assert_eq!(info.characters.as_deref(), Some("栞, 瑞樹"));
+    assert_eq!(info.teams.as_deref(), Some("队"));
+    assert_eq!(info.locations.as_deref(), Some("地"));
+    assert_eq!(info.main_character_or_team.as_deref(), Some("主"));
+    assert_eq!(info.notes.as_deref(), Some("注"));
+    assert_eq!(info.scan_information.as_deref(), Some("扫"));
+}

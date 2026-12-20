@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::library::bookmarks::{Bookmark, ComicPageState, get_page_state};
 use crate::library::snapshot::{ComicSummary, get_snapshot};
+use crate::library::volume_key::{VolumeTitle, volume_display_title};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,17 +63,12 @@ fn display_title(title: &str, custom: Option<&str>) -> String {
         .to_string()
 }
 
-fn volume_title(volume: &ComicSummary, index: usize) -> String {
-    volume
-        .custom_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("第 {} 卷", index + 1))
-}
-
-fn adjacent(volumes: &[ComicSummary], index: usize, direction: i32) -> Option<AdjacentVolume> {
+fn adjacent(
+    volumes: &[ComicSummary],
+    index: usize,
+    direction: i32,
+    series_title: Option<&str>,
+) -> Option<AdjacentVolume> {
     let candidates: Vec<usize> = if direction > 0 {
         (index + 1..volumes.len()).collect()
     } else {
@@ -83,7 +79,7 @@ fn adjacent(volumes: &[ComicSummary], index: usize, direction: i32) -> Option<Ad
         if !volume.is_missing && volume.issue.is_none() {
             return Some(AdjacentVolume {
                 folder_path: volume.folder_path.clone(),
-                title: volume_title(volume, candidate),
+                title: volume_display_title(&VolumeTitle::from(volume), candidate, series_title),
             });
         }
     }
@@ -147,9 +143,22 @@ pub fn open_comic(conn: &Connection, folder_path: &str) -> Option<OpenComicResul
         "pages"
     };
     let title = display_title(&row.title, row.custom_title.as_deref());
-    let series_title = series
-        .map(|series| display_title(&series.meta.title, series.meta.custom_title.as_deref()))
+    let series_display =
+        series.map(|series| display_title(&series.meta.title, series.meta.custom_title.as_deref()));
+    let series_title = series_display
+        .clone()
         .unwrap_or_else(|| row.series_path.clone());
+    let volume_display = if series.is_some() {
+        volume_display_title(
+            &VolumeTitle::from(&volumes[index]),
+            index,
+            series_display.as_deref(),
+        )
+    } else {
+        display_title(&row.title, row.custom_title.as_deref())
+    };
+    let next_volume = adjacent(volumes, index, 1, series_display.as_deref());
+    let previous_volume = adjacent(volumes, index, -1, series_display.as_deref());
     let author = series
         .map(|series| series.meta.author.trim().to_string())
         .unwrap_or_default();
@@ -159,11 +168,7 @@ pub fn open_comic(conn: &Connection, folder_path: &str) -> Option<OpenComicResul
         series_path: row.series_path,
         title,
         series_title,
-        volume_title: if series.is_some() {
-            volume_title(&volumes[index], index)
-        } else {
-            display_title(&row.title, row.custom_title.as_deref())
-        },
+        volume_title: volume_display,
         author,
         kind: row.kind,
         epub_mode: row.epub_mode,
@@ -179,8 +184,8 @@ pub fn open_comic(conn: &Connection, folder_path: &str) -> Option<OpenComicResul
         is_finished: state.is_finished,
         locator: row.locator,
         bookmarks: state.bookmarks,
-        next_volume: adjacent(volumes, index, 1),
-        previous_volume: adjacent(volumes, index, -1),
+        next_volume,
+        previous_volume,
         temporary: None,
         session_id: None,
         archive_path: None,

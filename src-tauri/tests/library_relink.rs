@@ -31,6 +31,11 @@ fn scanned(folder: &str, pages: &[&str]) -> ScannedComic {
         cover_path: pages.first().map(|page| (*page).to_string()),
         issue: None,
         metadata: VolumeMetadata::default(),
+        comic_title: None,
+        comic_series: None,
+        comic_number: None,
+        comic_count: None,
+        comic_volume: None,
     }
 }
 
@@ -328,4 +333,52 @@ fn relink_series_merges_into_existing_target() {
         )
         .unwrap();
     assert_eq!(bookmarks, 1);
+}
+
+#[test]
+fn relink_keeps_stored_comic_info_volume_fields() {
+    let (_dir, mut conn) = database();
+    add_volume(&conn, "/lib/Series/Old", 1, &["/old/1.webp"]);
+    conn.execute(
+        "UPDATE comics SET comic_title = 'T', comic_series = 'S', comic_number = '1.5',
+                comic_count = '4', comic_volume = '2'
+         WHERE folder_path = '/lib/Series/Old'",
+        [],
+    )
+    .unwrap();
+
+    let result = relink_comic(
+        &mut conn,
+        "/lib/Series/Old",
+        &scanned("/lib/Series/New", &["/new/1.webp"]),
+    );
+    assert!(matches!(result, RelinkResult::Ok(_)));
+
+    let (title, series, number, count, volume): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT comic_title, comic_series, comic_number, comic_count, comic_volume
+             FROM comics WHERE folder_path = '/lib/Series/New'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("T"));
+    assert_eq!(series.as_deref(), Some("S"));
+    assert_eq!(number.as_deref(), Some("1.5"));
+    assert_eq!(count.as_deref(), Some("4"));
+    assert_eq!(volume.as_deref(), Some("2"));
 }

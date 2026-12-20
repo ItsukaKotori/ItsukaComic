@@ -8,10 +8,11 @@ export function ReaderVolumeDrawer(props: {
   open: boolean
   volumes: ComicSummary[]
   currentPath: string
+  seriesTitle?: string
   onClose(): void
   onSwitch(volumePath: string): void
 }) {
-  const { open, volumes, currentPath, onClose, onSwitch } = props
+  const { open, volumes, currentPath, seriesTitle, onClose, onSwitch } = props
   return (
     <Dialog.Root
       open={open}
@@ -47,7 +48,7 @@ export function ReaderVolumeDrawer(props: {
 
           <div className="min-h-0 flex-1 overflow-y-auto py-2">
             {volumes.map((volume, index) => {
-              const title = volumeDisplayTitle(volume, index)
+              const title = volumeDisplayTitle(volume, index, seriesTitle)
               const current = volume.folderPath === currentPath
               const disabled = volume.isMissing || Boolean(volume.issue)
               return (

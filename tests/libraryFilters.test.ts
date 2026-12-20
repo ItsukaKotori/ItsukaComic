@@ -22,6 +22,11 @@ function volume(
     seriesPath,
     title: name,
     customTitle: null,
+    comicTitle: null,
+    comicSeries: null,
+    number: null,
+    count: null,
+    volume: null,
     author: '',
     kind: 'images',
     epubMode: null,
@@ -579,4 +584,22 @@ describe('performance', () => {
     expect(result.length).toBeLessThan(5000)
     expect(Math.min(...timings)).toBeLessThan(50)
   })
+})
+
+
+it('matches imported volume number and comic title even with customTitle', () => {
+  const entry = series('/lib/special', '作品', [
+    volume('/lib/special', 'Vol 1', {
+      customTitle: '特别篇',
+      comicTitle: '后日谈',
+      comicSeries: '作品',
+      number: '1.5',
+      count: '4',
+      volume: '1'
+    }),
+    volume('/lib/special', 'Vol 2', { number: 'Extra' })
+  ])
+  for (const query of ['1.5', '后日谈', 'extra', '4', '1.5 卷']) {
+    expect(seriesMatchesFilters(entry, filters({ query }))).toBe(true)
+  }
 })

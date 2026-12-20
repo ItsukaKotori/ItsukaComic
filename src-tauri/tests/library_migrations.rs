@@ -1,4 +1,4 @@
-//! v1–v9 的迁移链,以及 v0 的旧 JSON 导入。
+//! v1–v10 的迁移链,以及 v0 的旧 JSON 导入。
 //!
 //! 前半部分(Task 6)直接在 `BEGIN IMMEDIATE` 事务里调用 v1–v4 的单步函数,逐步单独验证;
 //! 后半部分(Task 7)经 `open_library` 端到端走完整条链路。期望值来自 `src/main/libraryStore.ts`
@@ -11,7 +11,8 @@ mod common;
 use itsuka_comic_lib::library::{
     SCHEMA_VERSION, assign_initial_sort_order, create_schema, group_existing_comics,
     import_legacy_json, migrate_v1_to_v2, migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5,
-    migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8, migrate_v8_to_v9, open_library,
+    migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8, migrate_v8_to_v9, migrate_v9_to_v10,
+    open_library,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
@@ -1289,11 +1290,73 @@ fn malformed_legacy_json_fails_closed() {
     }
 }
 
-/// 每个入口版本经 `open_library` 都升到同一套 v9 结构,行不丢,迁移前各留一份
-/// `library.sqlite.v5.bak` / `.v6.bak` / `.v7.bak` / `.v8.bak`。`series_id` 只在 v5 → v6 这一步分配:
-/// v1–v5 的系列在这一路里拿到它,v6 起的库早已带着自己的 `series_id`(v6 → v9 不碰系列身份)。
 #[test]
-fn every_old_version_chains_to_the_v9_schema() {
+fn v9_to_v10_adds_comic_info_columns_and_backs_up() {
+    let root = TempDir::new().unwrap();
+    let path = common::library_path(root.path());
+    {
+        let v9 = common::build_v9_database(&path);
+        insert_watched(&v9, "/comics");
+        insert_v2_comic(&v9, "/comics/SeriesA/Vol1", "/comics/SeriesA", "Vol1");
+    }
+
+    let conn = open(&root);
+
+    assert_eq!(user_version(&conn), 10);
+    let columns = column_names(&conn, "comics");
+    for column in [
+        "comic_title",
+        "comic_series",
+        "comic_number",
+        "comic_count",
+        "comic_volume",
+    ] {
+        assert!(
+            columns.contains(&column.to_string()),
+            "missing column {column}: {columns:?}"
+        );
+    }
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT comic_title, comic_series, comic_number, comic_count, comic_volume FROM comics"
+        ),
+        [["<NULL>", "<NULL>", "<NULL>", "<NULL>", "<NULL>"]]
+    );
+    assert_eq!(
+        rows(&conn, "SELECT folder_path, title FROM comics"),
+        [["/comics/SeriesA/Vol1", "Vol1"]]
+    );
+    let backup = root.path().join("library.sqlite.v9.bak");
+    assert_eq!(sqlite_user_version(&backup), 9);
+    let backup_conn = Connection::open(&backup).unwrap();
+    assert!(!column_names(&backup_conn, "comics").contains(&"comic_title".to_string()));
+}
+
+#[test]
+fn fresh_schema_includes_comic_info_columns() {
+    let conn = Connection::open_in_memory().unwrap();
+    create_schema(&conn).unwrap();
+    let columns = column_names(&conn, "comics");
+    for column in [
+        "comic_title",
+        "comic_series",
+        "comic_number",
+        "comic_count",
+        "comic_volume",
+    ] {
+        assert!(
+            columns.contains(&column.to_string()),
+            "missing column {column}: {columns:?}"
+        );
+    }
+}
+
+/// 每个入口版本经 `open_library` 都升到同一套 v10 结构,行不丢,迁移前各留一份
+/// `library.sqlite.v5.bak` / `.v6.bak` / `.v7.bak` / `.v8.bak` / `.v9.bak`。`series_id` 只在 v5 → v6 这一步分配:
+/// v1–v5 的系列在这一路里拿到它,v6 起的库早已带着自己的 `series_id`(v6 → v10 不碰系列身份)。
+#[test]
+fn every_old_version_chains_to_the_v10_schema() {
     for version in 1..SCHEMA_VERSION {
         let root = TempDir::new().unwrap();
         {
@@ -1420,6 +1483,15 @@ fn only_the_hidden_pages_step_is_repeatable() {
     run_migration(&conn, migrate_v8_to_v9);
     run_migration(&conn, migrate_v8_to_v9);
     assert!(table_exists(&conn, "reading_sessions"));
+    // v9 → v10 的 `ALTER TABLE` 不可重复执行
+    assert!(!column_names(&conn, "comics").contains(&"comic_title".to_owned()));
+    run_migration(&conn, migrate_v9_to_v10);
+    assert!(column_names(&conn, "comics").contains(&"comic_title".to_owned()));
+    let repeated = migration_error(&conn, migrate_v9_to_v10);
+    assert!(
+        repeated.to_string().contains("duplicate column name"),
+        "{repeated}"
+    );
     // 回滚的重复执行没有动到数据
     assert_eq!(
         rows(&conn, "SELECT volume_path, page_index FROM bookmarks"),

@@ -18,6 +18,11 @@ function volume(
     seriesPath: '/lib/Series',
     title,
     customTitle: null,
+    comicTitle: null,
+    comicSeries: null,
+    number: null,
+    count: null,
+    volume: null,
     author: '',
     kind: 'images',
     epubMode: null,
@@ -166,12 +171,12 @@ describe('flattenVolumes', () => {
       flattenVolumes([mixed], { ...filters, formats: ['pdf'] }, 'title').map(
         item => item.volume.folderPath
       )
-    ).toEqual(['/lib/M/2.pdf', '/lib/M/4.pdf'])
+    ).toEqual(['/lib/M/4.pdf', '/lib/M/2.pdf'])
     expect(
       flattenVolumes([mixed], { ...filters, formats: ['images', 'epub'] }, 'title').map(
         item => item.volume.folderPath
       )
-    ).toEqual(['/lib/M/1', '/lib/M/3.epub'])
+    ).toEqual(['/lib/M/3.epub', '/lib/M/1'])
     expect(flattenVolumes([mixed], { ...filters, formats: ['mixed'] }, 'title')).toEqual([])
   })
 
@@ -382,4 +387,13 @@ describe('flat view performance', () => {
     expect(result).toHaveLength(5000)
     expect(Math.min(...timings)).toBeLessThan(150)
   })
+})
+
+
+it('matches imported volume fields in flat search', () => {
+  const entry = series('/lib/special', '作品', [
+    volume('/lib/special/Vol 2', 'Vol 2', { number: 'Extra', comicTitle: '篇外' })
+  ])
+  expect(flattenVolumes([entry], { ...filters, query: 'extra' }, 'title')).toHaveLength(1)
+  expect(flattenVolumes([entry], { ...filters, query: '篇外' }, 'title')).toHaveLength(1)
 })

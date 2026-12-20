@@ -377,7 +377,30 @@ pub fn build_v8_database(path: &Path) -> Connection {
     )
 }
 
-/// 按版本号建一个全新的旧库(1–8),用来把同一个场景跑遍整条迁移链。
+/// v9 新增的 `reading_sessions` 表与索引：Tauri 0.9 写出的样子。
+const READING_SESSIONS_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS reading_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  volume_path TEXT NOT NULL,
+  series_path TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  seconds INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reading_sessions_started ON reading_sessions(started_at);
+"#;
+
+/// 建一个全新的 v9 库，即 Tauri 0.9 写出的样子:v7 的全部表加上 `settings` 与
+/// `reading_sessions`、`PRAGMA user_version = 9`。
+pub fn build_v9_database(path: &Path) -> Connection {
+    build_database(
+        path,
+        &format!("{V6_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}{READING_SESSIONS_DDL}"),
+        9,
+    )
+}
+
+/// 按版本号建一个全新的旧库(1–9),用来把同一个场景跑遍整条迁移链。
 pub fn build_version_database(path: &Path, version: i64) -> Connection {
     match version {
         1 => build_v1_database(path),
@@ -388,6 +411,7 @@ pub fn build_version_database(path: &Path, version: i64) -> Connection {
         6 => build_v6_database(path),
         7 => build_v7_database(path),
         8 => build_v8_database(path),
+        9 => build_v9_database(path),
         _ => panic!("no fixture for schema version {version}"),
     }
 }

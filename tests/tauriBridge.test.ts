@@ -565,7 +565,35 @@ describe('installTauriBridge comic info editing', () => {
       tags: ['a'],
       language: null,
       status: null,
-      format: null
+      format: null,
+      month: null,
+      day: null,
+      imprint: null,
+      web: null,
+      gtin: null,
+      isbn: null,
+      digital: null,
+      alternateSeries: null,
+      alternateNumber: null,
+      alternateCount: null,
+      storyArc: null,
+      storyArcNumber: null,
+      seriesGroup: null,
+      inker: null,
+      colorist: null,
+      letterer: null,
+      coverArtist: null,
+      editor: null,
+      translator: null,
+      ageRating: null,
+      manga: null,
+      blackAndWhite: null,
+      characters: null,
+      teams: null,
+      locations: null,
+      mainCharacterOrTeam: null,
+      notes: null,
+      scanInformation: null
     }
     await bridge().writeComicInfo('/comics/Series/Vol 1', patch)
     expect(mocks.invoke).toHaveBeenLastCalledWith('write_comic_info', {
@@ -596,6 +624,31 @@ describe('installTauriBridge volume info', () => {
     await bridge().getVolumeInfo('/comics/Series/Vol 1')
     expect(mocks.invoke).toHaveBeenLastCalledWith('get_volume_info', {
       folderPath: '/comics/Series/Vol 1'
+    })
+  })
+})
+
+describe('installTauriBridge comic info import', () => {
+  it('routes preview, picker and import commands', async () => {
+    mocks.invoke.mockResolvedValue(undefined)
+    await installTauriBridge()
+    const xml = '<ComicInfo><Title>x</Title></ComicInfo>'
+
+    await bridge().previewComicInfoImport('/comics/Series/Vol 1', xml)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('preview_comic_info_import', {
+      folderPath: '/comics/Series/Vol 1',
+      xml
+    })
+
+    await bridge().pickComicInfoFile('/comics/Series/Vol 1')
+    expect(mocks.invoke).toHaveBeenLastCalledWith('pick_comic_info_file', {
+      folderPath: '/comics/Series/Vol 1'
+    })
+
+    await bridge().importComicInfo('/comics/Series/Vol 1', xml)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('import_comic_info', {
+      folderPath: '/comics/Series/Vol 1',
+      xml
     })
   })
 })

@@ -17,6 +17,10 @@ use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 
 use crate::backup::{self, RestoreBackupResult};
+use crate::library::comic_info::error_message as comic_info_error_message;
+use crate::library::comic_info_import::{
+    ComicInfoImportReport, ComicInfoImportResultStatus, volume_import_error, write_import_file,
+};
 use crate::library::{
     ComicInfoWritePreview, ComicInfoWriteReport, ComicInfoWriteRequest, ComicInfoWriteStatus,
     LibrarySnapshot, VolumeRenameReport, add_watched_folder as db_add_watched_folder, apply_scan,
@@ -32,6 +36,7 @@ type ChangeListener = Arc<dyn Fn(LibrarySnapshot) + Send + Sync>;
 type ReplySender = mpsc::SyncSender<Result<(), String>>;
 type RenameReplySender = mpsc::SyncSender<Result<VolumeRenameReport, String>>;
 type WriteComicInfoReplySender = mpsc::SyncSender<Result<ComicInfoWriteReport, String>>;
+type ImportComicInfoReplySender = mpsc::SyncSender<Result<ComicInfoImportReport, String>>;
 type RestoreBackupReplySender = mpsc::SyncSender<Result<RestoreBackupResult, String>>;
 
 enum ScanJob {
@@ -68,6 +73,11 @@ enum ScanJob {
         preferences: std::collections::BTreeMap<String, String>,
         app_version: String,
         reply: RestoreBackupReplySender,
+    },
+    ImportComicInfo {
+        folder_path: String,
+        xml: String,
+        reply: ImportComicInfoReplySender,
     },
     #[cfg(test)]
     Custom(Box<dyn FnOnce() + Send + 'static>),
@@ -259,6 +269,28 @@ impl LibraryService {
         self.queue_tx
             .send(ScanJob::WriteComicInfo {
                 requests,
+                reply: reply_tx,
+            })
+            .map_err(|_| "library scan worker stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "library scan worker stopped".to_string())?
+    }
+
+    /// 在扫描工作线程上整份创建/替换 ComicInfo.xml；成功后刷新自动元数据与卷级字段并推送快照。
+    pub fn import_comic_info(
+        &self,
+        folder_path: String,
+        xml: String,
+    ) -> Result<ComicInfoImportReport, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("library service is shutting down".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.queue_tx
+            .send(ScanJob::ImportComicInfo {
+                folder_path,
+                xml,
                 reply: reply_tx,
             })
             .map_err(|_| "library scan worker stopped".to_string())?;
@@ -485,6 +517,14 @@ fn run_scan_worker(
                 let result = handle_write_comic_info(&core, requests);
                 let _ = reply.send(result);
             }
+            ScanJob::ImportComicInfo {
+                folder_path,
+                xml,
+                reply,
+            } => {
+                let result = handle_import_comic_info(&core, &folder_path, &xml);
+                let _ = reply.send(result);
+            }
             ScanJob::RestoreBackup {
                 data_dir,
                 backup_path,
@@ -536,6 +576,9 @@ fn respond_shutdown(job: ScanJob) {
             let _ = reply.send(Err("library service is shutting down".to_string()));
         }
         ScanJob::WriteComicInfo { reply, .. } => {
+            let _ = reply.send(Err("library service is shutting down".to_string()));
+        }
+        ScanJob::ImportComicInfo { reply, .. } => {
             let _ = reply.send(Err("library service is shutting down".to_string()));
         }
         ScanJob::RestoreBackup { reply, .. } => {
@@ -626,6 +669,45 @@ fn handle_write_comic_info(
         eprintln!("failed to refresh volumes after ComicInfo write: {error}");
     }
     Ok(report)
+}
+
+fn handle_import_comic_info(
+    core: &LibraryCore,
+    folder_path: &str,
+    xml: &str,
+) -> Result<ComicInfoImportReport, String> {
+    let volume_error = {
+        let conn = core.lock_db();
+        volume_import_error(&conn, folder_path).map_err(|error| error.to_string())?
+    };
+    if let Some(error) = volume_error {
+        return Ok(ComicInfoImportReport {
+            status: ComicInfoImportResultStatus::Error,
+            error: Some(error),
+            message: Some(comic_info_error_message(error)),
+        });
+    }
+    let path = Path::new(folder_path);
+    let status = match write_import_file(path, xml) {
+        Ok(status) => status,
+        Err(error) => {
+            return Ok(ComicInfoImportReport {
+                status: ComicInfoImportResultStatus::Error,
+                error: Some(error),
+                message: Some(comic_info_error_message(error)),
+            });
+        }
+    };
+    if status != ComicInfoImportResultStatus::Unchanged {
+        if let Err(error) = refresh_written_volumes(core, &[path.to_path_buf()]) {
+            eprintln!("failed to refresh volume after ComicInfo import: {error}");
+        }
+    }
+    Ok(ComicInfoImportReport {
+        status,
+        error: None,
+        message: None,
+    })
 }
 
 /// 重扫写过的卷：锁内只读系列路径，锁外扫盘，最后一次性合并并推送快照。

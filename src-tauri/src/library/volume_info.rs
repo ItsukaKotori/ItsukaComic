@@ -41,6 +41,34 @@ pub struct VolumeInfo {
     pub status: Option<String>,
     pub format: Option<String>,
     pub comic_info_page_count: Option<String>,
+    pub month: Option<String>,
+    pub day: Option<String>,
+    pub imprint: Option<String>,
+    pub web: Option<String>,
+    pub gtin: Option<String>,
+    pub isbn: Option<String>,
+    pub digital: Option<String>,
+    pub alternate_series: Option<String>,
+    pub alternate_number: Option<String>,
+    pub alternate_count: Option<String>,
+    pub story_arc: Option<String>,
+    pub story_arc_number: Option<String>,
+    pub series_group: Option<String>,
+    pub inker: Option<String>,
+    pub colorist: Option<String>,
+    pub letterer: Option<String>,
+    pub cover_artist: Option<String>,
+    pub editor: Option<String>,
+    pub translator: Option<String>,
+    pub age_rating: Option<String>,
+    pub manga: Option<String>,
+    pub black_and_white: Option<String>,
+    pub characters: Option<String>,
+    pub teams: Option<String>,
+    pub locations: Option<String>,
+    pub main_character_or_team: Option<String>,
+    pub notes: Option<String>,
+    pub scan_information: Option<String>,
 }
 
 struct Row {
@@ -160,6 +188,34 @@ pub fn get_volume_info(
         status: None,
         format: None,
         comic_info_page_count: None,
+        month: None,
+        day: None,
+        imprint: None,
+        web: None,
+        gtin: None,
+        isbn: None,
+        digital: None,
+        alternate_series: None,
+        alternate_number: None,
+        alternate_count: None,
+        story_arc: None,
+        story_arc_number: None,
+        series_group: None,
+        inker: None,
+        colorist: None,
+        letterer: None,
+        cover_artist: None,
+        editor: None,
+        translator: None,
+        age_rating: None,
+        manga: None,
+        black_and_white: None,
+        characters: None,
+        teams: None,
+        locations: None,
+        main_character_or_team: None,
+        notes: None,
+        scan_information: None,
     };
 
     if row.kind == "images" {
@@ -185,6 +241,34 @@ pub fn get_volume_info(
             info.status = comic.status;
             info.format = comic.format;
             info.comic_info_page_count = comic.page_count;
+            info.month = comic.month;
+            info.day = comic.day;
+            info.imprint = comic.imprint;
+            info.web = comic.web;
+            info.gtin = comic.gtin;
+            info.isbn = comic.isbn;
+            info.digital = comic.digital;
+            info.alternate_series = comic.alternate_series;
+            info.alternate_number = comic.alternate_number;
+            info.alternate_count = comic.alternate_count;
+            info.story_arc = comic.story_arc;
+            info.story_arc_number = comic.story_arc_number;
+            info.series_group = comic.series_group;
+            info.inker = comic.inker;
+            info.colorist = comic.colorist;
+            info.letterer = comic.letterer;
+            info.cover_artist = comic.cover_artist;
+            info.editor = comic.editor;
+            info.translator = comic.translator;
+            info.age_rating = comic.age_rating;
+            info.manga = comic.manga;
+            info.black_and_white = comic.black_and_white;
+            info.characters = comic.characters;
+            info.teams = comic.teams;
+            info.locations = comic.locations;
+            info.main_character_or_team = comic.main_character_or_team;
+            info.notes = comic.notes;
+            info.scan_information = comic.scan_information;
         }
     } else if let Some(scanned) = scan_volume_path(path) {
         info.writer = if scanned.metadata.author.trim().is_empty() {

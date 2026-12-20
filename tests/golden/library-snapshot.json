@@ -20,7 +20,12 @@
       "lastReadAt": "2026-12-06T12:00:00.000Z",
       "isFinished": false,
       "isMissing": false,
-      "addedAt": "2026-12-06T00:00:00.000Z"
+      "addedAt": "2026-12-06T00:00:00.000Z",
+      "comicTitle": null,
+      "comicSeries": null,
+      "number": null,
+      "count": null,
+      "volume": null
     },
     {
       "folderPath": "/fixtures/系列A/第2卷",
@@ -38,7 +43,12 @@
       "lastReadAt": null,
       "isFinished": false,
       "isMissing": false,
-      "addedAt": "2026-12-06T00:01:00.000Z"
+      "addedAt": "2026-12-06T00:01:00.000Z",
+      "comicTitle": null,
+      "comicSeries": null,
+      "number": null,
+      "count": null,
+      "volume": null
     },
     {
       "folderPath": "/fixtures/系列A/第10卷",
@@ -56,7 +66,12 @@
       "lastReadAt": null,
       "isFinished": true,
       "isMissing": false,
-      "addedAt": "2026-12-06T00:02:00.000Z"
+      "addedAt": "2026-12-06T00:02:00.000Z",
+      "comicTitle": null,
+      "comicSeries": null,
+      "number": null,
+      "count": null,
+      "volume": null
     },
     {
       "folderPath": "/fixtures/单卷系列",
@@ -74,7 +89,12 @@
       "lastReadAt": "2026-12-07T08:00:00.000Z",
       "isFinished": true,
       "isMissing": false,
-      "addedAt": "2026-12-06T00:03:00.000Z"
+      "addedAt": "2026-12-06T00:03:00.000Z",
+      "comicTitle": null,
+      "comicSeries": null,
+      "number": null,
+      "count": null,
+      "volume": null
     }
   ],
   "series": [
@@ -105,7 +125,12 @@
           "lastReadAt": "2026-12-06T12:00:00.000Z",
           "isFinished": false,
           "isMissing": false,
-          "addedAt": "2026-12-06T00:00:00.000Z"
+          "addedAt": "2026-12-06T00:00:00.000Z",
+          "comicTitle": null,
+          "comicSeries": null,
+          "number": null,
+          "count": null,
+          "volume": null
         },
         {
           "folderPath": "/fixtures/系列A/第2卷",
@@ -123,7 +148,12 @@
           "lastReadAt": null,
           "isFinished": false,
           "isMissing": false,
-          "addedAt": "2026-12-06T00:01:00.000Z"
+          "addedAt": "2026-12-06T00:01:00.000Z",
+          "comicTitle": null,
+          "comicSeries": null,
+          "number": null,
+          "count": null,
+          "volume": null
         },
         {
           "folderPath": "/fixtures/系列A/第10卷",
@@ -141,7 +171,12 @@
           "lastReadAt": null,
           "isFinished": true,
           "isMissing": false,
-          "addedAt": "2026-12-06T00:02:00.000Z"
+          "addedAt": "2026-12-06T00:02:00.000Z",
+          "comicTitle": null,
+          "comicSeries": null,
+          "number": null,
+          "count": null,
+          "volume": null
         }
       ]
     },
@@ -172,7 +207,12 @@
           "lastReadAt": "2026-12-07T08:00:00.000Z",
           "isFinished": true,
           "isMissing": false,
-          "addedAt": "2026-12-06T00:03:00.000Z"
+          "addedAt": "2026-12-06T00:03:00.000Z",
+          "comicTitle": null,
+          "comicSeries": null,
+          "number": null,
+          "count": null,
+          "volume": null
         }
       ]
     }

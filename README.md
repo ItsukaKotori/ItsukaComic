@@ -27,13 +27,14 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 - 左侧主导航：`书架` / `统计` / `临时`，`设置` 固定在底部；设置内按「书库来源 / 备份与恢复 / 页面缓存 / 更新与关于」分类。
 - 书架支持「系列 / 平铺」两种展示：平铺把所有卷按卡片网格直接展示，点击卷直接阅读；平铺下搜索、阅读状态、格式和侧栏计数按卷生效。
 - 卷选择使用 coverflow：拖动或触摸板左右滑动换卷，支持方向键与 Enter。
-- 卷顺序可自定义；「第 N 卷」、续读、封面堆叠和 coverflow 都跟随自定义顺序。
+- 卷显示优先采用 ComicInfo.xml 的 Title、Series 与 Number（缺失 Number 时回退 Volume），Title 与系列名不同时以「· 标题」后缀显示；支持 1.5、2.5、Extra 等特殊卷号。新扫描的卷按有效卷号排序，已有卷顺序与手动拖动顺序保持不变。
+- 卷顺序可自定义；没有 ComicInfo 卷号时按顺序显示为「第 N 卷」，续读、封面堆叠和 coverflow 都跟随当前顺序。
 - 丢失卷显示「已丢失 / 部分缺失」；单卷可重新定位，全部卷丢失的系列可「重新关联系列」。
 - 同一磁盘内改名或移动系列文件夹，会自动保留标签、年份、状态、作者、进度、书签、封面和卷顺序。
 
 ### 查找
 
-- 按系列名、作者、标签和卷名搜索。
+- 按系列名、作者、标签、卷名搜索；也匹配 ComicInfo 的卷标题、卷号、卷数和系列名。
 - 可折叠筛选栏：标签、年份区间、阅读状态（含「有新卷」）、格式、作者、系列状态。
 - 标签多选按 AND（同时满足）；不同筛选组之间 AND；组内阅读/格式/作者/状态选项按 OR。
 - 支持「年份未知」「无标签」「作者未知」，选项旁显示当前结果数量。
@@ -47,7 +48,7 @@ ItsukaComic 不要求导入、转换或重命名你的漫画。一个系列就�
 - 超高页面自动纵向切片，长条漫画和超长扫描页都能正常显示。
 - 页码/滑块跳页（`G`）、按页书签（`B`）、每卷记住阅读模式/方向/缩放。
 - 阅读器顶部点当前卷名或按 `V` 打开右侧卷列表，可随时切卷；切卷沿用当前阅读模式/方向/缩放/主题/字号。
-- 平铺卡片和卷选择器提供「卷信息」按钮，显示 ComicInfo.xml 的 Title、Series、编号、作者/作画、出版社、年份、简介、Genre、Tags、语言、状态、格式等；PDF/EPUB 显示内嵌元数据。
+- 平铺卡片和卷选择器提供「卷信息」按钮，显示 ComicInfo.xml 的 Title、Series、Number、Count、Volume、作者/作画、出版社、年份/月/日、简介、Genre、Tags、语言、状态、格式，以及 ISBN、Imprint、Web、GTIN、Digital、Inker、Colorist、Letterer、CoverArtist、Editor、Translator、AlternateSeries、StoryArc、StoryArcNumber、SeriesGroup、AgeRating、Manga、BlackAndWhite、Characters、Teams、Locations、MainCharacterOrTeam、Notes、ScanInformation 等扩展字段；PDF/EPUB 显示内嵌元数据。
 - 卷首/卷末显示「上一卷 / 下一卷」提示卡，点击或聚焦后按 Enter 才换卷，不自动跳卷；临时查看不显示。
 - 「隐藏此页」（`H`）把当前页移出阅读顺序，双页模式隐藏当前跨页，最后一页不可隐藏；6 秒内可撤销，「隐藏页 N」面板可单页恢复或全部恢复。
 - 隐藏页不计入页数、进度和读完状态，对应书签与封面一并隐藏；仅图片/PDF/纯图片 EPUB 支持，固定版式与文字 EPUB 只有换卷提示。
@@ -138,8 +139,9 @@ Release 由 GitHub Actions 构建：配置 Developer ID 后会签名应用、提
 - 打开系列编辑弹框可修改系列名、作者、年份、连载状态和标签。
 - 手动值优先；扫描/重扫不会覆盖。清空年份或作者即可回退自动值。
 - 标签可切换「使用自动标签」；关闭后手动编辑，保存后以手动标签为准。
-- 卷信息弹窗可「编辑」图片卷的 ComicInfo.xml：标题、系列、编号、总数、卷号、作者/作画、出版社、年份、简介、类型、标签、语言、状态、格式；只写改动过的字段，文件里其它元素和属性原样保留，写入是原子替换。
-- 系列编辑弹窗可「把元数据写入全部卷」：系列名、作者/作画、出版社、年份、类型、标签、语言、状态、格式一次写进该系列全部图片卷，执行前逐卷预览；可选按卷顺序写入编号与总数。
+- 卷信息弹窗可「编辑」图片卷的 ComicInfo.xml（全部 43 个可编辑字段，分基本/出版/制作/系列与篇章/内容五组；PageCount 只读；Genre/Tags 逗号分隔；Manga/BlackAndWhite/Digital/AgeRating 用标准下拉，Month 校验 1–12、Day 校验 1–31）；只写改动过的字段，文件里其它元素、属性、注释和 CDATA 原样保留，写入是原子替换。
+- 系列编辑弹窗可「把元数据写入全部卷」：系列名、作者/作画、出版社、年份/月/日、类型、标签、语言、状态、格式与全部扩展字段一次写进该系列全部图片卷，执行前逐卷预览；标题、编号、总数、卷号、简介仍按卷单独编辑，可选按卷顺序写入编号与总数。
+- 卷信息弹窗的「导入 XML…」可粘贴 ComicInfo.xml 内容或导入本地 .xml 文件：预览「预览差异」（渲染式新旧字段对比）与「原文差异」（逐行 diff，均高亮变化、提示未识别元素），确认后整体创建或替换该卷的 ComicInfo.xml（保留原文件大小写文件名与 UTF-8 BOM 状态；内容忽略 BOM/换行一致时不写盘不重扫）。原文导入只做 XML 结构/编码/大小校验，不做日期/枚举语义校验；现有文件损坏或非 UTF-8 时仍可用合法新内容替换。
 - 写入后书库立即刷新自动作者、年份和标签，不覆盖手动值。PDF/EPUB 卷不参与（内嵌元数据不可写）。
 
 ### 筛选
@@ -203,8 +205,8 @@ Release 由 GitHub Actions 构建：配置 Developer ID 后会签名应用、提
 ### 迁移
 
 - 首次启动会把旧的 `library.json` 自动迁入，原文件改名为 `library.json.migrated-<时间戳>`。
-- 旧 SQLite v1–v8 会自动迁移到 v9；阅读进度、封面、读完状态、书签、卷顺序、隐藏页、标签、系列元数据和设置保留。
-- v1–v5 迁移前会尽力备份为 `library.sqlite.v5.bak`，v6/v7/v8 迁移前分别备份为 `library.sqlite.v6.bak` / `library.sqlite.v7.bak` / `library.sqlite.v8.bak`；备份失败不阻塞迁移。
+- 旧 SQLite v1–v9 会自动迁移到 v10；导入的 ComicInfo 卷级字段会在迁移后由扫描补齐。阅读进度、封面、读完状态、书签、卷顺序、隐藏页、标签、系列元数据和设置保留。
+- v1–v5 迁移前会尽力备份为 `library.sqlite.v5.bak`，v6/v7/v8/v9 迁移前分别备份为 `library.sqlite.v6.bak` / `library.sqlite.v7.bak` / `library.sqlite.v8.bak` / `library.sqlite.v9.bak`；备份失败不阻塞迁移。
 - Electron 的 `localStorage`（阅读偏好、筛选、侧栏状态）会在首次启动时尽力导入 `settings` 表；缺失或损坏时使用默认值。
 - 现有作者按手动值保留；标签、年份等自动元数据在随后扫描中补齐。
 - 同一磁盘内改名/移动系列文件夹会自动跟随；跨磁盘移动后使用「重新关联系列」。
@@ -225,7 +227,7 @@ npm run release:mac # 签名/公证/重命名 dmg（需要时见 scripts/release
 
 ### 架构
 
-Tauri v2（Rust）+ 系统 WebView（WKWebView）承载现有 React 渲染层。Rust 侧负责书库扫描与监听、SQLite v9 与迁移、图片解码/切片/WebP、pdfium PDF 渲染、EPUB 结构解析、临时 CBZ/ZIP 会话、`comic://` 协议鉴权、更新检查/下载/校验与 GitHub Release 发布。没有 Node sidecar；Electron 主进程与 preload 已移除。
+Tauri v2（Rust）+ 系统 WebView（WKWebView）承载现有 React 渲染层。Rust 侧负责书库扫描与监听、SQLite v10 与迁移、图片解码/切片/WebP、pdfium PDF 渲染、EPUB 结构解析、临时 CBZ/ZIP 会话、`comic://` 协议鉴权、更新检查/下载/校验与 GitHub Release 发布。没有 Node sidecar；Electron 主进程与 preload 已移除。
 
 开发辅助环境变量：
 
@@ -242,7 +244,7 @@ CI 在 GitHub Actions 上运行测试、类型检查、构建和 macOS arm64 打
 - 更新为半自动：自动检查；点「下载更新」后，下载、校验和 Finder 定位自动完成，替换应用仍需手动完成，暂不支持自动安装。
 - 未配置 Developer ID 时使用 ad-hoc 签名且不公证；Gatekeeper 可能提示。配置后 CI 会签名并公证。
 - 不支持 CBZ/ZIP 入库、CBR/RAR/7z/TAR 直读、加密压缩包。
-- ComicInfo.xml 只支持 UTF-8；非 UTF-8 或无法解析的文件不会被改写，会提示原因。
+- ComicInfo.xml 只支持 UTF-8；字段编辑不会改写无法解析或非 UTF-8 的文件。原文导入可整体替换损坏文件，但只做结构/编码/大小校验，不校验 Year、Month、Day 或枚举值的语义。
 - PDF 文本选择、搜索、OCR 暂不支持。
 - EPUB 批注、高亮、全文搜索、词典、朗读暂不支持。
 - 暂无云同步、移动端、账号体系。

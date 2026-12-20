@@ -16,7 +16,8 @@ import {
   seriesReadCount,
   seriesHasIssue,
   isNewVolume,
-  newVolumeCount
+  newVolumeCount,
+  seriesMatchesQuery
 } from '@shared/seriesView'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -36,6 +37,11 @@ function volume(
     seriesPath,
     title: name,
     customTitle: null,
+    comicTitle: null,
+    comicSeries: null,
+    number: null,
+    count: null,
+    volume: null,
     author: '',
     kind: 'images',
     epubMode: null,
@@ -416,4 +422,13 @@ describe('new volumes', () => {
     } as SeriesSummary
     expect(newVolumeCount(after)).toBe(0)
   })
+})
+
+
+it('matches imported volume fields through series query', () => {
+  const entry = series('/lib/special', '作品', [
+    volume('/lib/special', 'Vol 1', { number: '1.5', comicTitle: '后日谈' })
+  ])
+  expect(seriesMatchesQuery(entry, '1.5')).toBe(true)
+  expect(seriesMatchesQuery(entry, '后日谈')).toBe(true)
 })

@@ -13,7 +13,7 @@ import { cn } from '../lib/cn'
 
 const FLOW_DURATION = 240
 
-function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
+function FlowCover({ volume, index, seriesTitle }: { volume: ComicSummary; index: number; seriesTitle?: string }) {
   const cover = useImageFallback(volume.coverPath, { width: 480 })
 
   return (
@@ -21,7 +21,7 @@ function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
       {cover.src && !cover.failed ? (
         <img
           src={cover.src}
-          alt={`${volumeDisplayTitle(volume, index)}封面`}
+          alt={`${volumeDisplayTitle(volume, index, seriesTitle)}封面`}
           loading="lazy"
           draggable={false}
           onError={cover.onError}
@@ -33,7 +33,7 @@ function FlowCover({ volume, index }: { volume: ComicSummary; index: number }) {
         </div>
       )}
       <span className="absolute bottom-1.5 left-2 z-10 font-mono text-[9px] tracking-[.08em] text-paper/80 [text-shadow:0_1px_4px_rgba(0,0,0,.45)]">
-        {volumeDisplayTitle(volume, index)}
+        {volumeDisplayTitle(volume, index, seriesTitle)}
       </span>
       {volume.issue && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-reader/45">
@@ -57,12 +57,14 @@ export function Coverflow({
   volumes,
   initialIndex,
   onOpen,
-  onSelect
+  onSelect,
+  seriesTitle
 }: {
   volumes: ComicSummary[]
   initialIndex: number
   onOpen(index: number): void
   onSelect?(index: number): void
+  seriesTitle?: string
 }) {
   const flowRef = useRef<HTMLDivElement>(null)
   const animRef = useRef(0)
@@ -244,7 +246,7 @@ export function Coverflow({
                       'shadow-[0_32px_48px_-26px_rgba(33,28,23,.82),0_0_0_1px_rgba(159,79,72,.48)]'
                   )}
                 >
-                  <FlowCover volume={volume} index={index} />
+                  <FlowCover volume={volume} index={index} seriesTitle={seriesTitle} />
                 </div>
               </div>
             )

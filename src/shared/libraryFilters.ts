@@ -1,5 +1,5 @@
 import type { ComicKind, SeriesSummary } from './types'
-import { seriesDisplayAuthor, seriesDisplayTitle } from './comicMeta'
+import { seriesDisplayAuthor, seriesDisplayTitle, volumeSearchTexts } from './comicMeta'
 import { naturalCompare } from './naturalSort'
 import {
   continueTarget,
@@ -177,10 +177,11 @@ export function matchesSeriesQueryMeta(series: SeriesSummary, query: string): bo
 
 function matchesQuery(series: SeriesSummary, query: string): boolean {
   if (matchesSeriesQueryMeta(series, query)) return true
-  return series.volumes.some(volume => {
+  return series.volumes.some((volume, index) => {
     if (volume.title.toLowerCase().includes(query)) return true
-    const custom = volume.customTitle?.trim().toLowerCase() ?? ''
-    return custom.length > 0 && custom.includes(query)
+    return volumeSearchTexts(volume, index, seriesDisplayTitle(series)).some(text =>
+      text.includes(query)
+    )
   })
 }
 

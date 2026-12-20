@@ -58,6 +58,47 @@ describe('volumeDisplayTitle', () => {
     expect(volumeDisplayTitle({ customTitle: null }, 0)).toBe('第 1 卷')
     expect(volumeDisplayTitle({}, 6)).toBe('第 7 卷')
   })
+
+  const cases: Array<[string, Parameters<typeof volumeDisplayTitle>, string]> = [
+    [
+      'numeric number with matching Title and Series',
+      [{ number: '1', volume: '1', comicTitle: '作品', comicSeries: '作品' }, 0, '作品'],
+      '第 1 卷'
+    ],
+    [
+      'fractional number keeps raw text and appends title',
+      [{ number: '1.5', comicTitle: '番外', comicSeries: '作品' }, 1, '作品'],
+      '第 1.5 卷 · 番外'
+    ],
+    [
+      'special number renders raw and appends title',
+      [{ number: 'Extra', comicTitle: '后日谈', comicSeries: '作品' }, 3, '作品'],
+      'Extra · 后日谈'
+    ],
+    ['special number without title', [{ number: 'Extra' }, 3], 'Extra'],
+    ['no number falls back to position', [{}, 2], '第 3 卷'],
+    ['volume is fallback when number is blank', [{ number: '  ', volume: '2.5' }, 0], '第 2.5 卷'],
+    ['leading zeros are preserved', [{ number: '01' }, 0], '第 01 卷'],
+    [
+      'title equal to comicSeries is not appended even if series folder differs',
+      [{ number: '1', comicTitle: ' 作品 ', comicSeries: '作品' }, 0, '系列文件夹'],
+      '第 1 卷'
+    ],
+    [
+      'title equal to series display title is not appended',
+      [{ number: '1', comicTitle: 'Series', comicSeries: '其他' }, 0, 'series'],
+      '第 1 卷'
+    ],
+    [
+      'customTitle overrides number and title suffix',
+      [{ customTitle: ' 特别篇 ', number: '1.5', comicTitle: '番外' }, 0],
+      '特别篇'
+    ]
+  ]
+
+  it.each(cases)('%s', (_name, args, expected) => {
+    expect(volumeDisplayTitle(...args)).toBe(expected)
+  })
 })
 
 

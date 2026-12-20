@@ -192,7 +192,7 @@ function ContinueCard({
 
   const percent = Math.round(target.volume.progress * 100)
   const title = seriesDisplayTitle(series)
-  const volume = volumeDisplayTitle(target.volume, target.index)
+  const volume = volumeDisplayTitle(target.volume, target.index, title)
   const author = seriesDisplayAuthor(series)
   const flowEpub =
     target.volume.kind === 'epub' && target.volume.epubMode !== 'images'
@@ -818,7 +818,7 @@ export function LibraryView(props: {
                     添加第一个系列文件夹
                   </Button>
                   <div className="mt-3.5 text-[10px] text-muted">
-                    卷会按名称自然排序，之后可自定义顺序
+                    新卷按 ComicInfo 卷号排序，之后可自定义顺序
                   </div>
                 </div>
               </div>

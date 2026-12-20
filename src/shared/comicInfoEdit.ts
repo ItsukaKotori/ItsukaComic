@@ -5,69 +5,24 @@ import type {
   ComicInfoWritePreview,
   ComicInfoWriteReport
 } from './types'
+import {
+  COMIC_INFO_EDIT_FIELDS,
+  COMIC_INFO_FIELD_LABELS,
+  COMIC_INFO_FIELDS,
+  COMIC_INFO_STATUS_OPTIONS,
+  EMPTY_COMIC_INFO_FORM,
+  comicInfoFieldLabel,
+  comicInfoFormValues,
+  type ComicInfoFormValues
+} from './comicInfoFields'
 
-/** 单卷编辑表单：文件里的原始文本值。 */
-export interface ComicInfoFormValues {
-  title: string
-  series: string
-  number: string
-  count: string
-  volume: string
-  writer: string
-  penciller: string
-  publisher: string
-  year: string
-  summary: string
-  genre: string
-  tags: string
-  language: string
-  status: string
-  format: string
+export {
+  COMIC_INFO_FIELD_LABELS,
+  COMIC_INFO_STATUS_OPTIONS,
+  EMPTY_COMIC_INFO_FORM,
+  type ComicInfoFormValues
 }
-
-export const EMPTY_COMIC_INFO_FORM: ComicInfoFormValues = {
-  title: '',
-  series: '',
-  number: '',
-  count: '',
-  volume: '',
-  writer: '',
-  penciller: '',
-  publisher: '',
-  year: '',
-  summary: '',
-  genre: '',
-  tags: '',
-  language: '',
-  status: '',
-  format: ''
-}
-
-export const COMIC_INFO_FIELD_LABELS: Record<string, string> = {
-  title: '标题',
-  series: '系列',
-  number: '编号',
-  count: '总数',
-  volume: '卷号',
-  writer: '作者',
-  penciller: '作画',
-  publisher: '出版社',
-  year: '年份',
-  summary: '简介',
-  genres: '类型',
-  tags: '标签',
-  language: '语言',
-  status: '状态',
-  format: '格式'
-}
-
-export const COMIC_INFO_STATUS_OPTIONS = [
-  'Unknown',
-  'Ongoing',
-  'Completed',
-  'Hiatus',
-  'Cancelled'
-] as const
+export { comicInfoFieldLabel, comicInfoFormValues }
 
 const YEAR_MIN = 1900
 const YEAR_MAX = 2100
@@ -91,6 +46,28 @@ export function yearError(text: string): string | null {
   return null
 }
 
+export function monthError(text: string): string | null {
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return null
+  if (!/^\d+$/.test(trimmed)) return '月份需在 1–12 之间'
+  const month = Number(trimmed)
+  if (month < 1 || month > 12) return '月份需在 1–12 之间'
+  return null
+}
+
+export function dayError(text: string): string | null {
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return null
+  if (!/^\d+$/.test(trimmed)) return '日期需在 1–31 之间'
+  const day = Number(trimmed)
+  if (day < 1 || day > 31) return '日期需在 1–31 之间'
+  return null
+}
+
+export function comicInfoValidationError(values: ComicInfoFormValues): string | null {
+  return yearError(values.year) ?? monthError(values.month) ?? dayError(values.day)
+}
+
 function textPatch(
   initial: string,
   current: string
@@ -109,54 +86,40 @@ export function buildComicInfoPatch(
   initial: ComicInfoFormValues,
   current: ComicInfoFormValues
 ): ComicInfoPatch {
-  return {
-    title: textPatch(initial.title, current.title),
-    series: textPatch(initial.series, current.series),
-    number: textPatch(initial.number, current.number),
-    count: textPatch(initial.count, current.count),
-    volume: textPatch(initial.volume, current.volume),
-    writer: textPatch(initial.writer, current.writer),
-    penciller: textPatch(initial.penciller, current.penciller),
-    publisher: textPatch(initial.publisher, current.publisher),
-    year: textPatch(initial.year, current.year),
-    summary: textPatch(initial.summary, current.summary),
-    genres: listPatch(initial.genre, current.genre),
-    tags: listPatch(initial.tags, current.tags),
-    language: textPatch(initial.language, current.language),
-    status: textPatch(initial.status, current.status),
-    format: textPatch(initial.format, current.format)
+  const patch: Record<string, string | string[] | null> = {}
+  for (const field of COMIC_INFO_EDIT_FIELDS) {
+    const key = field.key as keyof ComicInfoFormValues
+    const output = field.changeKey ?? field.key
+    patch[output] =
+      field.control === 'list'
+        ? listPatch(initial[key] ?? '', current[key] ?? '')
+        : textPatch(initial[key] ?? '', current[key] ?? '')
   }
+  return patch as unknown as ComicInfoPatch
 }
 
 /** 批量写入：只发送非空输入，每卷字段（标题/编号/总数/卷号/简介）保持不变。 */
 export function buildBatchComicInfoPatch(
   values: Partial<ComicInfoFormValues>
 ): ComicInfoPatch {
-  const text = (value: string | undefined): string | null => {
-    const trimmed = (value ?? '').trim()
-    return trimmed.length === 0 ? null : trimmed
+  const patch: Record<string, string | string[] | null> = {}
+  for (const field of COMIC_INFO_FIELDS) {
+    if ('readOnly' in field && field.readOnly) continue
+    const key = field.key as keyof ComicInfoFormValues
+    const output = 'changeKey' in field && field.changeKey ? field.changeKey : field.key
+    if ('singleOnly' in field && field.singleOnly) {
+      patch[output] = null
+      continue
+    }
+    if (field.control === 'list') {
+      const items = splitList(values[key] ?? '')
+      patch[output] = items.length === 0 ? null : items
+    } else {
+      const trimmed = (values[key] ?? '').trim()
+      patch[output] = trimmed.length === 0 ? null : trimmed
+    }
   }
-  const list = (value: string | undefined): string[] | null => {
-    const items = splitList(value ?? '')
-    return items.length === 0 ? null : items
-  }
-  return {
-    title: null,
-    series: text(values.series),
-    number: null,
-    count: null,
-    volume: null,
-    writer: text(values.writer),
-    penciller: text(values.penciller),
-    publisher: text(values.publisher),
-    year: text(values.year),
-    summary: null,
-    genres: list(values.genre),
-    tags: list(values.tags),
-    language: text(values.language),
-    status: text(values.status),
-    format: text(values.format)
-  }
+  return patch as unknown as ComicInfoPatch
 }
 
 export function patchIsEmpty(patch: ComicInfoPatch): boolean {
@@ -169,6 +132,10 @@ export function writeErrorText(code: ComicInfoWriteError | string): string {
       return '字段值不合法'
     case 'invalid-year':
       return '年份需在 1900–2100 之间'
+    case 'invalid-month':
+      return '月份需在 1–12 之间'
+    case 'invalid-day':
+      return '日期需在 1–31 之间'
     case 'invalid-character':
       return '包含 XML 不允许的控制字符'
     case 'malformed-xml':

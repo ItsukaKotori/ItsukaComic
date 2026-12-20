@@ -10,7 +10,7 @@ use crate::library::collation::compare_paths;
 use crate::library::natural_sort::natural_compare;
 use crate::paths::resolve_path;
 use crate::scanner::document::inspect_document;
-use crate::scanner::metadata::{VolumeMetadata, apply_folder_year, read_comic_info_metadata};
+use crate::scanner::metadata::{ComicInfo, VolumeMetadata, apply_folder_year, read_comic_info};
 
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[".webp", ".jpg", ".jpeg", ".png", ".gif"];
 pub const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &[".pdf", ".epub"];
@@ -28,6 +28,14 @@ pub struct ScannedComic {
     pub cover_path: Option<String>,
     pub issue: Option<String>,
     pub metadata: VolumeMetadata,
+    pub comic_title: Option<String>,
+    pub comic_series: Option<String>,
+    #[serde(rename = "number")]
+    pub comic_number: Option<String>,
+    #[serde(rename = "count")]
+    pub comic_count: Option<String>,
+    #[serde(rename = "volume")]
+    pub comic_volume: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -241,7 +249,14 @@ pub(crate) fn comic_for_dir(
     });
 
     let title = path_basename(dir);
-    let metadata = apply_folder_year(read_comic_info_metadata(dir).unwrap_or_default(), &title);
+    let comic_info: Option<ComicInfo> = read_comic_info(dir);
+    let metadata = apply_folder_year(
+        comic_info
+            .as_ref()
+            .map(|info| info.metadata.clone())
+            .unwrap_or_default(),
+        &title,
+    );
     let cover_path = images
         .first()
         .map(|path| path.to_string_lossy().into_owned());
@@ -258,6 +273,11 @@ pub(crate) fn comic_for_dir(
         cover_path,
         issue: None,
         metadata,
+        comic_title: comic_info.as_ref().and_then(|info| info.title.clone()),
+        comic_series: comic_info.as_ref().and_then(|info| info.series.clone()),
+        comic_number: comic_info.as_ref().and_then(|info| info.number.clone()),
+        comic_count: comic_info.as_ref().and_then(|info| info.count.clone()),
+        comic_volume: comic_info.as_ref().and_then(|info| info.volume.clone()),
     }
 }
 
@@ -274,6 +294,11 @@ pub(crate) fn doc_comic_for_file(file_path: &Path) -> ScannedComic {
         cover_path: scan.cover_path,
         issue: scan.issue,
         metadata: scan.metadata,
+        comic_title: None,
+        comic_series: None,
+        comic_number: None,
+        comic_count: None,
+        comic_volume: None,
     }
 }
 

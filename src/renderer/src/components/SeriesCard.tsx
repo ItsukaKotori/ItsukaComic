@@ -95,7 +95,7 @@ export function SeriesCard({
   const title = seriesDisplayTitle(series)
   const author = seriesDisplayAuthor(series)
   const percent = target ? Math.round(target.volume.progress * 100) : 0
-  const targetLabel = target ? volumeDisplayTitle(target.volume, target.index) : ''
+  const targetLabel = target ? volumeDisplayTitle(target.volume, target.index, title) : ''
   const stack = series.volumes.slice(0, 3)
 
   let primaryLabel = missing ? '全部卷已丢失' : '暂无可用卷'
@@ -160,7 +160,7 @@ export function SeriesCard({
         onClick={() => target && onOpenVolume(target.volume.folderPath)}
         aria-label={
           target
-            ? `打开《${title}》${volumeDisplayTitle(target.volume, target.index)}`
+            ? `打开《${title}》${volumeDisplayTitle(target.volume, target.index, title)}`
             : `《${title}》${missing ? '的卷已丢失' : '暂无可用卷'}`
         }
         className={cn(

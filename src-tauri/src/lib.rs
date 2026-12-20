@@ -212,6 +212,9 @@ fn run_app(state: AppState) {
             commands::comic_info::write_comic_info,
             commands::comic_info::preview_series_comic_info,
             commands::comic_info::write_series_comic_info,
+            commands::comic_info::preview_comic_info_import,
+            commands::comic_info::pick_comic_info_file,
+            commands::comic_info::import_comic_info,
             commands::volumes::get_volume_info,
             commands::volumes::preview_volume_renames_command,
             commands::volumes::apply_volume_renames_command

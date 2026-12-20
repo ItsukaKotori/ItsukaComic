@@ -5,11 +5,11 @@ import type { ComicInfoWritePreview, ComicInfoWriteReport } from '@shared/types'
 import {
   EMPTY_COMIC_INFO_FORM,
   buildBatchComicInfoPatch,
+  comicInfoValidationError,
   formatChange,
   patchIsEmpty,
   previewErrorText,
   writeErrorText,
-  yearError,
   type ComicInfoFormValues
 } from '@shared/comicInfoEdit'
 import { api } from '../api'
@@ -35,7 +35,7 @@ export function ComicInfoBatchDialog(props: {
   const writable = previews.filter(row => row.status === 'write').length
 
   async function loadPreview(): Promise<void> {
-    const message = yearError(form.year)
+    const message = comicInfoValidationError(form)
     if (message) {
       setError(message)
       return
@@ -96,7 +96,7 @@ export function ComicInfoBatchDialog(props: {
               </Dialog.Title>
               <Dialog.Description className="mt-2 text-[11px] leading-5 text-muted">
                 {step === 'form'
-                  ? '留空的字段保持各卷原值；标题、编号、总数、卷号、简介仍按卷单独编辑。'
+                  ? '留空的字段保持各卷原值；标题、编号、总数、卷号、简介仍按卷单独编辑；月份 1–12、日期 1–31。'
                   : step === 'preview'
                     ? '确认每卷要写入的字段；有错误的卷不会写入。'
                     : '写入完成，书库会自动刷新自动作者、年份和标签。'}

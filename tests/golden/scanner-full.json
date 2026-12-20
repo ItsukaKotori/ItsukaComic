@@ -16,7 +16,12 @@
       "year": null,
       "author": "",
       "tags": []
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第1卷",
@@ -40,7 +45,12 @@
         "热血",
         "校园"
       ]
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第2卷.pdf",
@@ -64,7 +74,12 @@
         "科幻",
         "悬疑"
       ]
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第3卷.epub",
@@ -86,7 +101,12 @@
         "漫画",
         "日常"
       ]
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第4卷.epub",
@@ -104,7 +124,12 @@
       "tags": [
         "画集"
       ]
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第5卷.epub",
@@ -123,7 +148,12 @@
         "轻小说",
         "幻想"
       ]
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第6卷.pdf",
@@ -139,7 +169,12 @@
       "year": null,
       "author": "",
       "tags": []
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第7卷.epub",
@@ -155,7 +190,12 @@
       "year": null,
       "author": "",
       "tags": []
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列A/第8卷.pdf",
@@ -179,7 +219,12 @@
         "星际",
         "探索"
       ]
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列B/第10卷",
@@ -197,7 +242,12 @@
       "year": null,
       "author": "",
       "tags": []
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   },
   {
     "folderPath": "<fixture>/系列B/第2卷",
@@ -215,6 +265,11 @@
       "year": null,
       "author": "",
       "tags": []
-    }
+    },
+    "comicTitle": null,
+    "comicSeries": null,
+    "number": null,
+    "count": null,
+    "volume": null
   }
 ]

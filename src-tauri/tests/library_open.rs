@@ -1,4 +1,4 @@
-//! `open_library` / `init_schema`:v9 建库、v7→v8→v9、损坏文件隔离、新版本拒开、pragma。
+//! `open_library` / `init_schema`:v10 建库、v7→v8→v9→v10、损坏文件隔离、新版本拒开、pragma。
 
 mod common;
 
@@ -58,16 +58,16 @@ fn entries(root: &Path) -> Vec<String> {
 }
 
 #[test]
-fn fresh_database_creates_v9_schema() {
+fn fresh_database_creates_v10_schema() {
     let root = TempDir::new().unwrap();
     // 父目录还不存在:open_library 负责建出来
     let data_dir = root.path().join("data");
 
-    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(SCHEMA_VERSION, 10);
     let conn = open(&data_dir);
 
     assert!(common::library_path(&data_dir).is_file());
-    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    assert_eq!(pragma_int(&conn, "user_version"), 10);
     assert!(table_exists(&conn, "settings"));
     assert!(table_exists(&conn, "reading_sessions"));
     assert!(table_exists(&conn, "watched_folders"));
@@ -135,7 +135,7 @@ fn v7_database_gains_settings_and_keeps_data() {
 
     assert!(table_exists(&conn, "settings"));
     assert!(table_exists(&conn, "reading_sessions"));
-    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    assert_eq!(pragma_int(&conn, "user_version"), 10);
     let comic = conn
         .query_row(
             "SELECT series_path, title FROM comics WHERE folder_path = ?1",
@@ -151,10 +151,10 @@ fn v7_database_gains_settings_and_keeps_data() {
     );
     assert_eq!(titles, ["系列A"]);
 
-    // 已是 v9 的库再打开一次是空操作
+    // 已是 v10 的库再打开一次是空操作
     drop(conn);
     let conn = open(root.path());
-    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    assert_eq!(pragma_int(&conn, "user_version"), 10);
     let folder_paths = first_column(&conn, "SELECT folder_path FROM comics", []);
     assert_eq!(folder_paths, ["/lib/系列A/第1卷"]);
 }
@@ -194,7 +194,7 @@ fn v8_database_gains_reading_sessions_and_keeps_data() {
     let conn = open(root.path());
 
     assert!(table_exists(&conn, "reading_sessions"));
-    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    assert_eq!(pragma_int(&conn, "user_version"), 10);
     let view = first_column(
         &conn,
         "SELECT value FROM settings WHERE key = 'itsuka.library-view'",
@@ -257,7 +257,7 @@ fn quarantines_corrupt_database_and_reopens() {
 
     // 新库是一个真正可用的空库
     assert!(fs::read(&path).unwrap().starts_with(b"SQLite format 3\0"));
-    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    assert_eq!(pragma_int(&conn, "user_version"), 10);
     assert!(table_exists(&conn, "watched_folders"));
     conn.execute("INSERT INTO watched_folders (path) VALUES ('/lib')", [])
         .unwrap();
@@ -319,7 +319,7 @@ fn quarantines_database_with_valid_header_and_corrupt_schema_page() {
         "corrupt database bytes must be preserved in quarantine"
     );
 
-    assert_eq!(pragma_int(&conn, "user_version"), 9);
+    assert_eq!(pragma_int(&conn, "user_version"), 10);
     assert!(table_exists(&conn, "settings"));
     assert!(table_exists(&conn, "watched_folders"));
     conn.execute("INSERT INTO watched_folders (path) VALUES ('/lib')", [])
@@ -334,21 +334,21 @@ fn rejects_newer_schema_without_touching_data() {
         // 模拟更新版本写出的库:没有我们认识的 settings 表
         let conn = open(root.path());
         conn.execute_batch("DROP TABLE settings").unwrap();
-        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute("INSERT INTO watched_folders (path) VALUES ('/marker')", [])
             .unwrap();
     }
 
     let error = open_library(&path, &common::legacy_json_path(root.path())).unwrap_err();
 
-    assert!(matches!(error, LibraryError::UnsupportedVersion(10)));
+    assert!(matches!(error, LibraryError::UnsupportedVersion(11)));
     assert_eq!(
         error.to_string(),
-        "unsupported database version 10：书库由更新版本的 ItsukaComic 创建，请升级应用后再打开"
+        "unsupported database version 11：书库由更新版本的 ItsukaComic 创建，请升级应用后再打开"
     );
 
     let check = Connection::open(&path).unwrap();
-    assert_eq!(pragma_int(&check, "user_version"), 10);
+    assert_eq!(pragma_int(&check, "user_version"), 11);
     assert!(!table_exists(&check, "settings"));
     let folders = first_column(&check, "SELECT path FROM watched_folders", []);
     assert_eq!(folders, ["/marker"]);

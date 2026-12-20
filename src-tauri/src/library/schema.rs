@@ -1,4 +1,4 @@
-//! 书库 schema 的 DDL。v8 = Electron 的 v7 + `settings`;v9 = v8 + `reading_sessions`。
+//! 书库 schema 的 DDL。v8 = Electron 的 v7 + `settings`;v9 = v8 + `reading_sessions`;v10 = v9 + ComicInfo 卷级列。
 //!
 //! 语句照抄 `src/main/libraryStore.ts` 的 `createSchema` 和
 //! `src/main/hiddenPagesStore.ts` 的 `HIDDEN_PAGES_DDL`,只把缩进改成了这里的风格;
@@ -7,7 +7,7 @@
 use rusqlite::Connection;
 
 /// 书库的 schema 版本,写在 `PRAGMA user_version` 里。
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// v7 里 `hidden_pages` 之前的全部表与索引。
 const V7_SCHEMA_DDL: &str = r#"
@@ -48,7 +48,12 @@ CREATE TABLE IF NOT EXISTS comics (
   added_at TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0,
   year_auto INTEGER,
-  author_auto TEXT NOT NULL DEFAULT ''
+  author_auto TEXT NOT NULL DEFAULT '',
+  comic_title TEXT,
+  comic_series TEXT,
+  comic_number TEXT,
+  comic_count TEXT,
+  comic_volume TEXT
 );
 CREATE TABLE IF NOT EXISTS comic_pages (
   folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
@@ -130,7 +135,16 @@ CREATE TABLE IF NOT EXISTS reading_sessions (
 CREATE INDEX IF NOT EXISTS idx_reading_sessions_started ON reading_sessions(started_at);
 "#;
 
-/// 建出完整的 v9 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
+/// v10 新增的 ComicInfo 卷级列；v9→v10 用 ALTER TABLE 追加，全新库已在 V7_SCHEMA_DDL 里带列。
+pub const COMIC_INFO_COLUMNS_DDL: &str = r#"
+ALTER TABLE comics ADD COLUMN comic_title TEXT;
+ALTER TABLE comics ADD COLUMN comic_series TEXT;
+ALTER TABLE comics ADD COLUMN comic_number TEXT;
+ALTER TABLE comics ADD COLUMN comic_count TEXT;
+ALTER TABLE comics ADD COLUMN comic_volume TEXT;
+"#;
+
+/// 建出完整的 v10 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
 pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
         "{V7_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}{READING_SESSIONS_DDL}"

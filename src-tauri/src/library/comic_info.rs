@@ -52,6 +52,8 @@ pub fn error_message(error: ComicInfoWriteError) -> String {
     match error {
         ComicInfoWriteError::InvalidValue => "字段值不合法".to_string(),
         ComicInfoWriteError::InvalidYear => "年份需在 1900–2100 之间".to_string(),
+        ComicInfoWriteError::InvalidMonth => "月份需在 1–12 之间".to_string(),
+        ComicInfoWriteError::InvalidDay => "日期需在 1–31 之间".to_string(),
         ComicInfoWriteError::InvalidCharacter => "包含 XML 不允许的控制字符".to_string(),
         ComicInfoWriteError::MalformedXml => "ComicInfo.xml 无法解析，未写入".to_string(),
         ComicInfoWriteError::UnsupportedEncoding => "ComicInfo.xml 不是 UTF-8，未写入".to_string(),
@@ -96,7 +98,7 @@ fn join(values: &[String]) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-fn current_value(info: Option<&ComicInfo>, tag: &str) -> Option<String> {
+pub(crate) fn current_value(info: Option<&ComicInfo>, tag: &str) -> Option<String> {
     let info = info?;
     match tag {
         "Title" => info.title.clone(),
@@ -114,15 +116,73 @@ fn current_value(info: Option<&ComicInfo>, tag: &str) -> Option<String> {
         "LanguageISO" => info.language.clone(),
         "Status" => info.status.clone(),
         "Format" => info.format.clone(),
+        "PageCount" => info.page_count.clone(),
+        "Month" => info.month.clone(),
+        "Day" => info.day.clone(),
+        "Imprint" => info.imprint.clone(),
+        "Web" => info.web.clone(),
+        "GTIN" => info.gtin.clone(),
+        "ISBN" => info.isbn.clone(),
+        "Digital" => info.digital.clone(),
+        "AlternateSeries" => info.alternate_series.clone(),
+        "AlternateNumber" => info.alternate_number.clone(),
+        "AlternateCount" => info.alternate_count.clone(),
+        "StoryArc" => info.story_arc.clone(),
+        "StoryArcNumber" => info.story_arc_number.clone(),
+        "SeriesGroup" => info.series_group.clone(),
+        "Inker" => info.inker.clone(),
+        "Colorist" => info.colorist.clone(),
+        "Letterer" => info.letterer.clone(),
+        "CoverArtist" => info.cover_artist.clone(),
+        "Editor" => info.editor.clone(),
+        "Translator" => info.translator.clone(),
+        "AgeRating" => info.age_rating.clone(),
+        "Manga" => info.manga.clone(),
+        "BlackAndWhite" => info.black_and_white.clone(),
+        "Characters" => info.characters.clone(),
+        "Teams" => info.teams.clone(),
+        "Locations" => info.locations.clone(),
+        "MainCharacterOrTeam" => info.main_character_or_team.clone(),
+        "Notes" => info.notes.clone(),
+        "ScanInformation" => info.scan_information.clone(),
         _ => None,
     }
 }
 
-fn change_field(tag: &str) -> String {
+pub(crate) fn change_field(tag: &str) -> String {
     match tag {
         "LanguageISO" => "language".to_string(),
         "Genre" => "genres".to_string(),
         "Tags" => "tags".to_string(),
+        "Month" => "month".to_string(),
+        "Day" => "day".to_string(),
+        "Imprint" => "imprint".to_string(),
+        "Web" => "web".to_string(),
+        "GTIN" => "gtin".to_string(),
+        "ISBN" => "isbn".to_string(),
+        "Digital" => "digital".to_string(),
+        "AlternateSeries" => "alternateSeries".to_string(),
+        "AlternateNumber" => "alternateNumber".to_string(),
+        "AlternateCount" => "alternateCount".to_string(),
+        "StoryArc" => "storyArc".to_string(),
+        "StoryArcNumber" => "storyArcNumber".to_string(),
+        "SeriesGroup" => "seriesGroup".to_string(),
+        "Inker" => "inker".to_string(),
+        "Colorist" => "colorist".to_string(),
+        "Letterer" => "letterer".to_string(),
+        "CoverArtist" => "coverArtist".to_string(),
+        "Editor" => "editor".to_string(),
+        "Translator" => "translator".to_string(),
+        "AgeRating" => "ageRating".to_string(),
+        "Manga" => "manga".to_string(),
+        "BlackAndWhite" => "blackAndWhite".to_string(),
+        "Characters" => "characters".to_string(),
+        "Teams" => "teams".to_string(),
+        "Locations" => "locations".to_string(),
+        "MainCharacterOrTeam" => "mainCharacterOrTeam".to_string(),
+        "Notes" => "notes".to_string(),
+        "ScanInformation" => "scanInformation".to_string(),
+        "PageCount" => "pageCount".to_string(),
         other => other.to_lowercase(),
     }
 }
@@ -266,6 +326,8 @@ pub fn error_code(error: ComicInfoWriteError) -> &'static str {
     match error {
         ComicInfoWriteError::InvalidValue => "invalid-value",
         ComicInfoWriteError::InvalidYear => "invalid-year",
+        ComicInfoWriteError::InvalidMonth => "invalid-month",
+        ComicInfoWriteError::InvalidDay => "invalid-day",
         ComicInfoWriteError::InvalidCharacter => "invalid-character",
         ComicInfoWriteError::MalformedXml => "malformed-xml",
         ComicInfoWriteError::UnsupportedEncoding => "unsupported-encoding",

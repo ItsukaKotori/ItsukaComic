@@ -888,3 +888,121 @@ fn focus_triggers_background_refresh() {
     .expect("failed root should be re-watched on focus and deliver live events");
     assert_eq!(watched.comics.len(), 2);
 }
+
+#[test]
+fn import_comic_info_serializes_on_worker_and_refreshes_volume_fields() {
+    let root = TempDir::new().unwrap();
+    let library_root = root.path().join("library");
+    let folder = make_comic_dir(
+        &library_root.join("Series"),
+        "Vol 1",
+        &["001.webp", "002.webp"],
+    );
+    let service = LibraryService::new(open_temp_library(root.path()));
+    service
+        .add_watched_folder(library_root)
+        .expect("add watched root");
+    let emitted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&emitted);
+    service.set_on_change(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let xml = "<ComicInfo><Title>番外</Title><Series>作品</Series><Number>1.5</Number><Writer>新作者</Writer><Year>2020</Year><Month>3</Month></ComicInfo>";
+    let report = service
+        .import_comic_info(path_str(&folder), xml.to_string())
+        .expect("import create");
+    assert_eq!(
+        report.status,
+        itsuka_comic_lib::library::ComicInfoImportResultStatus::Created
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("ComicInfo.xml")).unwrap(),
+        xml
+    );
+    let snapshot = service.snapshot().expect("snapshot after create");
+    let volume = snapshot
+        .comics
+        .iter()
+        .find(|v| v.folder_path == path_str(&folder))
+        .expect("volume");
+    assert_eq!(volume.comic_title.as_deref(), Some("番外"));
+    assert_eq!(volume.comic_series.as_deref(), Some("作品"));
+    assert_eq!(volume.number.as_deref(), Some("1.5"));
+    assert_eq!(volume.volume, None);
+    let (author_auto, year_auto): (String, Option<i64>) = service
+        .lock()
+        .query_row(
+            "SELECT author_auto, year_auto FROM comics WHERE folder_path = ?1",
+            [path_str(&folder)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(author_auto, "新作者");
+    assert_eq!(year_auto, Some(2020));
+    assert_eq!(emitted.load(Ordering::SeqCst), 1);
+
+    // 整体替换：旧字段消失，新值写入，并触发刷新与推送
+    let replacement =
+        "<ComicInfo><Title>后日谈</Title><Number>Extra</Number><Year>2021</Year></ComicInfo>";
+    let report = service
+        .import_comic_info(path_str(&folder), replacement.to_string())
+        .expect("import replace");
+    assert_eq!(
+        report.status,
+        itsuka_comic_lib::library::ComicInfoImportResultStatus::Replaced
+    );
+    let snapshot = service.snapshot().expect("snapshot after replace");
+    let volume = snapshot
+        .comics
+        .iter()
+        .find(|v| v.folder_path == path_str(&folder))
+        .expect("volume");
+    assert_eq!(volume.comic_title.as_deref(), Some("后日谈"));
+    assert_eq!(volume.comic_series, None);
+    assert_eq!(volume.number.as_deref(), Some("Extra"));
+    assert_eq!(emitted.load(Ordering::SeqCst), 2);
+
+    // 仅换行/BOM 不同 → 不写盘、不推送
+    let before = fs::read(folder.join("ComicInfo.xml")).unwrap();
+    let same_crlf = replacement.replace("><", ">\r\n<");
+    let report = service
+        .import_comic_info(path_str(&folder), same_crlf)
+        .expect("import unchanged");
+    assert_eq!(
+        report.status,
+        itsuka_comic_lib::library::ComicInfoImportResultStatus::Unchanged
+    );
+    assert_eq!(fs::read(folder.join("ComicInfo.xml")).unwrap(), before);
+    assert_eq!(emitted.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn import_comic_info_rejects_non_image_volume() {
+    let root = TempDir::new().unwrap();
+    let library_root = root.path().join("library");
+    let series = library_root.join("Series");
+    make_comic_dir(&series, "Vol 1", &["001.webp"]);
+    fs::create_dir_all(&series).unwrap();
+    let pdf = series.join("doc.pdf");
+    fs::write(&pdf, b"not-a-real-pdf").unwrap();
+    let service = LibraryService::new(open_temp_library(root.path()));
+    service
+        .add_watched_folder(library_root)
+        .expect("add watched root");
+    let report = service
+        .import_comic_info(
+            path_str(&pdf),
+            "<ComicInfo><Title>x</Title></ComicInfo>".to_string(),
+        )
+        .expect("import result");
+    assert_eq!(
+        report.status,
+        itsuka_comic_lib::library::ComicInfoImportResultStatus::Error
+    );
+    assert_eq!(
+        report.error,
+        Some(itsuka_comic_lib::scanner::comic_info_xml::ComicInfoWriteError::NotImageVolume)
+    );
+    assert!(!series.join("ComicInfo.xml").exists());
+}
