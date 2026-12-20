@@ -19,7 +19,7 @@ export function VolumeBoundaryPrompt(props: {
     <div
       role="group"
       aria-label="卷切换提示"
-      className="app-no-drag absolute bottom-[104px] left-1/2 z-20 flex max-w-[80vw] -translate-x-1/2 animate-fade-in items-center gap-1 rounded-[4px] border border-paper/15 bg-reader/85 p-1 shadow-menu backdrop-blur-sm"
+      className="app-no-drag absolute bottom-[72px] left-1/2 z-20 flex max-w-[80vw] -translate-x-1/2 animate-fade-in items-center gap-1 rounded-[4px] border border-paper/15 bg-reader/85 p-1 shadow-menu backdrop-blur-sm"
       onClick={event => event.stopPropagation()}
     >
       {previous && (

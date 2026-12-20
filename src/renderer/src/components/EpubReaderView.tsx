@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import ePub from 'epubjs'
 import type { Book, Location, NavItem, Rendition } from 'epubjs'
 import {
-  ArrowLeft,
   Bookmark as BookmarkIcon,
   ChevronLeft,
   ChevronRight,
+  Keyboard,
+  List,
   ListTree,
   Minus,
   Plus,
@@ -19,6 +20,17 @@ import { cn } from '../lib/cn'
 import { useReadingTimer } from '../lib/useReadingTimer'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 import { ReaderVolumeDrawer } from './ReaderVolumeDrawer'
+import {
+  ReaderBottomBar,
+  ReaderOverflowMenu,
+  ReaderShortcutSheet,
+  ReaderTopBar,
+  readerBottomButton,
+  readerChromeButton,
+  readerSegmentedButton,
+  type ReaderMenuItem,
+  type ReaderShortcutGroup
+} from './ReaderChrome'
 
 type TextStyle = 'paper' | 'sepia' | 'night'
 type ReadingDirection = 'rtl' | 'ltr'
@@ -98,13 +110,6 @@ function bookDirection(book: Book): ReadingDirection | null {
     : null
 }
 
-function readerChromeButton(className?: string): string {
-  return cn(
-    'app-no-drag flex items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper',
-    className
-  )
-}
-
 export function EpubReaderView(props: {
   detail: OpenComicResult
   volumes: ComicSummary[]
@@ -134,6 +139,10 @@ export function EpubReaderView(props: {
   const [volumesOpen, setVolumesOpen] = useState(false)
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
   const [jumpOpen, setJumpOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [typeOpen, setTypeOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const typeBoxRef = useRef<HTMLDivElement>(null)
   const [jumpValue, setJumpValue] = useState('')
   const [jumpPercent, setJumpPercent] = useState(0)
   const [percentage, setPercentage] = useState(detail.progress)
@@ -150,6 +159,21 @@ export function EpubReaderView(props: {
   const [atEnd, setAtEnd] = useState(false)
   const [prevDismissed, setPrevDismissed] = useState(false)
   const [nextDismissed, setNextDismissed] = useState(false)
+
+  useEffect(() => {
+    if (!typeOpen) return
+    const onPointerDown = (event: PointerEvent): void => {
+      if (
+        event.target instanceof Node &&
+        typeBoxRef.current?.contains(event.target)
+      ) {
+        return
+      }
+      setTypeOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [typeOpen])
 
   const flushSave = useCallback((): void => {
     if (saveTimerRef.current) {
@@ -487,6 +511,7 @@ export function EpubReaderView(props: {
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) {
         return
       }
+      if (menuOpen) return
 
       if (
         volumesOpen &&
@@ -500,13 +525,22 @@ export function EpubReaderView(props: {
         return
       }
 
-      if (tocOpen || bookmarksOpen || jumpOpen || volumesOpen) {
+      if (
+        tocOpen ||
+        bookmarksOpen ||
+        jumpOpen ||
+        volumesOpen ||
+        typeOpen ||
+        shortcutsOpen
+      ) {
         if (event.key === 'Escape') {
           event.preventDefault()
           setTocOpen(false)
           setBookmarksOpen(false)
           setJumpOpen(false)
           setVolumesOpen(false)
+          setTypeOpen(false)
+          setShortcutsOpen(false)
         }
         return
       }
@@ -574,6 +608,9 @@ export function EpubReaderView(props: {
     bookmarksOpen,
     jumpOpen,
     volumesOpen,
+    menuOpen,
+    typeOpen,
+    shortcutsOpen,
     direction,
     chapterLabel,
     onExit,
@@ -584,7 +621,38 @@ export function EpubReaderView(props: {
 
   const percent = Math.round(percentage * 100)
   const typeLabel = fixed ? '固定版式 EPUB' : '文字 EPUB'
-  const ChromeButton = readerChromeButton()
+  const bookmarked = bookmarks.some(item => item.locator === currentCfi)
+  const menuItems: ReaderMenuItem[] = []
+  if (!temporary && volumes.length > 0) {
+    menuItems.push({
+      key: 'volumes',
+      label: '卷列表',
+      icon: <List strokeWidth={1.6} className="size-3.5" />,
+      shortcut: 'V',
+      onSelect: () => setVolumesOpen(true)
+    })
+  }
+  const shortcutGroups: ReaderShortcutGroup[] = [
+    {
+      title: '阅读',
+      items: [
+        { keys: ['←', '→'], label: '上一页 / 下一页' },
+        { keys: ['空格'], label: '下一页' }
+      ]
+    },
+    {
+      title: '导航',
+      items: [
+        { keys: ['T'], label: '目录' },
+        { keys: ['B'], label: '书签' },
+        { keys: ['G'], label: '跳到位置' },
+        ...(!temporary && volumes.length > 0
+          ? [{ keys: ['V'], label: '卷列表' }]
+          : []),
+        { keys: ['Esc'], label: '返回书架' }
+      ]
+    }
+  ]
 
   return (
     <div className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]">
@@ -592,237 +660,268 @@ export function EpubReaderView(props: {
         <div className="h-full bg-tea-soft" style={{ width: `${percentage * 100}%` }} />
       </div>
 
-      <div className="app-drag absolute inset-x-0 top-0 z-10 flex h-[98px] items-center gap-4 bg-gradient-to-b from-reader/95 via-reader/70 to-transparent pl-24 pr-7 pt-5">
+      <ReaderTopBar
+        title={`${detail.seriesTitle} · ${detail.volumeTitle}`}
+        subtitle={
+          [detail.author, folderName !== detail.volumeTitle ? folderName : typeLabel]
+            .filter(Boolean)
+            .join(' · ') || undefined
+        }
+        badge={
+          temporary ? (
+            <span className="flex-none rounded-[2px] border border-tea-soft/40 bg-tea/20 px-1.5 py-0.5 text-[8.5px] tracking-[.1em] text-tea-soft">
+              临时
+            </span>
+          ) : undefined
+        }
+        titleAriaLabel="打开卷列表"
+        onTitleClick={
+          !temporary && volumes.length > 0 ? () => setVolumesOpen(true) : undefined
+        }
+        exitLabel={exitLabel}
+        onExit={exit}
+      >
+        {fixed && (
+          <span
+            role="group"
+            aria-label="翻页方向"
+            className="flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={direction === 'rtl'}
+              aria-label="右开本，从右往左阅读"
+              onClick={() => setDirection('rtl')}
+              className={readerSegmentedButton(direction === 'rtl')}
+            >
+              右开
+            </button>
+            <button
+              type="button"
+              aria-pressed={direction === 'ltr'}
+              aria-label="左开本，从左往右阅读"
+              onClick={() => setDirection('ltr')}
+              className={readerSegmentedButton(direction === 'ltr')}
+            >
+              左开
+            </button>
+          </span>
+        )}
         <button
           type="button"
-          className={cn(ChromeButton, 'size-[34px] flex-none rounded-full')}
-          aria-label={exitLabel}
-          onClick={exit}
+          onClick={openToc}
+          aria-label="目录"
+          title="目录（T）"
+          className={readerChromeButton()}
         >
-          <ArrowLeft aria-hidden="true" strokeWidth={1.7} className="size-4" />
+          <ListTree aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
         </button>
-
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <button
-            type="button"
-            onClick={() => setVolumesOpen(true)}
-            aria-label="打开卷列表"
-            className="app-no-drag truncate text-left font-display text-[16px] tracking-[.1em] transition-colors hover:text-tea-soft focus-visible:outline-paper"
-          >
-            {detail.seriesTitle} · {detail.volumeTitle}
-          </button>
-          <span className="truncate text-[10px] text-[#B7AA96]">
-            {detail.author ? `${detail.author} · ` : ''}
-            {typeLabel} · {percent}%{folderName ? ` · ${folderName}` : ''}
-          </span>
-        </span>
-
-        <span className="ml-auto flex flex-none items-center gap-3.5 text-[11.5px]">
-          <button
-            type="button"
-            onClick={() => setVolumesOpen(true)}
-            aria-label="卷列表"
-            title="卷列表（V）"
-            className={cn(ChromeButton, 'size-[26px] text-[9px]')}
-          >
-            卷
-          </button>
-          <button
-            type="button"
-            onClick={openToc}
-            aria-label="目录"
-            title="目录（T）"
-            className={cn(ChromeButton, 'size-[26px]')}
-          >
-            <ListTree aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleBookmark()}
-            aria-label="为当前位置加书签"
-            aria-pressed={bookmarks.some(item => item.locator === currentCfi)}
-            title="书签（B）"
-            className={cn(
-              ChromeButton,
-              'size-[26px]',
-              bookmarks.some(item => item.locator === currentCfi) &&
-                'border-tea-soft/50 bg-tea/25 text-tea-soft'
-            )}
-          >
-            <BookmarkIcon
-              aria-hidden="true"
-              strokeWidth={1.6}
-              fill={
-                bookmarks.some(item => item.locator === currentCfi)
-                  ? 'currentColor'
-                  : 'none'
-              }
-              className="size-3.5"
-            />
-          </button>
-          {fixed && (
-            <span
-              role="group"
-              aria-label="翻页方向"
-              className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={direction === 'rtl'}
-                onClick={() => setDirection('rtl')}
-                className={cn(
-                  'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                  direction === 'rtl'
-                    ? 'bg-paper/15 text-paper'
-                    : 'text-paper/45 hover:text-paper/75'
-                )}
-              >
-                右开
-              </button>
-              <button
-                type="button"
-                aria-pressed={direction === 'ltr'}
-                onClick={() => setDirection('ltr')}
-                className={cn(
-                  'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                  direction === 'ltr'
-                    ? 'bg-paper/15 text-paper'
-                    : 'text-paper/45 hover:text-paper/75'
-                )}
-              >
-                左开
-              </button>
-            </span>
+        <button
+          type="button"
+          onClick={() => void toggleBookmark()}
+          aria-label="为当前位置加书签"
+          aria-pressed={bookmarked}
+          title="书签（B）"
+          className={readerChromeButton(
+            bookmarked
+              ? 'border-tea-soft/50 bg-tea/25 text-tea-soft hover:border-tea-soft/50 hover:bg-tea/30 hover:text-tea-soft'
+              : undefined
           )}
-          <span className="tabular-nums text-paper">{percent}%</span>
-          <span className="rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-            ESC
-          </span>
-        </span>
-      </div>
+        >
+          <BookmarkIcon
+            aria-hidden="true"
+            strokeWidth={1.6}
+            fill={bookmarked ? 'currentColor' : 'none'}
+            className="size-3.5"
+          />
+        </button>
+        {!fixed && (
+          <div ref={typeBoxRef} className="relative">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={typeOpen}
+              aria-controls={typeOpen ? 'epub-type-settings' : undefined}
+              onClick={() => setTypeOpen(open => !open)}
+              aria-label="阅读设置"
+              title="字号与主题"
+              className={readerChromeButton(
+                typeOpen ? 'border-paper/25 bg-paper/15 text-paper' : undefined
+              )}
+            >
+              <span className="text-[10px] font-medium tracking-[.02em]">Aa</span>
+            </button>
+            {typeOpen && (
+              <div
+                id="epub-type-settings"
+                role="dialog"
+                aria-label="阅读设置"
+                onKeyDown={event => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setTypeOpen(false)
+                  }
+                }}
+                className="absolute right-0 top-[calc(100%+10px)] z-30 w-[264px] rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+                    阅读设置
+                  </span>
+                  <span className="font-mono text-[8.5px] text-[#8C8272]">
+                    文字 EPUB
+                  </span>
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-3">
+                  <span className="text-[10.5px] text-paper/75">字号</span>
+                  <span
+                    role="group"
+                    aria-label="字号"
+                    className="flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFontSize(current => Math.max(80, current - 10))
+                      }
+                      disabled={fontSize <= 80}
+                      aria-label="缩小字号"
+                      className="flex size-7 items-center justify-center rounded-[2px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
+                    >
+                      <Minus aria-hidden="true" className="size-3" />
+                    </button>
+                    <span className="min-w-10 px-1 text-center text-[10px] tabular-nums text-paper/85">
+                      {fontSize}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFontSize(current => Math.min(160, current + 10))
+                      }
+                      disabled={fontSize >= 160}
+                      aria-label="放大字号"
+                      className="flex size-7 items-center justify-center rounded-[2px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
+                    >
+                      <Plus aria-hidden="true" className="size-3" />
+                    </button>
+                  </span>
+                </div>
+                <div className="mt-4">
+                  <div className="text-[10.5px] text-paper/75">主题</div>
+                  <div
+                    role="group"
+                    aria-label="阅读主题"
+                    className="mt-2 flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
+                  >
+                    {(['paper', 'sepia', 'night'] as TextStyle[]).map(item => (
+                      <button
+                        key={item}
+                        type="button"
+                        aria-pressed={theme === item}
+                        onClick={() => setTheme(item)}
+                        className={cn(
+                          readerSegmentedButton(theme === item),
+                          'flex-1 text-center'
+                        )}
+                      >
+                        {item === 'paper'
+                          ? '纸色'
+                          : item === 'sepia'
+                            ? '护眼'
+                            : '夜间'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="mt-3 text-[9px] leading-4 text-[#8C8272]">
+                  字号与主题按卷记住，并随切卷沿用。
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+        <ReaderOverflowMenu
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          items={menuItems}
+        />
+      </ReaderTopBar>
 
       <div
         ref={viewerRef}
-        className="absolute inset-x-0 bottom-[84px] top-[98px] overflow-hidden bg-reader"
+        className="absolute inset-x-0 bottom-[58px] top-[72px] overflow-hidden bg-reader"
       />
 
-      <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 flex h-[84px] items-center justify-between gap-5 bg-gradient-to-t from-reader/95 to-transparent px-7 text-[10px] text-[#C9B9AC]">
-        <div className="pointer-events-auto flex items-center gap-4">
-          <button
-            type="button"
-            onClick={openToc}
-            className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
-          >
-            <ListTree aria-hidden="true" strokeWidth={1.6} className="size-3" />
-            目录
-          </button>
-          <button
-            type="button"
-            onClick={openBookmarks}
-            className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
-          >
-            <BookmarkIcon aria-hidden="true" strokeWidth={1.6} className="size-3" />
-            书签 {bookmarks.length}
-          </button>
-          <span
-            role="group"
-            aria-label="EPUB 翻页"
-            className="flex items-center rounded-[2px] border border-paper/20 p-0.5"
-          >
-            <button
-              type="button"
-              aria-label="上一页"
-              onClick={() => void renditionRef.current?.prev()}
-              className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper"
-            >
-              <ChevronLeft aria-hidden="true" className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="下一页"
-              onClick={() => void renditionRef.current?.next()}
-              className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper"
-            >
-              <ChevronRight aria-hidden="true" className="size-3.5" />
-            </button>
-          </span>
-          {!fixed && (
+      <ReaderBottomBar
+        left={
+          <>
             <span
               role="group"
-              aria-label="字号"
-              className="flex items-center rounded-[2px] border border-paper/20 p-0.5"
+              aria-label="EPUB 翻页"
+              className="flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
             >
               <button
                 type="button"
-                onClick={() => setFontSize(current => Math.max(80, current - 10))}
-                disabled={fontSize <= 80}
-                aria-label="缩小字号"
-                className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30"
+                aria-label="上一页"
+                onClick={() => void renditionRef.current?.prev()}
+                className="flex size-7 items-center justify-center rounded-[2px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
               >
-                <Minus aria-hidden="true" className="size-3" />
+                <ChevronLeft aria-hidden="true" className="size-3.5" />
               </button>
-              <span className="min-w-9 px-1 text-center text-[9px] tabular-nums text-paper/80">
-                {fontSize}%
-              </span>
               <button
                 type="button"
-                onClick={() => setFontSize(current => Math.min(160, current + 10))}
-                disabled={fontSize >= 160}
-                aria-label="放大字号"
-                className="flex h-6 w-6 items-center justify-center rounded-[1px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30"
+                aria-label="下一页"
+                onClick={() => void renditionRef.current?.next()}
+                className="flex size-7 items-center justify-center rounded-[2px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
               >
-                <Plus aria-hidden="true" className="size-3" />
+                <ChevronRight aria-hidden="true" className="size-3.5" />
               </button>
             </span>
-          )}
-          {!fixed && (
-            <span
-              role="group"
-              aria-label="阅读主题"
-              className="flex items-center rounded-[2px] border border-paper/20 p-0.5"
+            <button
+              type="button"
+              onClick={openJump}
+              title="跳到位置（G）"
+              className={readerBottomButton(
+                'font-mono tracking-[.06em] text-[10px] text-paper/85'
+              )}
             >
-              {(['paper', 'sepia', 'night'] as TextStyle[]).map(item => (
-                <button
-                  key={item}
-                  type="button"
-                  aria-pressed={theme === item}
-                  onClick={() => setTheme(item)}
-                  className={cn(
-                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                    theme === item
-                      ? 'bg-paper/15 text-paper'
-                      : 'text-paper/45 hover:text-paper/75'
-                  )}
-                >
-                  {item === 'paper' ? '纸色' : item === 'sepia' ? '护眼' : '夜间'}
-                </button>
-              ))}
-            </span>
-          )}
-        </div>
-        <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
-          <span>
-            <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-              T
-            </kbd>
-            目录
-            <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-              B
-            </kbd>
-            书签
-            <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-              G
-            </kbd>
-            跳转
-          </span>
-          <span>
-            <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-              Esc
-            </kbd>
-            返回
-          </span>
-        </span>
-      </div>
+              {percent}%
+            </button>
+            <button
+              type="button"
+              onClick={openBookmarks}
+              title="书签列表（B）"
+              className={readerBottomButton()}
+            >
+              <BookmarkIcon
+                aria-hidden="true"
+                strokeWidth={1.6}
+                className="size-3.5"
+              />
+              书签 {bookmarks.length}
+            </button>
+          </>
+        }
+        right={
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="查看快捷键"
+            title="快捷键"
+            className={readerBottomButton('text-[#8C8272]')}
+          >
+            <Keyboard aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+            快捷键
+          </button>
+        }
+      />
+
+      <ReaderShortcutSheet
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        groups={shortcutGroups}
+      />
 
       {tocOpen && (
         <div
@@ -830,7 +929,7 @@ export function EpubReaderView(props: {
           onClick={() => setTocOpen(false)}
         >
           <div
-            className="absolute bottom-[104px] left-1/2 max-h-[420px] w-[380px] -translate-x-1/2 overflow-hidden rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+            className="absolute bottom-[72px] left-1/2 max-h-[420px] w-[380px] -translate-x-1/2 overflow-hidden rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
             onClick={event => event.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -879,7 +978,7 @@ export function EpubReaderView(props: {
           onClick={() => setBookmarksOpen(false)}
         >
           <div
-            className="absolute bottom-[104px] left-1/2 max-h-[420px] w-[380px] -translate-x-1/2 overflow-hidden rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+            className="absolute bottom-[72px] left-1/2 max-h-[420px] w-[380px] -translate-x-1/2 overflow-hidden rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
             onClick={event => event.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -934,7 +1033,7 @@ export function EpubReaderView(props: {
           onClick={() => setJumpOpen(false)}
         >
           <div
-            className="absolute bottom-[104px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+            className="absolute bottom-[72px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
             onClick={event => event.stopPropagation()}
           >
             <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
@@ -1041,7 +1140,7 @@ export function EpubReaderView(props: {
       {notice && (
         <div
           role="status"
-          className="pointer-events-none absolute bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-[3px] border border-paper/15 bg-paper/95 px-3 py-1.5 text-[10px] tracking-[.06em] text-ink shadow-menu"
+          className="pointer-events-none absolute bottom-[120px] left-1/2 z-40 -translate-x-1/2 rounded-[3px] border border-paper/15 bg-paper/95 px-3 py-1.5 text-[10px] tracking-[.06em] text-ink shadow-menu"
         >
           {notice}
         </div>

@@ -231,16 +231,21 @@ export function SeriesCard({
             type="button"
             disabled={!target}
             onClick={() => target && onOpenVolume(target.volume.folderPath)}
+            title={primaryLabel}
             className={cn(
-              'flex h-8 items-center gap-1.5 rounded-button px-3 text-[10.5px] font-medium transition-colors',
+              'flex h-8 max-w-[min(240px,100%)] min-w-0 items-center gap-1.5 rounded-button px-3 text-[10.5px] font-medium transition-colors',
               target
                 ? 'bg-tea text-paper-2 hover:bg-tea-hi'
                 : 'cursor-default bg-line text-muted'
             )}
           >
-            {primaryLabel}
+            <span className="min-w-0 truncate">{primaryLabel}</span>
             {target && (
-              <ArrowRight aria-hidden="true" strokeWidth={1.9} className="size-3" />
+              <ArrowRight
+                aria-hidden="true"
+                strokeWidth={1.9}
+                className="size-3 flex-none"
+              />
             )}
           </button>
         )}

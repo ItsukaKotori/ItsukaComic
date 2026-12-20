@@ -2,16 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WheelEvent as ReactWheelEvent } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import {
-  ArrowLeft,
+  ArrowUpDown,
   Bookmark as BookmarkIcon,
   EyeOff,
   Image as ImageIcon,
+  Keyboard,
+  List,
   X
 } from 'lucide-react'
 import {
   buildSpreads,
   clampPageIndex,
+  clampScrollStep,
   clampZoom,
+  DEFAULT_SCROLL_STEP,
   FALLBACK_PAGE_ASPECT,
   isFinishedAt,
   layoutSpread,
@@ -19,6 +23,7 @@ import {
   MIN_ZOOM,
   pageProgress,
   pageStepProgress,
+  scrollStepPx,
   spreadIndexForPage
 } from '@shared/readerMath'
 import type {
@@ -30,7 +35,13 @@ import type {
 import type { HiddenPage } from '@shared/hiddenPages'
 import { isDocRef } from '@shared/pageRef'
 import { saveReaderProgress } from '@shared/readerPersistence'
-import { carryReaderPrefs } from '@shared/readerPrefs'
+import {
+  carryReaderPrefs,
+  parseScrollStep,
+  readerPrefKey,
+  resolveScrollStep,
+  SCROLL_STEP_STORAGE_KEY
+} from '@shared/readerPrefs'
 import { api, comicUrl } from '../api'
 import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
@@ -39,6 +50,18 @@ import { ReaderPage } from './ReaderPage'
 import { VolumeBoundaryPrompt } from './VolumeBoundaryPrompt'
 import { HiddenPagesDialog } from './HiddenPagesDialog'
 import { ReaderVolumeDrawer } from './ReaderVolumeDrawer'
+import { ScrollStepControls } from './ScrollStepControls'
+import {
+  ReaderBottomBar,
+  ReaderOverflowMenu,
+  ReaderShortcutSheet,
+  ReaderTopBar,
+  readerBottomButton,
+  readerChromeButton,
+  readerSegmentedButton,
+  type ReaderMenuItem,
+  type ReaderShortcutGroup
+} from './ReaderChrome'
 
 const READING_MODE_KEY = 'itsuka.reading-mode'
 const READING_DIRECTION_KEY = 'itsuka.reading-direction'
@@ -50,10 +73,6 @@ type ReadingDirection = 'rtl' | 'ltr'
 interface UndoNotice {
   refs: string[]
   text: string
-}
-
-function readerPrefKey(volumePath: string, key: string): string {
-  return `itsuka.reader.${encodeURIComponent(volumePath)}.${key}`
 }
 
 function storedPref(volumePath: string, key: string): string | null {
@@ -90,8 +109,23 @@ function initialZoom(volumePath: string): number {
   return Number.isFinite(stored) ? clampZoom(stored) : 1
 }
 
+function initialScrollStepOverride(volumePath: string): number | null {
+  return parseScrollStep(storedPref(volumePath, 'scroll-step'))
+}
+
+function initialScrollStepDefault(): number {
+  try {
+    return resolveScrollStep(
+      null,
+      localStorage.getItem(SCROLL_STEP_STORAGE_KEY)
+    )
+  } catch {
+    return DEFAULT_SCROLL_STEP
+  }
+}
+
 function ReaderHeader() {
-  return <div className="h-[92px]" aria-hidden="true" />
+  return <div className="h-[76px]" aria-hidden="true" />
 }
 
 function motionBehavior(): ScrollBehavior {
@@ -132,6 +166,15 @@ export function ReaderView(props: {
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(detail.progress)
   const [zoom, setZoom] = useState(() => initialZoom(detail.folderPath))
+  const [scrollStepDefault] = useState(() => initialScrollStepDefault())
+  const [scrollStepOverride, setScrollStepOverride] = useState<number | null>(
+    () => initialScrollStepOverride(detail.folderPath)
+  )
+  const scrollStep = scrollStepOverride ?? scrollStepDefault
+  const [stepOpen, setStepOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const stepBoxRef = useRef<HTMLDivElement>(null)
   const [bookmarks, setBookmarks] = useState<number[]>(() =>
     detail.bookmarks.map(item => item.pageIndex)
   )
@@ -276,6 +319,40 @@ export function ReaderView(props: {
       // localStorage may be unavailable; the session default still works
     }
   }, [zoom, detail.folderPath])
+
+  useEffect(() => {
+    try {
+      const key = readerPrefKey(detail.folderPath, 'scroll-step')
+      if (scrollStepOverride === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, String(scrollStepOverride))
+    } catch {
+      // localStorage may be unavailable; the session override still works
+    }
+  }, [scrollStepOverride, detail.folderPath])
+
+  useEffect(() => {
+    if (!stepOpen) return
+    const onPointerDown = (event: PointerEvent): void => {
+      if (
+        event.target instanceof Node &&
+        stepBoxRef.current?.contains(event.target)
+      ) {
+        return
+      }
+      setStepOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [stepOpen])
+
+  useEffect(() => {
+    if (!chromeVisible) {
+      setStepOpen(false)
+      setMenuOpen(false)
+      setShortcutsOpen(false)
+    }
+    if (mode !== 'scroll') setStepOpen(false)
+  }, [chromeVisible, mode])
 
   useEffect(() => {
     const onResize = (): void => {
@@ -467,10 +544,14 @@ export function ReaderView(props: {
       localStorage.setItem(readerPrefKey(detail.folderPath, 'mode'), mode)
       localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
       localStorage.setItem(readerPrefKey(detail.folderPath, 'zoom'), String(zoom))
+      const stepKey = readerPrefKey(detail.folderPath, 'scroll-step')
+      if (scrollStepOverride === null) localStorage.removeItem(stepKey)
+      else localStorage.setItem(stepKey, String(scrollStepOverride))
       carryReaderPrefs(localStorage, detail.folderPath, volumePath, [
         'mode',
         'direction',
-        'zoom'
+        'zoom',
+        'scroll-step'
       ])
     } catch {
       // localStorage 不可用时仍允许切卷
@@ -614,6 +695,14 @@ export function ReaderView(props: {
 
   function zoomOut(): void {
     setZoom(current => clampZoom(current - ZOOM_STEP))
+  }
+
+  function changeScrollStep(next: number): void {
+    setScrollStepOverride(clampScrollStep(next))
+  }
+
+  function resetScrollStep(): void {
+    setScrollStepOverride(null)
   }
 
   function showNotice(text: string): void {
@@ -852,6 +941,7 @@ export function ReaderView(props: {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target instanceof HTMLElement ? e.target : null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (menuOpen) return
 
       if (
         volumesOpen &&
@@ -865,13 +955,22 @@ export function ReaderView(props: {
         return
       }
 
-      if (jumpOpen || bookmarksOpen || hiddenOpen || volumesOpen) {
+      if (
+        jumpOpen ||
+        bookmarksOpen ||
+        hiddenOpen ||
+        volumesOpen ||
+        stepOpen ||
+        shortcutsOpen
+      ) {
         if (e.key === 'Escape') {
           e.preventDefault()
           setJumpOpen(false)
           setBookmarksOpen(false)
           setHiddenOpen(false)
           setVolumesOpen(false)
+          setStepOpen(false)
+          setShortcutsOpen(false)
         }
         return
       }
@@ -972,7 +1071,7 @@ export function ReaderView(props: {
         return
       }
 
-      const screen = window.innerHeight * 0.9
+      const screen = scrollStepPx(window.innerHeight, scrollStep)
       switch (e.key) {
         case 'ArrowDown':
         case 'ArrowRight':
@@ -1015,6 +1114,10 @@ export function ReaderView(props: {
     jumpOpen,
     bookmarksOpen,
     hiddenOpen,
+    stepOpen,
+    menuOpen,
+    shortcutsOpen,
+    scrollStep,
     showPrev,
     showNext,
     volumesOpen
@@ -1134,16 +1237,77 @@ export function ReaderView(props: {
         : `${activeSpread.start + 1}–${activeSpread.end + 1}`
       : `${pageIndex + 1}`
   const bookmarked = bookmarks.includes(currentBookmarkIndex())
-  // 三层浮层自下而上让位:卷边界卡片(bottom-104) → 操作提示 → 撤销提示,同时出现时依次上移
+  // 三层浮层自下而上让位:卷边界卡片(bottom-72) → 操作提示 → 撤销提示,同时出现时依次上移
   const boundaryVisible = showPrev || showNext
-  const coverNoticeBottom = boundaryVisible ? 148 : 96
+  const coverNoticeBottom = boundaryVisible ? 120 : 70
   const undoToastBottom = boundaryVisible
     ? coverNotice
-      ? 180
-      : 168
+      ? 152
+      : 140
     : coverNotice
-      ? 148
-      : 116
+      ? 122
+      : 90
+
+  const menuItems: ReaderMenuItem[] = []
+  if (!temporary && volumes.length > 0) {
+    menuItems.push({
+      key: 'volumes',
+      label: '卷列表',
+      icon: <List strokeWidth={1.6} className="size-3.5" />,
+      shortcut: 'V',
+      onSelect: () => setVolumesOpen(true)
+    })
+  }
+  if (!temporary) {
+    menuItems.push({
+      key: 'cover',
+      label: '设为封面',
+      icon: <ImageIcon strokeWidth={1.6} className="size-3.5" />,
+      separatorBefore: menuItems.length > 0,
+      onSelect: () => void setCover()
+    })
+    menuItems.push({
+      key: 'hide',
+      label: mode === 'double' ? '隐藏这两页' : '隐藏此页',
+      icon: <EyeOff strokeWidth={1.6} className="size-3.5" />,
+      shortcut: 'H',
+      onSelect: () => void hideCurrent()
+    })
+    if (hiddenPages.length > 0) {
+      menuItems.push({
+        key: 'hidden-pages',
+        label: `隐藏页（${hiddenPages.length}）`,
+        icon: <EyeOff strokeWidth={1.6} className="size-3.5" />,
+        separatorBefore: true,
+        onSelect: () => setHiddenOpen(true)
+      })
+    }
+  }
+  const shortcutGroups: ReaderShortcutGroup[] = [
+    {
+      title: '阅读',
+      items: [
+        { keys: ['↑', '↓', '←', '→'], label: '翻页 / 滚动' },
+        { keys: ['空格'], label: mode === 'double' ? '翻屏' : '翻页' }
+      ]
+    },
+    {
+      title: '导航',
+      items: [
+        { keys: ['G'], label: '跳转到页' },
+        ...(!temporary
+          ? [
+              { keys: ['B'], label: '书签' },
+              { keys: ['H'], label: '隐藏此页' }
+            ]
+          : []),
+        ...(!temporary && volumes.length > 0
+          ? [{ keys: ['V'], label: '卷列表' }]
+          : []),
+        { keys: ['Esc'], label: '返回书架' }
+      ]
+    }
+  ]
 
   return (
     <div
@@ -1263,203 +1427,186 @@ export function ReaderView(props: {
             />
           </div>
 
-          <div
-            className="app-drag absolute inset-x-0 top-0 z-10 flex h-[98px] items-center gap-4 bg-gradient-to-b from-reader/95 via-reader/70 to-transparent pl-24 pr-7 pt-5"
-            onClick={event => event.stopPropagation()}
+          <ReaderTopBar
+            title={`${detail.seriesTitle} · ${detail.volumeTitle}`}
+            subtitle={
+              [detail.author, folderName !== detail.volumeTitle ? folderName : null]
+                .filter(Boolean)
+                .join(' · ') || undefined
+            }
+            badge={
+              temporary ? (
+                <span className="flex-none rounded-[2px] border border-tea-soft/40 bg-tea/20 px-1.5 py-0.5 text-[8.5px] tracking-[.1em] text-tea-soft">
+                  临时
+                </span>
+              ) : undefined
+            }
+            titleAriaLabel="打开卷列表"
+            onTitleClick={
+              !temporary && volumes.length > 0
+                ? () => setVolumesOpen(true)
+                : undefined
+            }
+            exitLabel={exitLabel}
+            onExit={() => void exitReader()}
           >
-            <button
-              type="button"
-              className="app-no-drag flex size-[34px] flex-none items-center justify-center rounded-full border border-paper/20 text-paper transition-colors hover:bg-paper/10 focus-visible:outline-paper"
-              aria-label={exitLabel}
-              onClick={event => {
-                event.stopPropagation()
-                void exitReader()
-              }}
+            <span
+              role="group"
+              aria-label="阅读模式"
+              className="flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
             >
-              <ArrowLeft aria-hidden="true" strokeWidth={1.7} className="size-4" />
-            </button>
-
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="flex min-w-0 items-center gap-2">
+              {(['scroll', 'page', 'double'] as const).map(item => (
                 <button
+                  key={item}
                   type="button"
-                  onClick={() => setVolumesOpen(true)}
-                  aria-label="打开卷列表"
-                  className="app-no-drag truncate text-left font-display text-[16px] tracking-[.1em] transition-colors hover:text-tea-soft focus-visible:outline-paper"
+                  aria-pressed={mode === item}
+                  onClick={() => switchMode(item)}
+                  className={readerSegmentedButton(mode === item)}
                 >
-                  {detail.seriesTitle} · {detail.volumeTitle}
+                  {item === 'scroll' ? '连续' : item === 'page' ? '单页' : '双页'}
                 </button>
-                {temporary && (
-                  <span className="flex-none rounded-[2px] border border-tea-soft/40 bg-tea/20 px-1.5 py-0.5 text-[8.5px] tracking-[.1em] text-tea-soft">
-                    临时
-                  </span>
-                )}
-              </span>
-              <span className="truncate text-[10px] text-[#B7AA96]">
-                {detail.author ? `${detail.author} · ` : ''}
-                {mode === 'scroll'
-                  ? '连续滚动 · 条漫模式'
-                  : mode === 'page'
-                    ? '单页 · 每划一下翻一页'
-                    : `双页 · ${direction === 'rtl' ? '右开本' : '左开本'}`}
-                {folderName ? ` · ${folderName}` : ''}
-              </span>
+              ))}
             </span>
-
-            <span className="ml-auto flex flex-none items-center gap-3.5 text-[11.5px]">
-              <button
-                type="button"
-                onClick={() => setVolumesOpen(true)}
-                aria-label="卷列表"
-                title="卷列表（V）"
-                className="app-no-drag rounded-[2px] border border-paper/20 px-2 py-1 text-[9px] text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
-              >
-                卷
-              </button>
+            {mode === 'double' && (
               <span
                 role="group"
-                aria-label="阅读模式"
-                className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
+                aria-label="翻页方向"
+                className="flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
               >
                 <button
                   type="button"
-                  aria-pressed={mode === 'scroll'}
-                  onClick={() => switchMode('scroll')}
-                  className={cn(
-                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                    mode === 'scroll'
-                      ? 'bg-paper/15 text-paper'
-                      : 'text-paper/45 hover:text-paper/75'
-                  )}
+                  aria-pressed={direction === 'rtl'}
+                  aria-label="右开本，从右往左阅读"
+                  onClick={() => setDirection('rtl')}
+                  className={readerSegmentedButton(direction === 'rtl')}
                 >
-                  连续
+                  右开
                 </button>
                 <button
                   type="button"
-                  aria-pressed={mode === 'page'}
-                  onClick={() => switchMode('page')}
-                  className={cn(
-                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                    mode === 'page'
-                      ? 'bg-paper/15 text-paper'
-                      : 'text-paper/45 hover:text-paper/75'
-                  )}
+                  aria-pressed={direction === 'ltr'}
+                  aria-label="左开本，从左往右阅读"
+                  onClick={() => setDirection('ltr')}
+                  className={readerSegmentedButton(direction === 'ltr')}
                 >
-                  单页
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mode === 'double'}
-                  onClick={() => switchMode('double')}
-                  className={cn(
-                    'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                    mode === 'double'
-                      ? 'bg-paper/15 text-paper'
-                      : 'text-paper/45 hover:text-paper/75'
-                  )}
-                >
-                  双页
+                  左开
                 </button>
               </span>
-              {mode === 'double' && (
-                <span
-                  role="group"
-                  aria-label="翻页方向"
-                  className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={direction === 'rtl'}
-                    aria-label="右开本，从右往左阅读"
-                    onClick={() => setDirection('rtl')}
-                    className={cn(
-                      'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                      direction === 'rtl'
-                        ? 'bg-paper/15 text-paper'
-                        : 'text-paper/45 hover:text-paper/75'
-                    )}
-                  >
-                    右开
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={direction === 'ltr'}
-                    aria-label="左开本，从左往右阅读"
-                    onClick={() => setDirection('ltr')}
-                    className={cn(
-                      'rounded-[1px] px-2 py-1 text-[9px] transition-colors focus-visible:outline-paper',
-                      direction === 'ltr'
-                        ? 'bg-paper/15 text-paper'
-                        : 'text-paper/45 hover:text-paper/75'
-                    )}
-                  >
-                    左开
-                  </button>
-                </span>
-              )}
-              {mode !== 'scroll' && (
-                <span
-                  role="group"
-                  aria-label="缩放"
-                  className="app-no-drag flex items-center rounded-[2px] border border-paper/20 p-0.5"
-                >
-                  <button
-                    type="button"
-                    onClick={zoomOut}
-                    disabled={zoom <= MIN_ZOOM}
-                    aria-label="缩小"
-                    className="flex h-6 w-6 items-center justify-center rounded-[1px] text-[12px] leading-none text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
-                  >
-                    −
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoom(1)}
-                    aria-label="重置为 100%"
-                    className="min-w-9 px-1 text-center text-[9px] tabular-nums text-paper/80 transition-colors hover:text-paper focus-visible:outline-paper"
-                  >
-                    {Math.round(zoom * 100)}%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={zoomIn}
-                    disabled={zoom >= MAX_ZOOM}
-                    aria-label="放大"
-                    className="flex h-6 w-6 items-center justify-center rounded-[1px] text-[12px] leading-none text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
-                  >
-                    +
-                  </button>
-                </span>
-              )}
-              {!temporary && (
+            )}
+            {mode === 'scroll' && (
+              <div ref={stepBoxRef} className="relative">
                 <button
                   type="button"
-                  onClick={event => {
-                    event.stopPropagation()
-                    void setCover()
-                  }}
-                  aria-label="将当前页设为封面"
-                  title="设为封面"
-                  className="app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+                  aria-haspopup="dialog"
+                  aria-expanded={stepOpen}
+                  aria-controls={stepOpen ? 'reader-scroll-step' : undefined}
+                  title="调整连续滚动步长"
+                  onClick={() => setStepOpen(open => !open)}
+                  className={cn(
+                    'flex h-7 items-center gap-1.5 rounded-[3px] border border-paper/15 bg-reader/35 px-2.5 text-[9.5px] transition-colors hover:border-paper/25 hover:bg-paper/10 hover:text-paper focus-visible:outline-paper',
+                    stepOpen
+                      ? 'border-paper/25 bg-paper/15 text-paper'
+                      : 'text-paper/70'
+                  )}
                 >
-                  <ImageIcon aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+                  <ArrowUpDown
+                    aria-hidden="true"
+                    strokeWidth={1.6}
+                    className="size-3"
+                  />
+                  步长 <span className="tabular-nums">{scrollStep}%</span>
                 </button>
-              )}
-              {!temporary && (
+                {stepOpen && (
+                  <div
+                    id="reader-scroll-step"
+                    role="dialog"
+                    aria-label="连续滚动步长"
+                    onKeyDown={event => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setStepOpen(false)
+                      }
+                    }}
+                    className="absolute right-0 top-[calc(100%+10px)] z-30 w-[296px] rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+                  >
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
+                        滚动步长
+                      </span>
+                      <span className="font-display text-[20px] font-semibold tabular-nums leading-none text-paper">
+                        {scrollStep}%
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[9px] leading-4 text-[#8C8272]">
+                      {scrollStepOverride === null
+                        ? `当前卷跟随默认 · ${scrollStepDefault}%`
+                        : `当前卷自定义 · 默认 ${scrollStepDefault}%`}
+                    </p>
+                    <div className="mt-3">
+                      <ScrollStepControls
+                        value={scrollStep}
+                        onChange={changeScrollStep}
+                        theme="dark"
+                        resetLabel={`跟随默认（${scrollStepDefault}%）`}
+                        resetDisabled={scrollStepOverride === null}
+                        onReset={resetScrollStep}
+                      />
+                    </div>
+                    <p className="mt-3 text-[9px] leading-4 text-[#8C8272]">
+                      方向键、PageUp / PageDown 与空格按此步长滚动；5%–100%，1% 一档。
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+            {mode !== 'scroll' && (
+              <span
+                role="group"
+                aria-label="缩放"
+                className="flex items-center rounded-[3px] border border-paper/15 bg-reader/30 p-0.5"
+              >
                 <button
                   type="button"
-                  onClick={event => {
-                    event.stopPropagation()
-                    void toggleCurrentBookmark()
-                  }}
+                  onClick={zoomOut}
+                  disabled={zoom <= MIN_ZOOM}
+                  aria-label="缩小"
+                  className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[12px] leading-none text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  aria-label="重置为 100%"
+                  className="min-w-9 px-1 text-center text-[9.5px] tabular-nums text-paper/80 transition-colors hover:text-paper focus-visible:outline-paper"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={zoomIn}
+                  disabled={zoom >= MAX_ZOOM}
+                  aria-label="放大"
+                  className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[12px] leading-none text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper disabled:opacity-30 focus-visible:outline-paper"
+                >
+                  +
+                </button>
+              </span>
+            )}
+            {!temporary && (
+              <>
+                <span aria-hidden="true" className="h-4 w-px bg-paper/10" />
+                <button
+                  type="button"
+                  onClick={() => void toggleCurrentBookmark()}
                   aria-label={bookmarked ? '移除当前页书签' : '为当前页加书签'}
                   aria-pressed={bookmarked}
                   title={bookmarked ? '移除书签（B）' : '加书签（B）'}
-                  className={cn(
-                    'app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border transition-colors focus-visible:outline-paper',
+                  className={readerChromeButton(
                     bookmarked
-                      ? 'border-tea-soft/50 bg-tea/25 text-tea-soft'
-                      : 'border-paper/20 text-paper/70 hover:bg-paper/10 hover:text-paper'
+                      ? 'border-tea-soft/50 bg-tea/25 text-tea-soft hover:border-tea-soft/50 hover:bg-tea/30 hover:text-tea-soft'
+                      : undefined
                   )}
                 >
                   <BookmarkIcon
@@ -1469,109 +1616,92 @@ export function ReaderView(props: {
                     className="size-3.5"
                   />
                 </button>
-              )}
-              {!temporary && (
+              </>
+            )}
+            <ReaderOverflowMenu
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              items={menuItems}
+            />
+          </ReaderTopBar>
+
+          <ReaderBottomBar
+            left={
+              <>
                 <button
                   type="button"
                   onClick={event => {
                     event.stopPropagation()
-                    void hideCurrent()
+                    openJump()
                   }}
-                  aria-label={mode === 'double' ? '隐藏这两页' : '隐藏此页'}
-                  title={mode === 'double' ? '隐藏这两页（H）' : '隐藏此页（H）'}
-                  className="app-no-drag flex size-[26px] flex-none items-center justify-center rounded-[2px] border border-paper/20 text-paper/70 transition-colors hover:bg-paper/10 hover:text-paper focus-visible:outline-paper"
+                  title="跳转到页（G）"
+                  className={readerBottomButton(
+                    'tracking-[.08em] text-[10px] text-paper/85'
+                  )}
                 >
-                  <EyeOff aria-hidden="true" strokeWidth={1.6} className="size-3.5" />
+                  第 {pageLabel}{' '}
+                  <span className="text-[#B7AA96]">/ {total} 页</span>
                 </button>
-              )}
-              <span className="tabular-nums text-paper">
-                {pageLabel} <span className="text-[#B7AA96]">/ {total}</span>
-              </span>
-              <span className="rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                ESC
-              </span>
-            </span>
-          </div>
-
-          <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 flex h-[84px] items-center justify-between gap-5 bg-gradient-to-t from-reader/95 to-transparent px-7 text-[10px] text-[#C9B9AC]">
-            <div className="pointer-events-auto flex items-center gap-4">
+                {!temporary && (
+                  <button
+                    type="button"
+                    onClick={event => {
+                      event.stopPropagation()
+                      openBookmarks()
+                    }}
+                    title="书签列表（B）"
+                    className={readerBottomButton()}
+                  >
+                    <BookmarkIcon
+                      aria-hidden="true"
+                      strokeWidth={1.6}
+                      className="size-3.5"
+                    />
+                    书签 {bookmarks.length}
+                  </button>
+                )}
+                {!temporary && hiddenPages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={event => {
+                      event.stopPropagation()
+                      setHiddenOpen(true)
+                    }}
+                    title="查看隐藏页"
+                    className={readerBottomButton('text-tea-soft/85 hover:text-tea-soft')}
+                  >
+                    <EyeOff
+                      aria-hidden="true"
+                      strokeWidth={1.6}
+                      className="size-3.5"
+                    />
+                    隐藏页 {hiddenPages.length}
+                  </button>
+                )}
+              </>
+            }
+            right={
               <button
                 type="button"
                 onClick={event => {
                   event.stopPropagation()
-                  openJump()
+                  setShortcutsOpen(true)
                 }}
-                title="跳转到页（G）"
-                className="tracking-[.12em] text-paper/80 transition-colors hover:text-paper focus-visible:outline-paper"
+                aria-label="查看快捷键"
+                title="快捷键"
+                className={readerBottomButton('text-[#8C8272]')}
               >
-                第 {pageLabel} 页
+                <Keyboard
+                  aria-hidden="true"
+                  strokeWidth={1.6}
+                  className="size-3.5"
+                />
+                快捷键
               </button>
-              {!temporary && (
-                <button
-                  type="button"
-                  onClick={event => {
-                    event.stopPropagation()
-                    openBookmarks()
-                  }}
-                  title="书签列表（B）"
-                  className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
-                >
-                  <BookmarkIcon aria-hidden="true" strokeWidth={1.6} className="size-3" />
-                  书签 {bookmarks.length}
-                </button>
-              )}
-              {!temporary && hiddenPages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={event => {
-                    event.stopPropagation()
-                    setHiddenOpen(true)
-                  }}
-                  title="查看隐藏页"
-                  className="flex items-center gap-1 text-[9.5px] text-[#B7AA96] transition-colors hover:text-paper focus-visible:outline-paper"
-                >
-                  <EyeOff aria-hidden="true" strokeWidth={1.6} className="size-3" />
-                  隐藏页 {hiddenPages.length}
-                </button>
-              )}
-            </div>
-            <span className="flex items-center gap-3.5 text-[9.5px] text-[#8C8272]">
-              <span>
-                {mode !== 'scroll' && <span>划动 / </span>}
-                <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                  空格
-                </kbd>
-                {mode === 'double' ? '翻屏' : '翻页'}
-              </span>
-              <span>
-                <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                  G
-                </kbd>
-                跳页
-                {!temporary && (
-                  <>
-                    <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                      B
-                    </kbd>
-                    书签
-                    <kbd className="mx-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                      H
-                    </kbd>
-                    隐藏
-                  </>
-                )}
-              </span>
-              <span>
-                <kbd className="mr-1 rounded-[2px] border border-paper/20 px-1.5 py-0.5 font-mono text-[8.5px] text-[#B7AA96]">
-                  Esc
-                </kbd>
-                返回
-              </span>
-              <span>点击画面隐藏工具栏</span>
-            </span>
-          </div>
+            }
+          />
 
-          <div className="pointer-events-none absolute bottom-[112px] right-[26px] top-[130px] z-10 w-0.5 overflow-hidden bg-paper/15">
+          <div className="pointer-events-none absolute bottom-[76px] right-[22px] top-[96px] z-10 w-0.5 overflow-hidden bg-paper/15">
             <span
               className="absolute left-0 h-16 w-0.5 bg-tea-soft"
               style={{ top: `${progress * 100}%`, transform: 'translateY(-50%)' }}
@@ -1587,7 +1717,7 @@ export function ReaderView(props: {
               }}
             >
               <div
-                className="absolute bottom-[104px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+                className="absolute bottom-[72px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
                 onClick={event => event.stopPropagation()}
               >
                 <div className="font-mono text-[8.5px] tracking-[.16em] text-[#8C8272]">
@@ -1660,7 +1790,7 @@ export function ReaderView(props: {
               }}
             >
               <div
-                className="absolute bottom-[104px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
+                className="absolute bottom-[72px] left-1/2 w-[340px] -translate-x-1/2 rounded-[4px] border border-paper/15 bg-reader/95 p-4 text-paper shadow-menu"
                 onClick={event => event.stopPropagation()}
               >
                 <div className="flex items-center justify-between">
@@ -1705,6 +1835,13 @@ export function ReaderView(props: {
               </div>
             </div>
           )}
+
+          <ReaderShortcutSheet
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+            groups={shortcutGroups}
+            note="点击画面可显示或隐藏工具栏"
+          />
         </>
       )}
 

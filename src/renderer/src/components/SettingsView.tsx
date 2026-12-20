@@ -9,6 +9,7 @@ import {
 } from 'react'
 import {
   Archive,
+  BookOpen,
   Download,
   Folder,
   FolderOpen,
@@ -34,6 +35,11 @@ import {
   isPreRestoreBackup
 } from '@shared/backup'
 import { countSeriesByFolder } from '@shared/seriesView'
+import { clampScrollStep, DEFAULT_SCROLL_STEP } from '@shared/readerMath'
+import {
+  resolveScrollStep,
+  SCROLL_STEP_STORAGE_KEY
+} from '@shared/readerPrefs'
 import { parseReleaseNotes } from '@shared/releaseNotes'
 import changelogText from '../../../../CHANGELOG.md?raw'
 import { api } from '../api'
@@ -44,9 +50,10 @@ import { CatStamp } from './CatStamp'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PageHeader } from './PageHeader'
 import { ReleaseNotesDialog } from './ReleaseNotesDialog'
+import { ScrollStepControls } from './ScrollStepControls'
 import { Button } from './ui/Button'
 
-type SettingsSectionKey = 'library' | 'backup' | 'cache' | 'update'
+type SettingsSectionKey = 'library' | 'reading' | 'backup' | 'cache' | 'update'
 
 interface SettingsSection {
   key: SettingsSectionKey
@@ -68,9 +75,18 @@ const SECTIONS: SettingsSection[] = [
       '监控下列文件夹。一个系列文件夹下，每个直接包含图片的子文件夹、单个 PDF 或单个 EPUB 都会被识别为一卷；文件夹本身直接包含这些内容时视为单卷系列。'
   },
   {
+    key: 'reading',
+    icon: BookOpen,
+    eyebrow: '02 · READING',
+    title: '阅读',
+    indexHint: '默认滚动步长',
+    description:
+      '连续滚动模式下，按方向键、PageUp/PageDown 或空格每次滚动的默认距离；阅读器内可针对当前卷单独覆盖。'
+  },
+  {
     key: 'backup',
     icon: Archive,
-    eyebrow: '02 · BACKUP',
+    eyebrow: '03 · BACKUP',
     title: '备份与恢复',
     indexHint: '备份、恢复与安全备份',
     description:
@@ -79,7 +95,7 @@ const SECTIONS: SettingsSection[] = [
   {
     key: 'cache',
     icon: HardDrive,
-    eyebrow: '03 · CACHE',
+    eyebrow: '04 · CACHE',
     title: '页面缓存',
     indexHint: '占用、上限与清空',
     description:
@@ -88,7 +104,7 @@ const SECTIONS: SettingsSection[] = [
   {
     key: 'update',
     icon: Download,
-    eyebrow: '04 · ABOUT',
+    eyebrow: '05 · ABOUT',
     title: '更新与关于',
     indexHint: '版本、更新与日志',
     description:
@@ -119,6 +135,17 @@ function formatPublishedAt(value: string): string {
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function initialScrollStepDefault(): number {
+  try {
+    return resolveScrollStep(
+      null,
+      localStorage.getItem(SCROLL_STEP_STORAGE_KEY)
+    )
+  } catch {
+    return DEFAULT_SCROLL_STEP
+  }
 }
 
 function SectionIntro(props: {
@@ -222,6 +249,9 @@ export function SettingsView(props: {
   const [cacheBusy, setCacheBusy] = useState(false)
   const [cacheError, setCacheError] = useState<string | null>(null)
   const [cacheNotice, setCacheNotice] = useState<string | null>(null)
+  const [scrollStepDefault, setScrollStepDefault] = useState(
+    initialScrollStepDefault
+  )
   const statusRef = useRef<HTMLDivElement>(null)
   const contentScrollRef = useRef<HTMLDivElement>(null)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
@@ -346,6 +376,7 @@ export function SettingsView(props: {
       } catch {
         // localStorage 不可用时仅保留本次会话状态
       }
+      setScrollStepDefault(initialScrollStepDefault())
       onLibraryRestored()
       const safety = result.safetyBackup
         ? `安全备份 ${result.safetyBackup.fileName}`
@@ -472,12 +503,24 @@ export function SettingsView(props: {
     setConfirmingMissing(false)
   }
 
+  function changeScrollStepDefault(value: number): void {
+    const next = clampScrollStep(value)
+    setScrollStepDefault(next)
+    try {
+      localStorage.setItem(SCROLL_STEP_STORAGE_KEY, String(next))
+    } catch {
+      // localStorage 不可用时仅保留本次会话状态
+    }
+  }
+
   function sectionSummary(key: SettingsSectionKey): string {
     switch (key) {
       case 'library':
         return missingCount > 0
           ? `${folders.length} 个文件夹 · ${missingCount} 卷丢失`
           : `${folders.length} 个文件夹`
+      case 'reading':
+        return `${scrollStepDefault}%`
       case 'backup':
         return backups ? `${backups.length} 份备份` : '…'
       case 'cache':
@@ -640,13 +683,61 @@ export function SettingsView(props: {
     )
   }
 
+  function renderReadingSection(): ReactNode {
+    return (
+      <div>
+        <SectionIntro
+          eyebrow="02 · READING"
+          title="阅读"
+          description={SECTIONS[1].description}
+          aside={
+            <span className="font-mono text-[9px] text-muted">
+              默认 {scrollStepDefault}%
+            </span>
+          }
+        />
+
+        <div className="rounded-[6px] border border-line-2/70 bg-paper-2 p-5 shadow-panel">
+          <div className="flex flex-wrap items-end justify-between gap-5">
+            <div>
+              <div className="font-mono text-[8.5px] tracking-[.2em] text-muted">
+                SCROLL STEP
+              </div>
+              <div className="mt-2 font-display text-[32px] font-semibold leading-none tracking-[.02em] text-ink">
+                {scrollStepDefault}%
+              </div>
+              <div className="mt-2 max-w-[420px] text-[10.5px] leading-[1.75] text-muted">
+                连续滚动模式下，按方向键、PageUp/PageDown 或空格每次滚动的视口高度比例。
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-5 max-w-[420px]">
+            <ScrollStepControls
+              value={scrollStepDefault}
+              onChange={changeScrollStepDefault}
+              theme="light"
+              resetLabel={`恢复 ${DEFAULT_SCROLL_STEP}%`}
+              resetDisabled={scrollStepDefault === DEFAULT_SCROLL_STEP}
+              onReset={() => changeScrollStepDefault(DEFAULT_SCROLL_STEP)}
+            />
+          </div>
+        </div>
+
+        <p className="mt-4 text-[10px] leading-[1.85] text-muted">
+          范围 5%–100%，每个百分点一档。阅读器连续模式顶部可按卷单独覆盖并记住；修改这里的默认值只影响未单独设置步长的卷。
+        </p>
+      </div>
+    )
+  }
+
   function renderBackupSection(): ReactNode {
     return (
       <div>
         <SectionIntro
-          eyebrow="02 · BACKUP"
+          eyebrow="03 · BACKUP"
           title="备份与恢复"
-          description={SECTIONS[1].description}
+          description={SECTIONS[2].description}
           aside={
             <span className="font-mono text-[9px] text-muted">
               {backups ? `${backups.length} 份备份` : ''}
@@ -791,9 +882,9 @@ export function SettingsView(props: {
     return (
       <div>
         <SectionIntro
-          eyebrow="03 · CACHE"
+          eyebrow="04 · CACHE"
           title="页面缓存"
-          description={SECTIONS[2].description}
+          description={SECTIONS[3].description}
           aside={
             <span className="font-mono text-[9px] text-muted">
               {cache ? formatBytes(cache.bytes) : ''}
@@ -896,9 +987,9 @@ export function SettingsView(props: {
     return (
       <div>
         <SectionIntro
-          eyebrow="04 · ABOUT"
+          eyebrow="05 · ABOUT"
           title="更新与关于"
-          description={SECTIONS[3].description}
+          description={SECTIONS[4].description}
           aside={
             <button
               type="button"
@@ -1118,6 +1209,8 @@ export function SettingsView(props: {
     switch (section) {
       case 'library':
         return renderLibrarySection()
+      case 'reading':
+        return renderReadingSection()
       case 'backup':
         return renderBackupSection()
       case 'cache':
@@ -1192,7 +1285,7 @@ export function SettingsView(props: {
       <PageHeader
         eyebrow="SETTINGS"
         title="设置"
-        meta="管理书库来源、备份与恢复、缓存和更新。"
+        meta="管理阅读偏好、书库来源、备份与恢复、缓存和更新。"
         actions={
           <span className="rounded-full border border-line bg-paper-2 px-2.5 py-1 font-mono text-[9px] tracking-[.04em] text-muted">
             v{updateStatus?.currentVersion ?? '…'}

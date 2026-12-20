@@ -2,6 +2,9 @@ export const FALLBACK_PAGE_ASPECT = 4 / 3
 export const MIN_ZOOM = 0.5
 export const MAX_ZOOM = 4
 export const WIDE_PAGE_ASPECT = 1.2
+export const MIN_SCROLL_STEP = 5
+export const MAX_SCROLL_STEP = 100
+export const DEFAULT_SCROLL_STEP = 90
 
 export interface Spread {
   start: number
@@ -131,4 +134,14 @@ export function pageProgress(scrollTop: number, scrollHeight: number, clientHeig
 /** 读到最后一页且滚动到底部时判为读完 */
 export function isFinishedAt(endIndex: number, pageCount: number, progress: number): boolean {
   return pageCount > 0 && endIndex >= pageCount - 1 && progress >= 0.99
+}
+
+
+export function clampScrollStep(value: number): number {
+  if (Number.isNaN(value)) return DEFAULT_SCROLL_STEP
+  return Math.min(Math.max(Math.round(value), MIN_SCROLL_STEP), MAX_SCROLL_STEP)
+}
+
+export function scrollStepPx(viewportHeight: number, stepPercent: number): number {
+  return (viewportHeight * clampScrollStep(stepPercent)) / 100
 }

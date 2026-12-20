@@ -2,10 +2,15 @@ import { describe, it, expect } from 'vitest'
 import {
   buildSpreads,
   clampPageIndex,
+  clampScrollStep,
   clampZoom,
+  DEFAULT_SCROLL_STEP,
   isWidePage,
+  MAX_SCROLL_STEP,
   MAX_ZOOM,
+  MIN_SCROLL_STEP,
   MIN_ZOOM,
+  scrollStepPx,
   pageProgress,
   pageStepProgress,
   FALLBACK_PAGE_ASPECT,
@@ -205,5 +210,32 @@ describe('layoutSpread', () => {
       pages: [{ index: 0, width: 1200, height: 900 }]
     })
     expect(layoutSpread({ start: 0, end: 0 }, [1], { width: 1000, height: 800 }, 2).height).toBe(1600)
+  })
+})
+
+
+describe('clampScrollStep', () => {
+  it('默认 90%，限制在 5%–100% 并四舍五入到整数', () => {
+    expect(DEFAULT_SCROLL_STEP).toBe(90)
+    expect(MIN_SCROLL_STEP).toBe(5)
+    expect(MAX_SCROLL_STEP).toBe(100)
+    expect(clampScrollStep(90)).toBe(90)
+    expect(clampScrollStep(42.6)).toBe(43)
+    expect(clampScrollStep(2)).toBe(5)
+    expect(clampScrollStep(160)).toBe(100)
+  })
+
+  it('NaN 回到默认值，Infinity 夹到上限', () => {
+    expect(clampScrollStep(Number.NaN)).toBe(90)
+    expect(clampScrollStep(Number.POSITIVE_INFINITY)).toBe(100)
+    expect(clampScrollStep(Number.NEGATIVE_INFINITY)).toBe(5)
+  })
+})
+
+describe('scrollStepPx', () => {
+  it('按视口高度百分比换算，越界值按限制后计算', () => {
+    expect(scrollStepPx(900, 90)).toBeCloseTo(810)
+    expect(scrollStepPx(800, 1)).toBeCloseTo(40)
+    expect(scrollStepPx(800, 200)).toBeCloseTo(800)
   })
 })
