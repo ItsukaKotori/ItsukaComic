@@ -5,17 +5,23 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Eye,
+  EyeOff,
+  FileText,
   Plus,
   RefreshCw,
   Search,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Tag as TagIcon,
+  X
 } from 'lucide-react'
 import type {
   ComicSummary,
   RelinkFailureReason,
   SeriesRelinkFailure,
   SeriesRelinkResult,
-  SeriesSummary
+  SeriesSummary,
+  TagOverview
 } from '@shared/types'
 import {
   seriesDisplayAuthor,
@@ -32,9 +38,19 @@ import {
   countYears,
   filterCounts,
   getShelfView,
+  seriesWithoutHiddenVolumes,
   type SeriesFilterState,
   type SeriesSortKey
 } from '@shared/libraryFilters'
+import {
+  SAVED_VIEWS_STORAGE_KEY,
+  normalizeFilterState,
+  parseSavedViews,
+  removeLibraryView,
+  saveLibraryView,
+  serializeSavedViews,
+  type SavedLibraryView
+} from '@shared/libraryViews'
 import { api } from '../api'
 import { useImageFallback } from '../lib/useImageFallback'
 import { useMediaQuery } from '../lib/useMediaQuery'
@@ -50,7 +66,10 @@ import {
   type QuickViewKey
 } from '@shared/quickView'
 import { FilterSidebar } from './FilterSidebar'
+import { BatchComicInfoDialog } from './BatchComicInfoDialog'
+import { BatchTagDialog } from './BatchTagDialog'
 import { FlatVolumeGrid } from './FlatVolumeGrid'
+import { TagManagerDialog } from './TagManagerDialog'
 import { SeriesGrid } from './SeriesGrid'
 import { SeriesVolumesDialog } from './SeriesVolumesDialog'
 import { PageHeader } from './PageHeader'
@@ -70,11 +89,15 @@ function loadStoredViewMode(): LibraryViewMode {
   }
 }
 
-const READING_VALUES = ['unread', 'reading', 'finished'] as const
-const FORMAT_VALUES = ['images', 'pdf', 'epub', 'mixed'] as const
-const STATUS_VALUES = ['ongoing', 'completed', 'unknown'] as const
-const YEAR_MIN = 1900
-const YEAR_MAX = 2100
+function loadStoredFilters(): SeriesFilterState {
+  try {
+    const raw = localStorage.getItem(FILTER_STORAGE_KEY)
+    return raw ? normalizeFilterState(JSON.parse(raw)) : emptyFilters()
+  } catch {
+    return emptyFilters()
+  }
+}
+
 
 const SORT_OPTIONS: { key: SeriesSortKey; label: string }[] = [
   { key: 'lastRead', label: '最近阅读' },
@@ -101,70 +124,20 @@ const SERIES_RELINK_MESSAGES: Record<
   'no-matching-volumes': '新文件夹里没有匹配的卷。'
 }
 
-function uniqueStrings(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  const result: string[] = []
-  const seen = new Set<string>()
-  for (const item of value) {
-    if (typeof item !== 'string') continue
-    const trimmed = item.trim()
-    if (!trimmed) continue
-    const key = trimmed.replace(/\s+/g, ' ').toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    result.push(trimmed)
-  }
-  return result
-}
-
-function enumList<T extends string>(value: unknown, allowed: readonly T[]): T[] {
-  if (!Array.isArray(value)) return []
-  const allowedSet = new Set<string>(allowed)
-  const result: T[] = []
-  for (const item of value) {
-    if (typeof item !== 'string' || !allowedSet.has(item)) continue
-    if (result.includes(item as T)) continue
-    result.push(item as T)
-  }
-  return result
-}
-
-function storedYear(value: unknown): number | null {
-  if (
-    typeof value !== 'number' ||
-    !Number.isInteger(value) ||
-    value < YEAR_MIN ||
-    value > YEAR_MAX
-  ) {
-    return null
-  }
-  return value
-}
-
-function loadStoredFilters(): SeriesFilterState {
+function loadSavedViews(): SavedLibraryView[] {
   try {
-    const raw = localStorage.getItem(FILTER_STORAGE_KEY)
-    if (!raw) return emptyFilters()
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object') return emptyFilters()
-    const value = parsed as Record<string, unknown>
-    return {
-      query: typeof value.query === 'string' ? value.query : '',
-      tags: uniqueStrings(value.tags),
-      yearMin: storedYear(value.yearMin),
-      yearMax: storedYear(value.yearMax),
-      includeUnknownYear: value.includeUnknownYear === true,
-      includeUntagged: value.includeUntagged === true,
-      reading: enumList(value.reading, READING_VALUES),
-      formats: enumList(value.formats, FORMAT_VALUES),
-      authors: uniqueStrings(value.authors),
-      includeUnknownAuthor: value.includeUnknownAuthor === true,
-      statuses: enumList(value.statuses, STATUS_VALUES),
-      newOnly: value.newOnly === true
-    }
+    return parseSavedViews(localStorage.getItem(SAVED_VIEWS_STORAGE_KEY))
   } catch {
-    return emptyFilters()
+    return []
   }
+}
+
+function tagColorMap(tags: readonly TagOverview[]): Record<string, string> {
+  const colors: Record<string, string> = {}
+  for (const tag of tags) {
+    if (tag.color) colors[tag.name.trim().replace(/\s+/g, ' ').toLowerCase()] = tag.color
+  }
+  return colors
 }
 
 function loadStoredCollapsed(): boolean {
@@ -278,6 +251,13 @@ export function LibraryView(props: {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [savedViews, setSavedViews] = useState<SavedLibraryView[]>(loadSavedViews)
+  const [tagColors, setTagColors] = useState<Record<string, string>>({})
+  const [tagManagerOpen, setTagManagerOpen] = useState(false)
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set())
+  const [batchTagMode, setBatchTagMode] = useState<'add' | 'remove' | null>(null)
+  const [batchComicOpen, setBatchComicOpen] = useState(false)
   const [picker, setPicker] = useState<{
     seriesPath: string
     anchorEl: HTMLElement
@@ -294,17 +274,33 @@ export function LibraryView(props: {
     setScrollEl(node)
   }, [])
 
+  const shelfSeries = useMemo(
+    () => seriesWithoutHiddenVolumes(series, filters.includeHidden === true),
+    [series, filters.includeHidden]
+  )
   const { current, target, bandVisible, visible, visibleCount } = useMemo(
-    () => getShelfView(series, { filters, sort }),
-    [series, filters, sort]
+    () => getShelfView(shelfSeries, { filters, sort }),
+    [shelfSeries, filters, sort]
   )
   const flatItems = useMemo(
     () => (viewMode === 'flat' ? flattenVolumes(series, filters, sort) : []),
     [series, filters, sort, viewMode]
   )
-  const allFlatItems = useMemo(
-    () => (viewMode === 'flat' ? allVolumes(series) : []),
-    [series, viewMode]
+  const allFlatItems = useMemo(() => allVolumes(series), [series])
+  const hiddenCount = useMemo(
+    () => allFlatItems.filter(item => item.volume.hiddenAt).length,
+    [allFlatItems]
+  )
+  const selectedFlatItems = useMemo(
+    () => flatItems.filter(item => selectedPaths.has(item.volume.folderPath)),
+    [flatItems, selectedPaths]
+  )
+  const selectedImagePaths = useMemo(
+    () =>
+      selectedFlatItems
+        .filter(item => item.volume.kind === 'images')
+        .map(item => item.volume.folderPath),
+    [selectedFlatItems]
   )
   const resultCount = viewMode === 'flat' ? flatItems.length : visibleCount
   const counts = useMemo(
@@ -312,9 +308,23 @@ export function LibraryView(props: {
     [viewMode, flatItems, visible]
   )
   const allCounts = useMemo(
-    () => (viewMode === 'flat' ? flatFilterCounts(allFlatItems) : filterCounts(series)),
-    [viewMode, allFlatItems, series]
+    () => (viewMode === 'flat' ? flatFilterCounts(allFlatItems) : filterCounts(shelfSeries)),
+    [viewMode, allFlatItems, shelfSeries]
   )
+  const batchTagSuggestions = useMemo(() => {
+    if (batchTagMode === 'add') return Object.keys(allCounts.tags)
+    const result: string[] = []
+    const seen = new Set<string>()
+    for (const item of selectedFlatItems) {
+      for (const tag of item.series.tags) {
+        const key = tag.trim().replace(/\s+/g, ' ').toLowerCase()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        result.push(tag.trim())
+      }
+    }
+    return result
+  }, [batchTagMode, allCounts.tags, selectedFlatItems])
   const yearCounts = useMemo(
     () =>
       countYears(
@@ -324,10 +334,14 @@ export function LibraryView(props: {
       ),
     [viewMode, flatItems, visible]
   )
-  const shelfCounts = useMemo(() => getSeriesCounts(series), [series])
+  const shelfCounts = useMemo(() => getSeriesCounts(shelfSeries), [shelfSeries])
   const totalVolumes = useMemo(
     () => series.reduce((sum, item) => sum + item.volumes.length, 0),
     [series]
+  )
+  const shelfTotalVolumes = useMemo(
+    () => shelfSeries.reduce((sum, item) => sum + item.volumes.length, 0),
+    [shelfSeries]
   )
   const sidebarVisibleCount = viewMode === 'flat' ? flatItems.length : visibleCount
   const sidebarTotalCount = viewMode === 'flat' ? totalVolumes : shelfCounts.total
@@ -347,7 +361,7 @@ export function LibraryView(props: {
   const filterCount = activeFilterCount(filters)
   const filtersActive = filterCount > 0 || filters.query.trim().length > 0
   const pickerSeries = picker
-    ? series.find(item => item.seriesPath === picker.seriesPath) ?? null
+    ? shelfSeries.find(item => item.seriesPath === picker.seriesPath) ?? null
     : null
   const hasAny = series.length > 0
   const sidebarOpen = narrow ? drawerOpen : !collapsed
@@ -359,6 +373,49 @@ export function LibraryView(props: {
       // localStorage may be unavailable; the session state still works
     }
   }, [filters])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, serializeSavedViews(savedViews))
+    } catch {
+      // localStorage may be unavailable; saved views stay in memory
+    }
+  }, [savedViews])
+
+  useEffect(() => {
+    let active = true
+    void api
+      .getTagOverview()
+      .then(tags => {
+        if (active) setTagColors(tagColorMap(tags))
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [series])
+
+  useEffect(() => {
+    if (viewMode !== 'flat') {
+      setSelectMode(false)
+      setBatchTagMode(null)
+      setBatchComicOpen(false)
+    }
+  }, [viewMode])
+
+  useEffect(() => {
+    if (selectedPaths.size === 0) return
+    const available = new Set(flatItems.map(item => item.volume.folderPath))
+    setSelectedPaths(current => {
+      let changed = false
+      const next = new Set<string>()
+      for (const path of current) {
+        if (available.has(path)) next.add(path)
+        else changed = true
+      }
+      return changed ? next : current
+    })
+  }, [flatItems, selectedPaths])
 
   useEffect(() => {
     try {
@@ -517,6 +574,68 @@ export function LibraryView(props: {
     }
   }
 
+  function handleSaveView(name: string): boolean {
+    const trimmed = name.trim()
+    if (!trimmed) return false
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    setSavedViews(current =>
+      saveLibraryView(current, trimmed, filters, sort, id, new Date().toISOString())
+    )
+    setNotice(`已保存视图「${trimmed}」`)
+    return true
+  }
+
+  function applySavedView(view: SavedLibraryView): void {
+    setFilters(normalizeFilterState(view.filters))
+    setSort(view.sort)
+    setNotice(`已应用视图「${view.name}」`)
+    scrollRef.current?.scrollTo({ top: 0 })
+  }
+
+  function deleteSavedView(id: string): void {
+    const target = savedViews.find(view => view.id === id)
+    setSavedViews(current => removeLibraryView(current, id))
+    if (target) setNotice(`已删除视图「${target.name}」`)
+  }
+
+  function toggleSelected(path: string): void {
+    setSelectedPaths(current => {
+      const next = new Set(current)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  function exitSelectMode(): void {
+    setSelectMode(false)
+    setSelectedPaths(new Set())
+    setBatchTagMode(null)
+    setBatchComicOpen(false)
+  }
+
+  async function batchSetRead(read: boolean): Promise<void> {
+    if (selectedPaths.size === 0) return
+    try {
+      const count = await api.batchSetRead([...selectedPaths], read)
+      setNotice(`已标记 ${count} 卷为${read ? '已读' : '未读'}`)
+      setSelectedPaths(new Set())
+    } catch {
+      setNotice('批量更新阅读状态失败，请重试。')
+    }
+  }
+
+  async function batchSetHidden(hidden: boolean): Promise<void> {
+    if (selectedPaths.size === 0) return
+    try {
+      const count = await api.batchSetHidden([...selectedPaths], hidden)
+      setNotice(hidden ? `已隐藏 ${count} 卷` : `已恢复显示 ${count} 卷`)
+      setSelectedPaths(new Set())
+    } catch {
+      setNotice('批量隐藏操作失败，请重试。')
+    }
+  }
+
   const shelfMeta = loading
     ? '正在整理书架…'
     : !hasAny
@@ -527,7 +646,7 @@ export function LibraryView(props: {
           : `${flatItems.length} 卷平铺展示`
         : filtersActive
           ? `${visibleCount} 个系列 · 共 ${shelfCounts.total} 个`
-          : `${shelfCounts.total} 个系列 · ${totalVolumes} 卷 · ${shelfCounts.reading} 个在读`
+          : `${shelfCounts.total} 个系列 · ${shelfTotalVolumes} 卷 · ${shelfCounts.reading} 个在读`
   const sectionTitle = filtersActive
     ? '筛选结果'
     : viewMode === 'flat'
@@ -546,6 +665,12 @@ export function LibraryView(props: {
           totalCount={sidebarTotalCount}
           viewMode={viewMode}
           mobile={false}
+          savedViews={savedViews}
+          tagColors={tagColors}
+          onApplyView={applySavedView}
+          onDeleteView={deleteSavedView}
+          onSaveView={handleSaveView}
+          onManageTags={() => setTagManagerOpen(true)}
           onChange={changeFilters}
           onClear={clearFilters}
           onCollapse={closeSidebar}
@@ -569,6 +694,18 @@ export function LibraryView(props: {
             viewMode={viewMode}
             mobile
             autoFocusClose
+            savedViews={savedViews}
+            tagColors={tagColors}
+            onApplyView={view => {
+              applySavedView(view)
+              closeDrawer()
+            }}
+            onDeleteView={deleteSavedView}
+            onSaveView={handleSaveView}
+            onManageTags={() => {
+              setTagManagerOpen(true)
+              closeDrawer()
+            }}
             onChange={changeFilters}
             onClear={clearFilters}
             onCollapse={closeSidebar}
@@ -690,6 +827,57 @@ export function LibraryView(props: {
             </div>
 
             <div className="flex items-center gap-3">
+              {(hiddenCount > 0 || filters.includeHidden) && (
+                <button
+                  type="button"
+                  aria-pressed={filters.includeHidden === true}
+                  onClick={() => {
+                    setFilters(current => ({
+                      ...current,
+                      includeHidden: !current.includeHidden
+                    }))
+                    scrollRef.current?.scrollTo({ top: 0 })
+                  }}
+                  className={cn(
+                    'flex h-7 items-center gap-1.5 rounded-[2px] border px-2 text-[9.5px] transition-colors',
+                    filters.includeHidden
+                      ? 'border-tea bg-tea text-paper-2'
+                      : 'border-line-2 text-muted hover:text-ink'
+                  )}
+                >
+                  {filters.includeHidden ? (
+                    <Eye aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                  ) : (
+                    <EyeOff aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                  )}
+                  {filters.includeHidden ? `已显示隐藏 (${hiddenCount})` : `显示已隐藏 (${hiddenCount})`}
+                </button>
+              )}
+
+              {viewMode === 'flat' && flatItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectMode) exitSelectMode()
+                    else setSelectMode(true)
+                  }}
+                  aria-pressed={selectMode}
+                  className={cn(
+                    'flex h-7 items-center gap-1.5 rounded-[2px] border px-2 text-[9.5px] transition-colors',
+                    selectMode
+                      ? 'border-ink bg-ink text-paper-2'
+                      : 'border-line-2 text-muted hover:text-ink'
+                  )}
+                >
+                  {selectMode ? (
+                    <X aria-hidden="true" strokeWidth={1.8} className="size-3" />
+                  ) : (
+                    <Check aria-hidden="true" strokeWidth={1.9} className="size-3" />
+                  )}
+                  {selectMode ? '退出多选' : '批量管理'}
+                </button>
+              )}
+
               <span
                 role="group"
                 aria-label="书架展示方式"
@@ -768,6 +956,110 @@ export function LibraryView(props: {
           </div>
         )}
 
+        {viewMode === 'flat' && selectMode && hasAny && !loading && (
+          <div
+            role="region"
+            aria-label="批量操作"
+            className="flex flex-none flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-paper-2 px-12 py-2"
+          >
+            <span className="text-[10.5px] text-ink-2">
+              已选 <strong className="font-mono text-tea">{selectedPaths.size}</strong> 卷
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedPaths.size === flatItems.length) {
+                  setSelectedPaths(new Set())
+                } else {
+                  setSelectedPaths(new Set(flatItems.map(item => item.volume.folderPath)))
+                }
+              }}
+              className="text-[10px] text-muted underline-offset-2 transition-colors hover:text-tea hover:underline"
+            >
+              {selectedPaths.size === flatItems.length && flatItems.length > 0
+                ? '取消全选'
+                : '全选当前'}
+            </button>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0}
+                onClick={() => void batchSetRead(true)}
+                className="h-7 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                标记已读
+              </button>
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0}
+                onClick={() => void batchSetRead(false)}
+                className="h-7 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                标记未读
+              </button>
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0}
+                onClick={() => setBatchTagMode('add')}
+                className="flex h-7 items-center gap-1 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                <TagIcon aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                添加标签
+              </button>
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0}
+                onClick={() => setBatchTagMode('remove')}
+                className="flex h-7 items-center gap-1 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                <TagIcon aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                移除标签
+              </button>
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0}
+                onClick={() => void batchSetHidden(true)}
+                className="flex h-7 items-center gap-1 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                <EyeOff aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                隐藏
+              </button>
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0}
+                onClick={() => void batchSetHidden(false)}
+                className="flex h-7 items-center gap-1 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                <Eye aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                恢复显示
+              </button>
+              <button
+                type="button"
+                disabled={selectedImagePaths.length === 0}
+                title={
+                  selectedImagePaths.length === 0
+                    ? '只有图片卷可写入 ComicInfo.xml'
+                    : `为 ${selectedImagePaths.length} 个图片卷写入`
+                }
+                onClick={() => setBatchComicOpen(true)}
+                className="flex h-7 items-center gap-1 rounded-[2px] border border-line-2 px-2.5 text-[9.5px] text-ink-2 transition-colors hover:border-ink/40 hover:bg-ink/5 disabled:opacity-40"
+              >
+                <FileText aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                写入 ComicInfo
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={exitSelectMode}
+              className="ml-auto text-[9.5px] text-muted transition-colors hover:text-tea"
+            >
+              结束多选
+            </button>
+          </div>
+        )}
+
           <div
             ref={attachScroll}
             className="library-scroll flex-1 overflow-y-auto px-12 pb-10 pt-3"
@@ -838,6 +1130,9 @@ export function LibraryView(props: {
               <FlatVolumeGrid
                 items={flatItems}
                 scrollParent={scrollEl}
+                selectMode={selectMode}
+                selected={selectedPaths}
+                onToggleSelect={toggleSelected}
                 onOpenVolume={path => onOpenVolume(path)}
                 onOpenInfo={onOpenInfo}
               />
@@ -883,6 +1178,37 @@ export function LibraryView(props: {
             }}
             onReordered={() => setNotice('卷顺序已保存')}
           />
+
+          {batchTagMode && selectedPaths.size > 0 && (
+            <BatchTagDialog
+              mode={batchTagMode}
+              volumePaths={[...selectedPaths]}
+              suggestions={batchTagSuggestions}
+              onClose={() => setBatchTagMode(null)}
+              onDone={message => {
+                setNotice(message)
+                setSelectedPaths(new Set())
+              }}
+            />
+          )}
+
+          {batchComicOpen && selectedImagePaths.length > 0 && (
+            <BatchComicInfoDialog
+              volumePaths={selectedImagePaths}
+              onClose={() => setBatchComicOpen(false)}
+              onDone={message => {
+                setNotice(message)
+                setSelectedPaths(new Set())
+              }}
+            />
+          )}
+
+          {tagManagerOpen && (
+            <TagManagerDialog
+              onClose={() => setTagManagerOpen(false)}
+              onChanged={tags => setTagColors(tagColorMap(tags))}
+            />
+          )}
 
           {notice && (
             <div

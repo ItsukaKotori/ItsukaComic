@@ -30,6 +30,8 @@ export interface SeriesFilterState {
   statuses: ('ongoing' | 'completed' | 'unknown')[]
   /** 只看有新卷（自上次阅读后加入且未读）的系列/卷。 */
   newOnly: boolean
+  /** 平铺视图是否包含已隐藏的卷（默认不显示）。 */
+  includeHidden?: boolean
 }
 
 export interface SeriesFilterCounts {
@@ -107,6 +109,21 @@ export function normalizeKey(value: string): string {
 
 function formatKey(kind: ComicKind): SeriesFormat {
   return kind
+}
+
+/** 隐藏卷在系列视图中同样不可见；没有剩余卷的系列一并隐藏。 */
+export function seriesWithoutHiddenVolumes(
+  series: SeriesSummary[],
+  includeHidden = false
+): SeriesSummary[] {
+  if (includeHidden) return series
+  const result: SeriesSummary[] = []
+  for (const item of series) {
+    const volumes = item.volumes.filter(volume => !volume.hiddenAt)
+    if (volumes.length === 0) continue
+    result.push(volumes.length === item.volumes.length ? item : { ...item, volumes })
+  }
+  return result
 }
 
 export function seriesFormats(series: SeriesSummary): Set<SeriesFormat> {

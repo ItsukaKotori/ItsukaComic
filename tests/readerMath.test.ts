@@ -239,3 +239,45 @@ describe('scrollStepPx', () => {
     expect(scrollStepPx(800, 200)).toBeCloseTo(800)
   })
 })
+
+import {
+  clickPagingStep,
+  clickZoneForFraction,
+  horizontalWheelDelta,
+  readerArrowStep
+} from '@shared/readerMath'
+
+describe('direction-aware paging', () => {
+  it('maps arrow keys to reading direction', () => {
+    expect(readerArrowStep('ArrowRight', 'ltr')).toBe(1)
+    expect(readerArrowStep('ArrowLeft', 'ltr')).toBe(-1)
+    expect(readerArrowStep('ArrowRight', 'rtl')).toBe(-1)
+    expect(readerArrowStep('ArrowLeft', 'rtl')).toBe(1)
+  })
+
+  it('splits the viewport into left, center and right click zones', () => {
+    expect(clickZoneForFraction(0)).toBe('left')
+    expect(clickZoneForFraction(0.2)).toBe('left')
+    expect(clickZoneForFraction(0.5)).toBe('center')
+    expect(clickZoneForFraction(0.8)).toBe('right')
+    expect(clickZoneForFraction(1)).toBe('right')
+    expect(clickZoneForFraction(Number.NaN)).toBe('center')
+  })
+
+  it('maps left/right zones according to reading direction and center to none', () => {
+    expect(clickPagingStep('left', 'ltr')).toBe(-1)
+    expect(clickPagingStep('right', 'ltr')).toBe(1)
+    expect(clickPagingStep('left', 'rtl')).toBe(1)
+    expect(clickPagingStep('right', 'rtl')).toBe(-1)
+    expect(clickPagingStep('center', 'ltr')).toBeNull()
+    expect(clickPagingStep('center', 'rtl')).toBeNull()
+  })
+
+  it('reverses horizontal trackpad deltas for rtl and keeps vertical deltas', () => {
+    expect(horizontalWheelDelta(12, true, 'ltr')).toBe(12)
+    expect(horizontalWheelDelta(12, true, 'rtl')).toBe(-12)
+    expect(horizontalWheelDelta(-12, true, 'rtl')).toBe(12)
+    expect(horizontalWheelDelta(12, false, 'rtl')).toBe(12)
+    expect(horizontalWheelDelta(-12, false, 'ltr')).toBe(-12)
+  })
+})

@@ -1,5 +1,7 @@
 //! 书库数据层:SQLite 打开、schema 版本与迁移。
 
+pub mod annotations;
+pub mod batch;
 pub mod bookmarks;
 pub mod collation;
 pub mod comic_info;
@@ -21,9 +23,16 @@ pub mod scan;
 pub mod schema;
 pub mod settings;
 pub mod snapshot;
+pub mod tags;
 pub mod volume_info;
 pub mod volume_key;
 
+pub use annotations::{
+    EpubAnnotation, EpubAnnotationInput, delete_annotation, get_annotations, save_annotation,
+};
+pub use batch::{
+    BatchTagReport, batch_add_tags, batch_remove_tags, batch_set_hidden, batch_set_read,
+};
 pub use bookmarks::{
     Bookmark, ComicPageState, get_bookmarks, get_page_state, save_progress, toggle_bookmark,
 };
@@ -53,7 +62,7 @@ pub use metadata::{
 pub use migrate::{
     assign_initial_sort_order, group_existing_comics, init_schema, migrate_v1_to_v2,
     migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, migrate_v6_to_v7,
-    migrate_v7_to_v8, migrate_v8_to_v9, migrate_v9_to_v10,
+    migrate_v7_to_v8, migrate_v8_to_v9, migrate_v9_to_v10, migrate_v10_to_v11,
 };
 pub use natural_sort::natural_compare;
 pub use open::open_library;
@@ -77,6 +86,10 @@ pub use scan::{
 pub use schema::{SCHEMA_VERSION, create_schema};
 pub use settings::{SettingsError, get_setting, set_setting, validate_key};
 pub use snapshot::{ComicSummary, LibrarySnapshot, SeriesMeta, SeriesSummary, get_snapshot};
+pub use tags::{
+    TagMutationResult, TagOverview, delete_tag, get_tag_overview, merge_tags, rename_tag,
+    set_tag_color,
+};
 pub use volume_info::{VolumeInfo, get_volume_info};
 pub use volume_key::{
     VolumeSortKey, VolumeTitle, compare_volume_sort, effective_volume_number, volume_display_title,

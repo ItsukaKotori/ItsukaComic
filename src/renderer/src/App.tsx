@@ -25,10 +25,10 @@ type Route = { view: 'library' } | { view: 'reader'; detail: OpenComicResult }
 
 const ARCHIVE_MESSAGES: Record<Exclude<ArchiveFailureReason, 'canceled'>, string> = {
   missing: '文件已移动或删除。',
-  unsupported: '只支持 CBZ/ZIP；CBR/RAR/7z 请先转成 CBZ。',
-  'not-zip': '这个压缩包无法读取，可能已损坏。',
+  unsupported: '仅支持 CBZ/ZIP/CBR/RAR/7z/TAR 漫画压缩包。',
+  'not-zip': '这个压缩包无法读取，可能格式不受支持或已损坏。',
   corrupt: '这个压缩包无法读取，可能已损坏。',
-  encrypted: '加密压缩包暂不支持。',
+  encrypted: '加密压缩包需要密码，暂不支持直接打开。',
   'no-images': '压缩包里没有可读图片。',
   'too-many-entries': '压缩包条目过多，暂不支持。',
   epub: '这是 EPUB，请作为 EPUB 卷打开。'
@@ -356,7 +356,7 @@ export function App() {
         <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center bg-ink/60">
           <div className="rounded-[4px] border border-paper/30 bg-paper-2 px-10 py-8 text-center shadow-sheet">
             <div className="font-display text-[24px] text-ink">松开以临时查看压缩包</div>
-            <div className="mt-2 text-[11px] text-muted">只支持 CBZ / ZIP，不会加入书架</div>
+            <div className="mt-2 text-[11px] text-muted">支持 CBZ / ZIP / CBR / RAR / 7z / TAR，不会加入书架</div>
           </div>
         </div>
       )}

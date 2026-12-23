@@ -42,6 +42,8 @@ pub struct ComicSummary {
     pub is_finished: bool,
     pub is_missing: bool,
     pub added_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_at: Option<String>,
 }
 
 /// 系列元数据,不含卷列表。
@@ -161,6 +163,7 @@ struct ComicRow {
     is_missing: i64,
     added_at: String,
     sort_order: i64,
+    hidden_at: Option<String>,
 }
 
 struct VisibleSummary {
@@ -231,6 +234,7 @@ impl ComicRow {
             is_finished: self.is_finished == 1,
             is_missing: self.is_missing == 1,
             added_at: self.added_at.clone(),
+            hidden_at: self.hidden_at.clone(),
         }
     }
 }
@@ -240,7 +244,7 @@ fn load_comics(conn: &Connection) -> rusqlite::Result<Vec<ComicRow>> {
         "SELECT folder_path, series_path, title, custom_title,
                 comic_title, comic_series, comic_number, comic_count, comic_volume,
                 author, kind, epub_mode, issue, cover_path, page_count, last_page_index,
-                progress, last_read_at, is_finished, is_missing, added_at, sort_order
+                progress, last_read_at, is_finished, is_missing, added_at, sort_order, hidden_at
          FROM comics
          ORDER BY rowid",
     )?;
@@ -268,6 +272,7 @@ fn load_comics(conn: &Connection) -> rusqlite::Result<Vec<ComicRow>> {
             is_missing: row.get(19)?,
             added_at: row.get(20)?,
             sort_order: row.get(21)?,
+            hidden_at: row.get(22)?,
         })
     })?;
     rows.collect()

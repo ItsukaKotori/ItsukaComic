@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { VirtuosoGrid } from 'react-virtuoso'
-import { BookOpen, Info } from 'lucide-react'
+import { BookOpen, Check, Info } from 'lucide-react'
 import type { ComicSummary } from '@shared/types'
 import {
   seriesDisplayTitle,
@@ -17,6 +17,7 @@ const GRID_CLASS =
   'grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-[22px] gap-y-[28px]'
 
 function volumeStatus(volume: ComicSummary, series: FlatVolume['series']): string {
+  if (volume.hiddenAt) return '已隐藏'
   if (volume.isMissing) return '已丢失'
   if (volume.issue) return '无法打开'
   if (volume.isFinished) return '已读完'
@@ -27,10 +28,13 @@ function volumeStatus(volume: ComicSummary, series: FlatVolume['series']): strin
 
 function FlatVolumeCard(props: {
   item: FlatVolume
+  selectMode: boolean
+  selected: boolean
   onOpenVolume(volumePath: string): void
   onOpenInfo(volumePath: string): void
+  onToggleSelect(volumePath: string): void
 }) {
-  const { item, onOpenVolume, onOpenInfo } = props
+  const { item, selectMode, selected, onOpenVolume, onOpenInfo, onToggleSelect } = props
   const { series, volume, index } = item
   const cover = useImageFallback(volume.coverPath, { width: 480 })
   const seriesTitle = seriesDisplayTitle(series)
@@ -39,8 +43,12 @@ function FlatVolumeCard(props: {
   const folderName = volumeFolderName(volume.folderPath)
 
   const open = useCallback(() => {
+    if (selectMode) {
+      onToggleSelect(volume.folderPath)
+      return
+    }
     if (!disabled) onOpenVolume(volume.folderPath)
-  }, [disabled, onOpenVolume, volume.folderPath])
+  }, [disabled, onOpenVolume, onToggleSelect, selectMode, volume.folderPath])
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -48,11 +56,17 @@ function FlatVolumeCard(props: {
       <button
         type="button"
         onClick={open}
-        disabled={disabled}
-        aria-label={`打开《${seriesTitle}》${title}`}
+        disabled={!selectMode && disabled}
+        aria-label={
+          selectMode
+            ? `${selected ? '取消选择' : '选择'}《${seriesTitle}》${title}`
+            : `打开《${seriesTitle}》${title}`
+        }
+        aria-pressed={selectMode ? selected : undefined}
         className={cn(
           'group relative aspect-[150/200] w-full overflow-hidden rounded-cover border border-line-2 bg-paper-3 shadow-cover transition-transform',
-          disabled ? 'cursor-default opacity-55' : 'hover:-translate-y-[3px]'
+          disabled && !selectMode ? 'cursor-default opacity-55' : 'hover:-translate-y-[3px]',
+          selected && 'ring-2 ring-tea ring-offset-2 ring-offset-paper'
         )}
       >
         {cover.src && !cover.failed ? (
@@ -69,31 +83,51 @@ function FlatVolumeCard(props: {
             <BookOpen aria-hidden="true" strokeWidth={1.3} className="size-8" />
           </span>
         )}
-        {volume.isMissing && (
+        {volume.isMissing && !selectMode && (
           <span className="absolute right-2 top-2 rounded-stamp border border-line-2 bg-paper-2 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.04em] text-muted">
             已丢失
           </span>
         )}
+        {volume.hiddenAt && !selectMode && (
+          <span className="absolute left-2 top-2 rounded-stamp border border-paper/40 bg-ink/65 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-[.04em] text-paper backdrop-blur">
+            已隐藏
+          </span>
+        )}
+        {selectMode && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              'absolute left-2 top-2 z-10 flex size-5 items-center justify-center rounded-[3px] border transition-colors',
+              selected
+                ? 'border-tea bg-tea text-paper-2'
+                : 'border-paper/80 bg-ink/45 text-transparent backdrop-blur'
+            )}
+          >
+            <Check strokeWidth={2.6} className="size-3" />
+          </span>
+        )}
       </button>
-      <button
-        type="button"
-        onClick={() => onOpenInfo(volume.folderPath)}
-        aria-label={`查看《${seriesTitle}》${title}的卷信息`}
-        title="卷信息"
-        className="absolute bottom-2 right-2 z-10 flex size-7 items-center justify-center rounded-full border border-paper/40 bg-ink/65 text-paper shadow-menu backdrop-blur transition-colors hover:bg-ink"
-      >
-        <Info aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
-      </button>
+      {!selectMode && (
+        <button
+          type="button"
+          onClick={() => onOpenInfo(volume.folderPath)}
+          aria-label={`查看《${seriesTitle}》${title}的卷信息`}
+          title="卷信息"
+          className="absolute bottom-2 right-2 z-10 flex size-7 items-center justify-center rounded-full border border-paper/40 bg-ink/65 text-paper shadow-menu backdrop-blur transition-colors hover:bg-ink"
+        >
+          <Info aria-hidden="true" strokeWidth={1.8} className="size-3.5" />
+        </button>
+      )}
       </div>
 
       <div className="mt-2 min-w-0">
         <button
           type="button"
-          disabled={disabled}
+          disabled={!selectMode && disabled}
           onClick={open}
           className={cn(
             'block w-full truncate text-center font-display text-[14px] font-semibold leading-snug tracking-[.03em] transition-colors',
-            disabled
+            disabled && !selectMode
               ? 'cursor-default text-muted'
               : 'text-ink hover:underline decoration-line-2 underline-offset-4'
           )}
@@ -129,10 +163,21 @@ function FlatVolumeCard(props: {
 export function FlatVolumeGrid(props: {
   items: FlatVolume[]
   scrollParent: HTMLElement | null
+  selectMode?: boolean
+  selected?: ReadonlySet<string>
   onOpenVolume(volumePath: string): void
   onOpenInfo(volumePath: string): void
+  onToggleSelect?(volumePath: string): void
 }) {
-  const { items, scrollParent, onOpenVolume, onOpenInfo } = props
+  const {
+    items,
+    scrollParent,
+    selectMode = false,
+    selected,
+    onOpenVolume,
+    onOpenInfo,
+    onToggleSelect = () => undefined
+  } = props
 
   if (items.length <= VIRTUALIZE_ABOVE) {
     return (
@@ -141,8 +186,11 @@ export function FlatVolumeGrid(props: {
           <FlatVolumeCard
             key={item.volume.folderPath}
             item={item}
+            selectMode={selectMode}
+            selected={selected?.has(item.volume.folderPath) ?? false}
             onOpenVolume={onOpenVolume}
             onOpenInfo={onOpenInfo}
+            onToggleSelect={onToggleSelect}
           />
         ))}
       </div>
@@ -161,8 +209,11 @@ export function FlatVolumeGrid(props: {
           <div className="flex flex-col">
             <FlatVolumeCard
               item={item}
+              selectMode={selectMode}
+              selected={selected?.has(item.volume.folderPath) ?? false}
               onOpenVolume={onOpenVolume}
               onOpenInfo={onOpenInfo}
+              onToggleSelect={onToggleSelect}
             />
           </div>
         )}

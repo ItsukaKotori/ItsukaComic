@@ -4,11 +4,18 @@ import type { LibrarySnapshot, ReadingSession } from '@shared/types'
 import { comicDisplayTitle, seriesDisplayTitle } from '@shared/comicMeta'
 import { getSeriesCounts, formatRelative } from '@shared/seriesView'
 import {
+  DEFAULT_READING_GOALS,
   READING_CHART_DAYS,
+  READING_HEATMAP_DAYS,
+  aggregateReading,
   formatDuration,
+  goalProgress,
   localDayKey,
-  startOfLocalDay,
+  readReadingGoals,
   summarizeReading,
+  writeReadingGoals,
+  type ReadingDay,
+  type ReadingGoals,
   type ReadingSummary
 } from '@shared/readingStats'
 import { api } from '../api'
@@ -68,13 +75,19 @@ export function StatsView(props: {
   const [sessions, setSessions] = useState<ReadingSession[]>([])
   const [failed, setFailed] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  const [goals, setGoals] = useState<ReadingGoals>(() =>
+    readReadingGoals(window.localStorage)
+  )
+  const [tagColors, setTagColors] = useState<Record<string, string>>({})
 
   useEffect(() => {
     let active = true
     setFailed(false)
     const now = new Date()
-    const since = startOfLocalDay(
-      new Date(now.getTime() - (READING_CHART_DAYS - 1) * 86_400_000)
+    const since = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - (READING_HEATMAP_DAYS - 1)
     ).toISOString()
     void api
       .getReadingStats(since)
@@ -87,10 +100,30 @@ export function StatsView(props: {
         if (!active) return
         setFailed(true)
       })
+    void api
+      .getTagOverview()
+      .then(overview => {
+        if (!active) return
+        const colors: Record<string, string> = {}
+        for (const tag of overview) {
+          if (tag.color) colors[tag.name.toLowerCase()] = tag.color
+        }
+        setTagColors(colors)
+      })
+      .catch(() => undefined)
     return () => {
       active = false
     }
   }, [reloadKey, revision])
+
+  function updateGoal(key: keyof ReadingGoals, minutes: number): void {
+    const next = {
+      ...goals,
+      [key]: Math.max(0, Math.min(999_999, Math.round(minutes || 0)))
+    }
+    setGoals(next)
+    writeReadingGoals(window.localStorage, next)
+  }
 
   const series = snapshot?.series ?? []
   const comicByPath = useMemo(
@@ -122,6 +155,59 @@ export function StatsView(props: {
   const days = reading?.days ?? []
   const maxDaySeconds = Math.max(1, ...days.map(day => day.seconds))
   const rangeSeconds = days.reduce((sum, day) => sum + day.seconds, 0)
+  const heatmap = reading?.heatmap ?? []
+  const maxHeatSeconds = Math.max(1, ...heatmap.map(day => day.seconds))
+  const heatmapTotal = heatmap.reduce((sum, day) => sum + day.seconds, 0)
+  const heatmapStart = heatmap[0]?.date
+  let heatmapLead = 0
+  if (heatmapStart) {
+    const [year, month, day] = heatmapStart.split('-').map(Number)
+    heatmapLead = (new Date(year, month - 1, day).getDay() + 6) % 7
+  }
+  const monthProgress = goalProgress(reading?.monthSeconds ?? 0, goals.monthlyMinutes)
+  const yearProgress = goalProgress(reading?.yearSeconds ?? 0, goals.yearlyMinutes)
+  const seriesBreakdown = useMemo(
+    () =>
+      aggregateReading(sessions, session => {
+        const item = seriesByPath.get(session.seriesPath)
+        const fallback =
+          session.seriesPath.split(/[\\/]/).filter(Boolean).pop() ?? '未知系列'
+        return [
+          {
+            key: session.seriesPath || '__unknown__',
+            label: item ? seriesDisplayTitle(item) : fallback
+          }
+        ]
+      }).slice(0, 6),
+    [sessions, seriesByPath]
+  )
+  const tagBreakdown = useMemo(
+    () =>
+      aggregateReading(sessions, session => {
+        const item = seriesByPath.get(session.seriesPath)
+        const tags = item
+          ? [...new Set(item.tags.map(tag => tag.trim()).filter(Boolean))]
+          : []
+        if (tags.length === 0) {
+          return [{ key: '__untagged__', label: '未加标签' }]
+        }
+        return tags.map(tag => ({ key: tag.toLowerCase(), label: tag }))
+      }).slice(0, 6),
+    [sessions, seriesByPath]
+  )
+  const seriesBreakdownTotal = seriesBreakdown.reduce(
+    (sum, item) => sum + item.seconds,
+    0
+  )
+  const tagBreakdownTotal = tagBreakdown.reduce((sum, item) => sum + item.seconds, 0)
+  const heatLevel = (day: ReadingDay): string => {
+    if (day.seconds <= 0) return 'bg-line-2/50'
+    const ratio = day.seconds / maxHeatSeconds
+    if (ratio <= 0.25) return 'bg-tea/25'
+    if (ratio <= 0.5) return 'bg-tea/45'
+    if (ratio <= 0.75) return 'bg-tea/70'
+    return 'bg-tea'
+  }
 
   return (
     <div className="flex h-full animate-enter flex-col overflow-hidden paper-grain">
@@ -155,13 +241,19 @@ export function StatsView(props: {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 xl:grid-cols-5">
               <MetricCard
                 label="今日"
                 mono="TODAY"
                 value={formatDuration(todaySeconds)}
                 caption={`${todayKey} · 自 0 点起`}
                 accent
+              />
+              <MetricCard
+                label="连续阅读"
+                mono="STREAK"
+                value={`${reading.streak.current} 天`}
+                caption={`最长 ${reading.streak.longest} 天`}
               />
               <MetricCard
                 label="本周"
@@ -182,6 +274,92 @@ export function StatsView(props: {
                 caption={totalVolumes > 0 ? `共 ${totalVolumes} 卷` : '已读完的卷数'}
               />
             </div>
+
+            <section
+              aria-labelledby="stats-goal-heading"
+              className="mt-5 rounded-[6px] border border-line-2/70 bg-paper-2 px-5 py-4 shadow-panel"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <div className="font-mono text-[8.5px] tracking-[.2em] text-muted">
+                    READING GOALS
+                  </div>
+                  <h2
+                    id="stats-goal-heading"
+                    className="mt-1 font-display text-[18px] font-semibold tracking-[.05em] text-ink"
+                  >
+                    阅读目标
+                  </h2>
+                </div>
+                <p className="text-[10px] text-muted">
+                  目标只保存在本机偏好中，分钟数填 0 表示不设目标。
+                </p>
+              </div>
+              <div className="mt-4 grid gap-4 border-t border-line pt-4 md:grid-cols-2">
+                {(
+                  [
+                    {
+                      key: 'monthlyMinutes' as const,
+                      label: '本月目标',
+                      seconds: reading.monthSeconds,
+                      progress: monthProgress
+                    },
+                    {
+                      key: 'yearlyMinutes' as const,
+                      label: '本年目标',
+                      seconds: reading.yearSeconds,
+                      progress: yearProgress
+                    }
+                  ]
+                ).map(item => (
+                  <div key={item.key} className="min-w-0">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="text-[11px] font-medium text-ink-2">
+                        {item.label}
+                      </span>
+                      <span className="font-mono text-[9px] tabular-nums text-muted">
+                        已读 {formatDuration(item.seconds)}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
+                      <div
+                        className={cn(
+                          'h-full rounded-full transition-[width]',
+                          item.progress.reached ? 'bg-tea' : 'bg-ink/25'
+                        )}
+                        style={{ width: `${Math.max(0, item.progress.percent)}%` }}
+                      />
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-[10px] text-muted">
+                        目标
+                        <input
+                          type="number"
+                          min={0}
+                          max={999999}
+                          step={10}
+                          inputMode="numeric"
+                          value={goals[item.key]}
+                          onChange={event =>
+                            updateGoal(item.key, Number(event.target.value))
+                          }
+                          aria-label={`${item.label}分钟数`}
+                          className="w-[72px] rounded-[4px] border border-line-2/80 bg-paper px-2 py-1 font-mono text-[10px] tabular-nums text-ink outline-none focus:border-tea"
+                        />
+                        分钟
+                      </label>
+                      <span className="font-mono text-[9px] tabular-nums text-muted">
+                        {!item.progress.hasGoal
+                          ? '未设目标'
+                          : item.progress.reached
+                            ? `已达成 · ${Math.round(item.progress.percent)}%`
+                            : `${Math.round(item.progress.percent)}% · 还差 ${formatDuration(item.progress.remainingSeconds)}`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
 
             <section
               aria-labelledby="stats-chart-heading"
@@ -263,6 +441,142 @@ export function StatsView(props: {
               </div>
             </section>
 
+            <section
+              aria-labelledby="stats-heatmap-heading"
+              className="mt-5 rounded-[6px] border border-line-2/70 bg-paper-2 px-5 py-4 shadow-panel"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <div>
+                  <div className="font-mono text-[8.5px] tracking-[.2em] text-muted">
+                    LAST 12 MONTHS
+                  </div>
+                  <h2
+                    id="stats-heatmap-heading"
+                    className="mt-1 font-display text-[18px] font-semibold tracking-[.05em] text-ink"
+                  >
+                    年度阅读热力图
+                  </h2>
+                </div>
+                <div className="flex items-center gap-3 text-[10px] text-muted">
+                  <span>近一年合计 {formatDuration(heatmapTotal)}</span>
+                  <span className="flex items-center gap-1" aria-hidden="true">
+                    少
+                    {['bg-line-2/50', 'bg-tea/25', 'bg-tea/45', 'bg-tea/70', 'bg-tea'].map(
+                      tone => (
+                        <span
+                          key={tone}
+                          className={cn('size-[9px] rounded-[2px]', tone)}
+                        />
+                      )
+                    )}
+                    多
+                  </span>
+                </div>
+              </div>
+              <div className="mt-4 overflow-x-auto border-t border-line pb-1 pt-4">
+                <div
+                  role="img"
+                  aria-label="近一年每天阅读时长热力图"
+                  className="grid w-max grid-flow-col grid-rows-7 gap-[3px]"
+                >
+                  {Array.from({ length: heatmapLead }).map((_, index) => (
+                    <span
+                      key={`lead-${index}`}
+                      aria-hidden="true"
+                      className="size-[10px] rounded-[2px] bg-transparent"
+                    />
+                  ))}
+                  {heatmap.map(day => (
+                    <span
+                      key={day.date}
+                      title={`${day.date} · ${formatDuration(day.seconds)}`}
+                      className={cn('size-[10px] rounded-[2px]', heatLevel(day))}
+                    />
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            <div className="mt-5 grid gap-5 lg:grid-cols-2">
+              {[
+                {
+                  id: 'series',
+                  title: '按系列',
+                  mono: 'BY SERIES',
+                  items: seriesBreakdown,
+                  total: seriesBreakdownTotal,
+                  colorFor: () => undefined as string | undefined
+                },
+                {
+                  id: 'tags',
+                  title: '按标签',
+                  mono: 'BY TAG',
+                  items: tagBreakdown,
+                  total: tagBreakdownTotal,
+                  colorFor: (key: string) => tagColors[key]
+                }
+              ].map(group => (
+                <section
+                  key={group.id}
+                  aria-labelledby={`stats-breakdown-${group.id}`}
+                  className="min-w-0 rounded-[6px] border border-line-2/70 bg-paper-2 p-5 shadow-panel"
+                >
+                  <div className="font-mono text-[8.5px] tracking-[.2em] text-muted">
+                    {group.mono}
+                  </div>
+                  <h2
+                    id={`stats-breakdown-${group.id}`}
+                    className="mt-1 font-display text-[18px] font-semibold tracking-[.05em] text-ink"
+                  >
+                    {group.title}
+                  </h2>
+                  {group.items.length === 0 ? (
+                    <p className="mt-4 border-t border-line pt-4 text-[10.5px] text-muted">
+                      暂无足够阅读记录。
+                    </p>
+                  ) : (
+                    <div className="mt-4 space-y-3 border-t border-line pt-4">
+                      {group.items.map(item => {
+                        const percent =
+                          group.total > 0 ? (item.seconds / group.total) * 100 : 0
+                        const color = group.colorFor(item.key)
+                        return (
+                          <div key={item.key}>
+                            <div className="flex items-center justify-between gap-3 text-[10.5px]">
+                              <span className="flex min-w-0 items-center gap-1.5 text-ink-2">
+                                {group.id === 'tags' && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-2 flex-none rounded-full border border-line-2/70"
+                                    style={{
+                                      backgroundColor: color ?? 'transparent'
+                                    }}
+                                  />
+                                )}
+                                <span className="truncate">{item.label}</span>
+                              </span>
+                              <span className="flex-none font-mono text-[9px] tabular-nums text-muted">
+                                {formatDuration(item.seconds)} · {Math.round(percent)}%
+                              </span>
+                            </div>
+                            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-line">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${Math.max(2, percent)}%`,
+                                  backgroundColor: color ?? 'var(--color-tea, #9a6b4f)'
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
+              ))}
+            </div>
+
             <div className="mt-5 grid gap-5 xl:grid-cols-[1.3fr_1fr]">
               <section
                 aria-labelledby="stats-recent-heading"
@@ -281,7 +595,7 @@ export function StatsView(props: {
                     </h2>
                   </div>
                   <span className="font-mono text-[9px] text-muted">
-                    最近 14 天
+                    近一年
                   </span>
                 </div>
 
@@ -448,7 +762,7 @@ export function StatsView(props: {
             </div>
 
             <p className="mt-5 text-[10px] leading-[1.8] text-muted">
-              计时只在阅读器可见且窗口聚焦时累计；单次采样最多 60 秒，不足 5 秒的片段不记录。临时压缩包不计入统计。
+              计时只在阅读器可见且窗口聚焦时累计；单次采样最多 60 秒，不足 5 秒的片段不记录。临时压缩包不计入统计；按系列/标签统计使用最近一年记录。
             </p>
           </>
         )}

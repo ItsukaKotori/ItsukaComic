@@ -267,7 +267,15 @@ impl ArchiveSessionManager {
                     let _ = std::fs::remove_dir_all(&session.info.temp_dir);
                     return Err(ArchivePageFailure::Unavailable);
                 }
-                *lock(&session.total_bytes) += bytes;
+                let mut total_bytes = lock(&session.total_bytes);
+                if total_bytes.saturating_add(bytes) > session.limits.max_session_bytes {
+                    drop(total_bytes);
+                    let _ = std::fs::remove_file(&path);
+                    session.record_failure(page, ArchivePageFailure::SessionFull);
+                    return Err(ArchivePageFailure::SessionFull);
+                }
+                *total_bytes += bytes;
+                drop(total_bytes);
                 session.clear_failure(page);
                 Ok(path)
             }

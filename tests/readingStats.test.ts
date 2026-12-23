@@ -11,7 +11,13 @@ import {
   startOfLocalDay,
   summarizeReading,
   takeFlushableSession,
-  tickReadingTimer
+  tickReadingTimer,
+  readingStreak,
+  readingHeatmap,
+  aggregateReading,
+  parseReadingGoals,
+  goalProgress,
+  DEFAULT_READING_GOALS
 } from '@shared/readingStats'
 
 const T0 = new Date('2026-12-15T10:00:00.000Z').getTime()
@@ -143,5 +149,103 @@ describe('formatDuration', () => {
     expect(formatDuration(3599)).toBe('1 小时')
     expect(formatDuration(3660)).toBe('1 小时 1 分')
     expect(formatDuration(7200)).toBe('2 小时')
+  })
+})
+
+describe('readingStreak', () => {
+  const now = new Date(2026, 11, 15, 20, 0)
+  const day = (offset: number, seconds = 60) =>
+    session(new Date(2026, 11, 15 + offset, 9, 0).toISOString(), seconds)
+
+  it('counts a streak ending today', () => {
+    expect(readingStreak([day(0), day(-1), day(-2)], now)).toEqual({ current: 3, longest: 3 })
+  })
+
+  it('keeps the streak alive when only yesterday has reading', () => {
+    expect(readingStreak([day(-1), day(-2)], now)).toEqual({ current: 2, longest: 2 })
+  })
+
+  it('breaks the current streak after a gap but keeps the longest run', () => {
+    const streak = readingStreak(
+      [day(-5), day(-4), day(-3), day(-2), day(0)],
+      now
+    )
+    expect(streak.current).toBe(1)
+    expect(streak.longest).toBe(4)
+  })
+
+  it('handles empty sessions', () => {
+    expect(readingStreak([], now)).toEqual({ current: 0, longest: 0 })
+  })
+})
+
+describe('readingHeatmap', () => {
+  it('returns a zero-filled window ending today in local days', () => {
+    const now = new Date(2026, 11, 15, 20, 0)
+    const heatmap = readingHeatmap(
+      [session(new Date(2026, 11, 15, 9, 0).toISOString(), 120)],
+      now,
+      10
+    )
+    expect(heatmap).toHaveLength(10)
+    expect(heatmap[0].date).toBe('2026-12-06')
+    expect(heatmap[9]).toEqual({ date: '2026-12-15', seconds: 120 })
+    expect(heatmap[8].seconds).toBe(0)
+  })
+})
+
+describe('summarizeReading extras', () => {
+  it('reports month/year totals and heatmap', () => {
+    const now = new Date(2026, 11, 15, 20, 0)
+    const summary = summarizeReading(
+      [session(new Date(2026, 11, 15, 9, 0).toISOString(), 60), session(new Date(2026, 10, 30, 9, 0).toISOString(), 30), session(new Date(2025, 11, 1, 9, 0).toISOString(), 10)],
+      100,
+      now
+    )
+    expect(summary.monthSeconds).toBe(60)
+    expect(summary.yearSeconds).toBe(90)
+    expect(summary.heatmap).toHaveLength(365)
+    expect(summary.streak.current).toBe(1)
+  })
+})
+
+describe('aggregateReading', () => {
+  it('aggregates per key and sorts descending', () => {
+    const items = aggregateReading(
+      [session('2026-12-15T10:00:00.000Z', 30), session('2026-12-15T11:00:00.000Z', 50)],
+      item => [
+        { key: item.volumePath, label: 'Vol 1' },
+        ...(item.seconds > 40 ? [{ key: 'tag', label: 'Action' }] : [])
+      ]
+    )
+    expect(items[0]).toEqual({ key: '/lib/A/v1', label: 'Vol 1', seconds: 80 })
+    expect(items[1]).toEqual({ key: 'tag', label: 'Action', seconds: 50 })
+  })
+})
+
+describe('reading goals', () => {
+  it('parses valid goals and falls back to defaults', () => {
+    expect(parseReadingGoals(null)).toEqual(DEFAULT_READING_GOALS)
+    expect(parseReadingGoals('{"monthlyMinutes":120,"yearlyMinutes":900}')).toEqual({
+      monthlyMinutes: 120,
+      yearlyMinutes: 900
+    })
+    expect(parseReadingGoals('not json')).toEqual(DEFAULT_READING_GOALS)
+    expect(parseReadingGoals('{"monthlyMinutes":-5,"yearlyMinutes":99999999}')).toEqual({
+      monthlyMinutes: 0,
+      yearlyMinutes: 999999
+    })
+  })
+
+  it('computes progress against a minute goal', () => {
+    expect(goalProgress(1800, 60)).toEqual({
+      percent: 50,
+      remainingSeconds: 1800,
+      reached: false,
+      hasGoal: true
+    })
+    expect(goalProgress(7200, 60).percent).toBe(100)
+    expect(goalProgress(7200, 60).reached).toBe(true)
+    expect(goalProgress(7200, 0).hasGoal).toBe(false)
   })
 })

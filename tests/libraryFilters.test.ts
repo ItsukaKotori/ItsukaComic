@@ -7,6 +7,7 @@ import {
   seriesFormats,
   seriesIsUnread,
   seriesMatchesFilters,
+  seriesWithoutHiddenVolumes,
   type SeriesFilterState
 } from '@shared/libraryFilters'
 
@@ -602,4 +603,21 @@ it('matches imported volume number and comic title even with customTitle', () =>
   for (const query of ['1.5', '后日谈', 'extra', '4', '1.5 卷']) {
     expect(seriesMatchesFilters(entry, filters({ query }))).toBe(true)
   }
+})
+
+describe('seriesWithoutHiddenVolumes', () => {
+  it('drops hidden volumes and series that become empty', () => {
+    const visible = volume('/lib/A/1', '1')
+    const hidden = volume('/lib/A/2', '2', { hiddenAt: '2026-12-01T00:00:00.000Z' })
+    const onlyHidden = volume('/lib/B/1', '1', { hiddenAt: '2026-12-02T00:00:00.000Z' })
+    const list = [
+      series('/lib/A', 'A', [visible, hidden]),
+      series('/lib/B', 'B', [onlyHidden])
+    ]
+    const filtered = seriesWithoutHiddenVolumes(list)
+    expect(filtered.map(item => item.seriesPath)).toEqual(['/lib/A'])
+    expect(filtered[0].volumes.map(item => item.folderPath)).toEqual(['/lib/A/1/1'])
+    expect(filtered[0].volumes[0]).toBe(visible)
+    expect(seriesWithoutHiddenVolumes(list, true)).toBe(list)
+  })
 })

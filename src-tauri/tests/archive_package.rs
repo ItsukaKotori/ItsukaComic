@@ -221,3 +221,59 @@ fn classifies_unreadable_entries_as_corrupt() {
         ArchiveFailureReason::Corrupt
     );
 }
+
+#[test]
+fn lists_and_materializes_tar_archive() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("10.jpg"), b"ten").unwrap();
+    std::fs::write(source.join("2.jpg"), b"two").unwrap();
+    std::fs::write(source.join("notes.txt"), b"skip").unwrap();
+    // 带 glob 字符的条目名必须按字面提取，不能匹配到别的条目
+    std::fs::write(source.join("a*.jpg"), b"star").unwrap();
+    std::fs::write(source.join("abc.jpg"), b"other").unwrap();
+    let path = dir.path().join("a.cbt");
+    let status = std::process::Command::new("/usr/bin/bsdtar")
+        .arg("-cf")
+        .arg(&path)
+        .arg("-C")
+        .arg(&source)
+        .args(["10.jpg", "2.jpg", "notes.txt", "a*.jpg", "abc.jpg"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let listing = open_archive_listing(&path, &ARCHIVE_LIMITS).unwrap();
+    assert_eq!(listing.page_count, 4);
+    assert_eq!(
+        listing
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2.jpg", "10.jpg", "a*.jpg", "abc.jpg"]
+    );
+    let (page, size) =
+        materialize_page(&listing, 0, &dir.path().join("temp"), &ARCHIVE_LIMITS).unwrap();
+    assert_eq!(std::fs::read(page).unwrap(), b"two");
+    assert_eq!(size, 3);
+    let star = listing
+        .entries
+        .iter()
+        .position(|entry| entry.name == "a*.jpg")
+        .unwrap();
+    let (page, size) =
+        materialize_page(&listing, star, &dir.path().join("temp3"), &ARCHIVE_LIMITS).unwrap();
+    assert_eq!(std::fs::read(page).unwrap(), b"star");
+    assert_eq!(size, 4);
+
+    let tight = itsuka_comic_lib::archive::package::ArchiveLimits {
+        max_page_bytes: 2,
+        ..ARCHIVE_LIMITS
+    };
+    assert_eq!(
+        materialize_page(&listing, 0, &dir.path().join("temp2"), &tight),
+        Err(itsuka_comic_lib::archive::package::ArchivePageError::TooLarge)
+    );
+    assert!(!dir.path().join("temp2").join("page-0.jpg").exists());
+}

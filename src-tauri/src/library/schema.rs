@@ -7,7 +7,7 @@
 use rusqlite::Connection;
 
 /// 书库的 schema 版本,写在 `PRAGMA user_version` 里。
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// v7 里 `hidden_pages` 之前的全部表与索引。
 const V7_SCHEMA_DDL: &str = r#"
@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS comics (
   comic_series TEXT,
   comic_number TEXT,
   comic_count TEXT,
-  comic_volume TEXT
+  comic_volume TEXT,
+  hidden_at TEXT
 );
 CREATE TABLE IF NOT EXISTS comic_pages (
   folder_path TEXT NOT NULL REFERENCES comics(folder_path) ON DELETE CASCADE,
@@ -144,9 +145,35 @@ ALTER TABLE comics ADD COLUMN comic_count TEXT;
 ALTER TABLE comics ADD COLUMN comic_volume TEXT;
 "#;
 
-/// 建出完整的 v10 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
+/// v11 新增的 EPUB 批注/高亮与标签颜色表。幂等，可重复执行。
+pub const V11_TABLES_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS epub_annotations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  volume_path TEXT NOT NULL REFERENCES comics(folder_path)
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  cfi TEXT NOT NULL,
+  excerpt TEXT NOT NULL,
+  note TEXT,
+  color TEXT NOT NULL DEFAULT '#E9C46A',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (volume_path, cfi)
+);
+CREATE INDEX IF NOT EXISTS idx_epub_annotations_volume ON epub_annotations(volume_path);
+CREATE TABLE IF NOT EXISTS tag_meta (
+  name TEXT PRIMARY KEY COLLATE NOCASE,
+  color TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+"#;
+
+/// v10 → v11 给卷增加隐藏时间列（整卷批量隐藏/恢复）。
+pub const V11_COMICS_COLUMN_DDL: &str =
+    "ALTER TABLE comics ADD COLUMN hidden_at TEXT;";
+
+/// 建出完整的 v11 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
 pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
-        "{V7_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}{READING_SESSIONS_DDL}"
+        "{V7_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}{READING_SESSIONS_DDL}{V11_TABLES_DDL}"
     ))
 }

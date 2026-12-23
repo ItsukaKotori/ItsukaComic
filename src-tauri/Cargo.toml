@@ -1,6 +1,6 @@
 [package]
 name = "itsuka-comic"
-version = "0.10.1"
+version = "0.11.0"
 description = "macOS 漫画与文档阅读器"
 authors = ["ItsukaKotori"]
 license = "MIT"

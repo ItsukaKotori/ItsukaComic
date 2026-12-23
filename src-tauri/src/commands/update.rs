@@ -7,6 +7,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::state::AppState;
+use crate::update::install::{UpdateInstallResult, prepare_install, spawn_installer};
 use crate::update::service::{UpdateService, UpdateStatus};
 
 pub fn get_update_status_with(service: &UpdateService) -> UpdateStatus {
@@ -167,4 +168,50 @@ pub fn service_for_data_dir(data_dir: &std::path::Path) -> Arc<UpdateService> {
                 .expect("reqwest client"),
         ),
     }))
+}
+
+/// 在 macOS 上直接安装已校验的更新：挂载 dmg、暂存新版、退出后由脚本替换并重启。
+/// 任何失败都回退为在 Finder 中显示安装包，返回结构化结果让前端提示。
+#[tauri::command(async)]
+pub async fn install_downloaded_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateInstallResult, String> {
+    let Some(dmg) = reveal_target_for(&state.update) else {
+        return Ok(UpdateInstallResult::fallback("尚未下载可安装的更新"));
+    };
+    let current_exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(_) => {
+            let _ = app.opener().reveal_item_in_dir(&dmg);
+            return Ok(UpdateInstallResult::fallback(
+                "无法定位当前应用，已改为在 Finder 中显示安装包",
+            ));
+        }
+    };
+    match prepare_install(&dmg, &current_exe) {
+        Ok(plan) => match spawn_installer(&plan, std::process::id()) {
+            Ok(()) => {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    handle.exit(0);
+                });
+                Ok(UpdateInstallResult::started())
+            }
+            Err(error) => {
+                plan.cleanup();
+                let _ = app.opener().reveal_item_in_dir(&dmg);
+                Ok(UpdateInstallResult::fallback(format!(
+                    "{error}，已改为在 Finder 中显示安装包"
+                )))
+            }
+        },
+        Err(error) => {
+            let _ = app.opener().reveal_item_in_dir(&dmg);
+            Ok(UpdateInstallResult::fallback(format!(
+                "{error}，已改为在 Finder 中显示安装包"
+            )))
+        }
+    }
 }

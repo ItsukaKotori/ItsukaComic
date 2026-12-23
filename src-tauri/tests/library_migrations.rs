@@ -1,4 +1,4 @@
-//! v1–v10 的迁移链,以及 v0 的旧 JSON 导入。
+//! v1–v11 的迁移链,以及 v0 的旧 JSON 导入。
 //!
 //! 前半部分(Task 6)直接在 `BEGIN IMMEDIATE` 事务里调用 v1–v4 的单步函数,逐步单独验证;
 //! 后半部分(Task 7)经 `open_library` 端到端走完整条链路。期望值来自 `src/main/libraryStore.ts`
@@ -11,7 +11,7 @@ mod common;
 use itsuka_comic_lib::library::{
     SCHEMA_VERSION, assign_initial_sort_order, create_schema, group_existing_comics,
     import_legacy_json, migrate_v1_to_v2, migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5,
-    migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8, migrate_v8_to_v9, migrate_v9_to_v10,
+    migrate_v5_to_v6, migrate_v6_to_v7, migrate_v7_to_v8, migrate_v8_to_v9, migrate_v9_to_v10, migrate_v10_to_v11,
     open_library,
 };
 use rusqlite::types::Value;
@@ -195,29 +195,32 @@ fn is_iso_8601_utc(value: &str) -> bool {
         && digits(20..23)
 }
 
-/// v9 库里用户自建的表;`sqlite_*` 是 SQLite 自己的内部对象。
-const V9_TABLES: [&str; 11] = [
+/// v11 库里用户自建的表;`sqlite_*` 是 SQLite 自己的内部对象。
+const V11_TABLES: [&str; 13] = [
     "bookmarks",
     "comic_pages",
     "comic_tags",
     "comics",
+    "epub_annotations",
     "hidden_pages",
     "reading_sessions",
     "series",
     "series_tags",
     "settings",
+    "tag_meta",
     "tags",
     "watched_folders",
 ];
 
-/// v9 库里用户自建的索引。
-const V9_INDEXES: [&str; 11] = [
+/// v11 库里用户自建的索引。
+const V11_INDEXES: [&str; 12] = [
     "idx_bookmarks_locator",
     "idx_bookmarks_page",
     "idx_bookmarks_volume",
     "idx_comic_pages_path",
     "idx_comic_tags_tag",
     "idx_comics_series",
+    "idx_epub_annotations_volume",
     "idx_hidden_pages_page",
     "idx_reading_sessions_started",
     "idx_series_folder",
@@ -225,7 +228,7 @@ const V9_INDEXES: [&str; 11] = [
     "idx_series_tags_tag",
 ];
 
-/// `sqlite_master` 里用户自建的表或索引名,按名字排序,便于与 `V9_TABLES` / `V9_INDEXES` 比较。
+/// `sqlite_master` 里用户自建的表或索引名,按名字排序,便于与 `V11_TABLES` / `V11_INDEXES` 比较。
 fn schema_objects(conn: &Connection, kind: &str) -> Vec<String> {
     let mut names: Vec<String> = rows(
         conn,
@@ -745,8 +748,8 @@ fn v4_to_v5_preserves_bookmarks_and_adds_columns() {
         .unwrap();
     assert_is_v4_uuid(&series_id);
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
-    assert_eq!(schema_objects(&conn, "index"), V9_INDEXES);
+    assert_eq!(schema_objects(&conn, "table"), V11_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V11_INDEXES);
 }
 
 /// `tests/libraryStore.test.ts`:"migrates a v5 database and preserves existing data"。
@@ -914,8 +917,8 @@ fn v5_to_v6_assigns_series_ids_and_tags() {
             .unwrap_err()
     ));
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
-    assert_eq!(schema_objects(&conn, "index"), V9_INDEXES);
+    assert_eq!(schema_objects(&conn, "table"), V11_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V11_INDEXES);
 }
 
 /// `tests/libraryStore.test.ts`:"migrates a v6 database to v7, keeps rows and recreates
@@ -982,8 +985,8 @@ fn v6_to_v7_creates_hidden_pages() {
     assert_eq!(rows(&conn, "SELECT count(*) FROM hidden_pages"), [["0"]]);
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert!(table_exists(&conn, "settings"));
-    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
-    assert_eq!(schema_objects(&conn, "index"), V9_INDEXES);
+    assert_eq!(schema_objects(&conn, "table"), V11_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V11_INDEXES);
 }
 
 /// `backupBeforeV6`:备份必须在事务之前做,并且先 checkpoint,否则 WAL 里的行进不了备份。
@@ -1302,7 +1305,7 @@ fn v9_to_v10_adds_comic_info_columns_and_backs_up() {
 
     let conn = open(&root);
 
-    assert_eq!(user_version(&conn), 10);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     let columns = column_names(&conn, "comics");
     for column in [
         "comic_title",
@@ -1334,6 +1337,95 @@ fn v9_to_v10_adds_comic_info_columns_and_backs_up() {
 }
 
 #[test]
+fn v10_to_v11_adds_hidden_at_annotations_tags_and_backs_up() {
+    let root = TempDir::new().unwrap();
+    let path = common::library_path(root.path());
+    {
+        let v10 = common::build_v10_database(&path);
+        insert_watched(&v10, "/comics");
+        insert_v2_comic(&v10, "/comics/SeriesA/Vol1", "/comics/SeriesA", "Vol1");
+    }
+
+    let conn = open(&root);
+
+    assert_eq!(user_version(&conn), 11);
+    let columns = column_names(&conn, "comics");
+    assert!(columns.contains(&"hidden_at".to_owned()));
+    assert_eq!(
+        rows(&conn, "SELECT comic_title, hidden_at FROM comics"),
+        [["<NULL>", "<NULL>"]]
+    );
+    assert_eq!(
+        column_names(&conn, "epub_annotations"),
+        [
+            "id",
+            "volume_path",
+            "cfi",
+            "excerpt",
+            "note",
+            "color",
+            "created_at",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        column_names(&conn, "tag_meta"),
+        ["name", "color", "updated_at"]
+    );
+    assert_eq!(
+        foreign_keys(&conn, "hidden_pages"),
+        [[
+            "0",
+            "0",
+            "comics",
+            "volume_path",
+            "folder_path",
+            "CASCADE",
+            "CASCADE",
+            "NONE"
+        ]]
+    );
+    // 外键开着:批注随卷级联删除,同一卷同一 CFI 只能有一条
+    conn.execute(
+        "INSERT INTO epub_annotations (volume_path, cfi, excerpt, note, color, created_at, updated_at)
+         VALUES ('/comics/SeriesA/Vol1', 'epubcfi(/6/4)', '摘录', '笔记', '#E9C46A',
+                 '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let duplicate = conn.execute(
+        "INSERT INTO epub_annotations (volume_path, cfi, excerpt, color, created_at, updated_at)
+         VALUES ('/comics/SeriesA/Vol1', 'epubcfi(/6/4)', '重复', '#E9C46A',
+                 '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')",
+        [],
+    );
+    assert!(is_constraint_violation(&duplicate.unwrap_err()));
+    conn.execute(
+        "INSERT INTO tag_meta (name, color, updated_at)
+         VALUES ('奇幻', '#4E6B54', '2026-01-02T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "DELETE FROM comics WHERE folder_path = '/comics/SeriesA/Vol1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&conn, "SELECT count(*) FROM epub_annotations"),
+        [["0"]]
+    );
+    assert_eq!(rows(&conn, "SELECT count(*) FROM tag_meta"), [["1"]]);
+
+    let backup = root.path().join("library.sqlite.v10.bak");
+    assert_eq!(sqlite_user_version(&backup), 10);
+    let backup_conn = Connection::open(&backup).unwrap();
+    assert!(!column_names(&backup_conn, "comics").contains(&"hidden_at".to_owned()));
+    assert!(!table_exists(&backup_conn, "epub_annotations"));
+    assert!(!table_exists(&backup_conn, "tag_meta"));
+}
+
+#[test]
 fn fresh_schema_includes_comic_info_columns() {
     let conn = Connection::open_in_memory().unwrap();
     create_schema(&conn).unwrap();
@@ -1344,19 +1436,24 @@ fn fresh_schema_includes_comic_info_columns() {
         "comic_number",
         "comic_count",
         "comic_volume",
+        "hidden_at",
     ] {
         assert!(
             columns.contains(&column.to_string()),
             "missing column {column}: {columns:?}"
         );
     }
+    assert!(table_exists(&conn, "epub_annotations"));
+    assert!(table_exists(&conn, "tag_meta"));
+    assert_eq!(schema_objects(&conn, "table"), V11_TABLES);
+    assert_eq!(schema_objects(&conn, "index"), V11_INDEXES);
 }
 
-/// 每个入口版本经 `open_library` 都升到同一套 v10 结构,行不丢,迁移前各留一份
-/// `library.sqlite.v5.bak` / `.v6.bak` / `.v7.bak` / `.v8.bak` / `.v9.bak`。`series_id` 只在 v5 → v6 这一步分配:
-/// v1–v5 的系列在这一路里拿到它,v6 起的库早已带着自己的 `series_id`(v6 → v10 不碰系列身份)。
+/// 每个入口版本经 `open_library` 都升到同一套 v11 结构,行不丢,迁移前各留一份
+/// `library.sqlite.v5.bak` / `.v6.bak` / `.v7.bak` / `.v8.bak` / `.v9.bak` / `.v10.bak`。`series_id` 只在 v5 → v6 这一步分配:
+/// v1–v5 的系列在这一路里拿到它,v6 起的库早已带着自己的 `series_id`(v6 → v11 不碰系列身份)。
 #[test]
-fn every_old_version_chains_to_the_v10_schema() {
+fn every_old_version_chains_to_the_v11_schema() {
     for version in 1..SCHEMA_VERSION {
         let root = TempDir::new().unwrap();
         {
@@ -1386,10 +1483,10 @@ fn every_old_version_chains_to_the_v10_schema() {
         let conn = open(&root);
 
         assert_eq!(user_version(&conn), SCHEMA_VERSION, "from v{version}");
-        assert_eq!(schema_objects(&conn, "table"), V9_TABLES, "from v{version}");
+        assert_eq!(schema_objects(&conn, "table"), V11_TABLES, "from v{version}");
         assert_eq!(
             schema_objects(&conn, "index"),
-            V9_INDEXES,
+            V11_INDEXES,
             "from v{version}"
         );
         assert_eq!(
@@ -1483,11 +1580,24 @@ fn only_the_hidden_pages_step_is_repeatable() {
     run_migration(&conn, migrate_v8_to_v9);
     run_migration(&conn, migrate_v8_to_v9);
     assert!(table_exists(&conn, "reading_sessions"));
-    // v9 → v10 的 `ALTER TABLE` 不可重复执行
+    // v9 → v10、v10 → v11 的 `ALTER TABLE` 不可重复执行
     assert!(!column_names(&conn, "comics").contains(&"comic_title".to_owned()));
     run_migration(&conn, migrate_v9_to_v10);
     assert!(column_names(&conn, "comics").contains(&"comic_title".to_owned()));
     let repeated = migration_error(&conn, migrate_v9_to_v10);
+    assert!(
+        repeated.to_string().contains("duplicate column name"),
+        "{repeated}"
+    );
+    assert!(!column_names(&conn, "comics").contains(&"hidden_at".to_owned()));
+    assert!(!table_exists(&conn, "epub_annotations"));
+    assert!(!table_exists(&conn, "tag_meta"));
+    run_migration(&conn, migrate_v10_to_v11);
+    assert!(column_names(&conn, "comics").contains(&"hidden_at".to_owned()));
+    assert!(table_exists(&conn, "epub_annotations"));
+    assert!(index_exists(&conn, "idx_epub_annotations_volume"));
+    assert!(table_exists(&conn, "tag_meta"));
+    let repeated = migration_error(&conn, migrate_v10_to_v11);
     assert!(
         repeated.to_string().contains("duplicate column name"),
         "{repeated}"
@@ -1571,7 +1681,7 @@ fn backup_failure_does_not_block_migration() {
     let conn = open(&root);
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(schema_objects(&conn, "table"), V9_TABLES);
+    assert_eq!(schema_objects(&conn, "table"), V11_TABLES);
 }
 
 /// `tests/libraryStore.test.ts` 的 `legacyRecord()`:一条合法的旧卷记录,`watched` 为

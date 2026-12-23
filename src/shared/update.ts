@@ -30,6 +30,12 @@ export interface UpdateDownloaded {
   path: string
 }
 
+export interface UpdateInstallResult {
+  started: boolean
+  fallback: boolean
+  message?: string
+}
+
 export interface UpdateStatus {
   phase: UpdatePhase
   currentVersion: string

@@ -90,7 +90,7 @@ export function TemporaryView(props: {
       <PageHeader
         eyebrow="TEMPORARY"
         title="临时查看"
-        meta="压缩包只在这里临时查看，不会加入书架。也可以把 CBZ / ZIP 拖进窗口。"
+        meta="压缩包只在这里临时查看，不会加入书架。也可以把 CBZ / ZIP / CBR / RAR / 7z / TAR 拖进窗口。"
         actions={
           <Button
             variant="ink"
@@ -136,7 +136,7 @@ export function TemporaryView(props: {
               还没有临时打开过压缩包
             </h2>
             <p className="mt-2.5 max-w-[380px] text-[11.5px] leading-[1.85] text-muted">
-              把 CBZ / ZIP 拖进窗口，或点右上角「打开压缩包…」。临时查看不会把文件加入书架，也不会出现在搜索与统计里。
+              把 CBZ / ZIP / CBR / RAR / 7z / TAR 拖进窗口，或点右上角「打开压缩包…」。临时查看不会把文件加入书架，也不会出现在搜索与统计里。
             </p>
           </div>
         ) : (

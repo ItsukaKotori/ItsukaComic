@@ -37,8 +37,11 @@ import {
 import { countSeriesByFolder } from '@shared/seriesView'
 import { clampScrollStep, DEFAULT_SCROLL_STEP } from '@shared/readerMath'
 import {
-  resolveScrollStep,
-  SCROLL_STEP_STORAGE_KEY
+  DEFAULT_READER_PREFS,
+  getReaderDefaults,
+  resetReaderDefaults,
+  writeReaderDefault,
+  type ReaderDefaults
 } from '@shared/readerPrefs'
 import { parseReleaseNotes } from '@shared/releaseNotes'
 import changelogText from '../../../../CHANGELOG.md?raw'
@@ -49,6 +52,7 @@ import { useMediaQuery } from '../lib/useMediaQuery'
 import { CatStamp } from './CatStamp'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PageHeader } from './PageHeader'
+import { ReaderDefaultsControls } from './ReaderDefaultsControls'
 import { ReleaseNotesDialog } from './ReleaseNotesDialog'
 import { ScrollStepControls } from './ScrollStepControls'
 import { Button } from './ui/Button'
@@ -79,9 +83,9 @@ const SECTIONS: SettingsSection[] = [
     icon: BookOpen,
     eyebrow: '02 · READING',
     title: '阅读',
-    indexHint: '默认滚动步长',
+    indexHint: '默认阅读偏好',
     description:
-      '连续滚动模式下，按方向键、PageUp/PageDown 或空格每次滚动的默认距离；阅读器内可针对当前卷单独覆盖。'
+      '设置阅读模式、翻页方向、缩放与文字 EPUB 的默认排版；阅读器内按卷修改后会记住该卷，未单独设置或恢复默认的卷跟随这里。'
   },
   {
     key: 'backup',
@@ -137,14 +141,11 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function initialScrollStepDefault(): number {
+function initialReaderDefaults(): ReaderDefaults {
   try {
-    return resolveScrollStep(
-      null,
-      localStorage.getItem(SCROLL_STEP_STORAGE_KEY)
-    )
+    return getReaderDefaults(localStorage)
   } catch {
-    return DEFAULT_SCROLL_STEP
+    return DEFAULT_READER_PREFS
   }
 }
 
@@ -249,9 +250,10 @@ export function SettingsView(props: {
   const [cacheBusy, setCacheBusy] = useState(false)
   const [cacheError, setCacheError] = useState<string | null>(null)
   const [cacheNotice, setCacheNotice] = useState<string | null>(null)
-  const [scrollStepDefault, setScrollStepDefault] = useState(
-    initialScrollStepDefault
+  const [readerDefaults, setReaderDefaults] = useState<ReaderDefaults>(
+    initialReaderDefaults
   )
+  const scrollStepDefault = readerDefaults.scrollStep
   const statusRef = useRef<HTMLDivElement>(null)
   const contentScrollRef = useRef<HTMLDivElement>(null)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
@@ -376,7 +378,7 @@ export function SettingsView(props: {
       } catch {
         // localStorage 不可用时仅保留本次会话状态
       }
-      setScrollStepDefault(initialScrollStepDefault())
+      setReaderDefaults(initialReaderDefaults())
       onLibraryRestored()
       const safety = result.safetyBackup
         ? `安全备份 ${result.safetyBackup.fileName}`
@@ -503,13 +505,28 @@ export function SettingsView(props: {
     setConfirmingMissing(false)
   }
 
-  function changeScrollStepDefault(value: number): void {
-    const next = clampScrollStep(value)
-    setScrollStepDefault(next)
+  function changeReaderDefault<K extends keyof ReaderDefaults>(
+    key: K,
+    value: ReaderDefaults[K]
+  ): void {
+    setReaderDefaults(previous => ({ ...previous, [key]: value }))
     try {
-      localStorage.setItem(SCROLL_STEP_STORAGE_KEY, String(next))
+      writeReaderDefault(localStorage, key, value)
     } catch {
       // localStorage 不可用时仅保留本次会话状态
+    }
+  }
+
+  function changeScrollStepDefault(value: number): void {
+    changeReaderDefault('scrollStep', clampScrollStep(value))
+  }
+
+  function resetAllReaderDefaults(): void {
+    setReaderDefaults(DEFAULT_READER_PREFS)
+    try {
+      resetReaderDefaults(localStorage)
+    } catch {
+      // localStorage 不可用时仅恢复本次会话状态
     }
   }
 
@@ -726,6 +743,16 @@ export function SettingsView(props: {
 
         <p className="mt-4 text-[10px] leading-[1.85] text-muted">
           范围 5%–100%，每个百分点一档。阅读器连续模式顶部可按卷单独覆盖并记住；修改这里的默认值只影响未单独设置步长的卷。
+        </p>
+
+        <ReaderDefaultsControls
+          defaults={readerDefaults}
+          onChange={changeReaderDefault}
+          onReset={resetAllReaderDefaults}
+        />
+
+        <p className="mt-4 text-[10px] leading-[1.85] text-muted">
+          这里的默认值随偏好一起进入备份。阅读器「更多」菜单中的「恢复默认阅读设置」会清除当前卷的覆盖项，使其重新跟随默认。
         </p>
       </div>
     )
@@ -1154,22 +1181,44 @@ export function SettingsView(props: {
                       {downloaded.tag}
                     </strong>
                   </span>
-                  <Button
-                    variant="outline"
-                    className="h-7 gap-1.5 px-2.5 text-[10px]"
-                    onClick={() => void update.showDownload()}
-                  >
-                    <FolderOpen
-                      aria-hidden="true"
-                      strokeWidth={1.7}
-                      className="size-3"
-                    />
-                    在 Finder 中显示
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="primary"
+                      className="h-7 gap-1.5 px-2.5 text-[10px]"
+                      disabled={update.installing}
+                      aria-busy={update.installing}
+                      onClick={() => void update.install()}
+                    >
+                      <Download
+                        aria-hidden="true"
+                        strokeWidth={1.7}
+                        className="size-3"
+                      />
+                      {update.installing ? '正在准备安装…' : '立即安装并重启'}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-7 gap-1.5 px-2.5 text-[10px]"
+                      disabled={update.installing}
+                      onClick={() => void update.showDownload()}
+                    >
+                      <FolderOpen
+                        aria-hidden="true"
+                        strokeWidth={1.7}
+                        className="size-3"
+                      />
+                      在 Finder 中显示
+                    </Button>
+                  </div>
                 </div>
                 <p className="mt-1.5 text-[9.5px] leading-[1.7] text-muted">
-                  退出 ItsukaComic 后打开 dmg，把 ItsukaComic 拖进「应用程序」并替换旧版本。
+                  自动挂载安装包、替换应用并重启；若无法自动安装会改为在 Finder 中显示，也可手动拖动安装。
                 </p>
+                {update.installFallback && (
+                  <p role="status" className="mt-1.5 text-[9.5px] leading-[1.7] text-tea">
+                    {update.installFallback}
+                  </p>
+                )}
               </div>
             )}
 

@@ -145,3 +145,43 @@ export function clampScrollStep(value: number): number {
 export function scrollStepPx(viewportHeight: number, stepPercent: number): number {
   return (viewportHeight * clampScrollStep(stepPercent)) / 100
 }
+
+
+export type ClickZone = 'left' | 'center' | 'right'
+
+/** 方向键在单页/双页模式下的翻页步长：RTL 时左右方向互换 */
+export function readerArrowStep(
+  key: 'ArrowLeft' | 'ArrowRight',
+  direction: 'rtl' | 'ltr'
+): number {
+  const ltr = key === 'ArrowRight' ? 1 : -1
+  return direction === 'rtl' ? -ltr : ltr
+}
+
+/** 按点击位置占视口宽度的比例划分左/中/右三个区域 */
+export function clickZoneForFraction(fraction: number): ClickZone {
+  if (!Number.isFinite(fraction)) return 'center'
+  if (fraction < 1 / 3) return 'left'
+  if (fraction > 2 / 3) return 'right'
+  return 'center'
+}
+
+/** 点击左右区域对应的翻页步长；中间区域返回 null（切换工具栏） */
+export function clickPagingStep(
+  zone: ClickZone,
+  direction: 'rtl' | 'ltr'
+): number | null {
+  if (zone === 'center') return null
+  const ltr = zone === 'right' ? 1 : -1
+  return direction === 'rtl' ? -ltr : ltr
+}
+
+/** 触控板横向滑动：RTL 时方向与阅读方向一致地反转，纵向滑动不变 */
+export function horizontalWheelDelta(
+  delta: number,
+  horizontal: boolean,
+  direction: 'rtl' | 'ltr'
+): number {
+  if (!horizontal) return delta
+  return direction === 'rtl' ? -delta : delta
+}

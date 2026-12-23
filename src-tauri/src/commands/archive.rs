@@ -1,4 +1,4 @@
-//! 临时 CBZ/ZIP 归档命令：打开、进度、关闭与最近历史。
+//! 临时 CBZ/ZIP 与 CBR/RAR/7z/TAR 归档命令：打开、进度、关闭与最近历史。
 
 use std::path::Path;
 
@@ -12,7 +12,7 @@ use crate::archive::session::{ArchivePageFailure, ArchiveSessionInfo, ArchiveSes
 use crate::library::OpenComicResult;
 use crate::state::AppState;
 
-const ARCHIVE_FILTERS: [&str; 2] = ["cbz", "zip"];
+const ARCHIVE_FILTERS: [&str; 8] = ["cbz", "zip", "cbr", "rar", "cb7", "7z", "cbt", "tar"];
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]

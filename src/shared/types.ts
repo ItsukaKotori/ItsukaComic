@@ -1,5 +1,5 @@
 import type { HiddenPage } from './hiddenPages'
-import type { UpdateStatus } from './update'
+import type { UpdateInstallResult, UpdateStatus } from './update'
 
 export type ComicKind = 'images' | 'pdf' | 'epub'
 export type ReaderKind = ComicKind | 'archive'
@@ -90,6 +90,8 @@ export interface ComicSummary {
   isFinished: boolean
   isMissing: boolean
   addedAt: string
+  /** 非空表示该卷被批量隐藏，仅「显示已隐藏」时可见 */
+  hiddenAt?: string | null
 }
 
 /** 打开漫画或迁移旧数据时使用的完整记录 */
@@ -524,6 +526,41 @@ export type SeriesRelinkResult =
   | { ok: true; movedVolumes: number }
   | { ok: false; reason: SeriesRelinkFailure }
 
+/** EPUB 文字批注 / 高亮 */
+export interface EpubAnnotation {
+  id: number
+  volumePath: string
+  cfi: string
+  excerpt: string
+  note: string | null
+  color: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface EpubAnnotationInput {
+  cfi: string
+  excerpt: string
+  note?: string | null
+  color?: string
+}
+
+export interface TagOverview {
+  name: string
+  color: string | null
+  seriesCount: number
+  volumeCount: number
+}
+
+export type TagMutationResult =
+  | { ok: true; tags: TagOverview[] }
+  | { ok: false; reason: string }
+
+export interface BatchTagReport {
+  matchedVolumes: number
+  affectedSeries: number
+}
+
 export interface ComicApi {
   getLibrary(): Promise<LibrarySnapshot>
   addWatchedFolder(): Promise<string | null>
@@ -622,5 +659,21 @@ export interface ComicApi {
   setAutoCheckUpdates(enabled: boolean): Promise<UpdateStatus>
   openUpdateRelease(): Promise<void>
   showDownloadedUpdate(): Promise<void>
+  installDownloadedUpdate(): Promise<UpdateInstallResult>
   onUpdateChanged(listener: (status: UpdateStatus) => void): () => void
+  getEpubAnnotations(volumePath: string): Promise<EpubAnnotation[]>
+  saveEpubAnnotation(
+    volumePath: string,
+    annotation: EpubAnnotationInput
+  ): Promise<EpubAnnotation>
+  deleteEpubAnnotation(id: number): Promise<boolean>
+  getTagOverview(): Promise<TagOverview[]>
+  setTagColor(name: string, color: string | null): Promise<TagMutationResult>
+  renameTag(oldName: string, newName: string): Promise<TagMutationResult>
+  mergeTags(from: string, to: string): Promise<TagMutationResult>
+  deleteTag(name: string): Promise<TagMutationResult>
+  batchSetRead(volumePaths: string[], read: boolean): Promise<number>
+  batchAddTags(volumePaths: string[], tags: string[]): Promise<BatchTagReport>
+  batchRemoveTags(volumePaths: string[], tags: string[]): Promise<BatchTagReport>
+  batchSetHidden(volumePaths: string[], hidden: boolean): Promise<number>
 }

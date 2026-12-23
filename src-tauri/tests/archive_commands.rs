@@ -117,8 +117,10 @@ fn open_archive_path_classifies_failures() {
     let fixture = fixture();
     let root = fixture.dir.path();
 
-    std::fs::write(root.join("a.cbr"), b"x").unwrap();
-    assert_eq!(reason(open(&fixture, &root.join("a.cbr"))), "Unsupported");
+    std::fs::write(root.join("a.txt"), b"x").unwrap();
+    assert_eq!(reason(open(&fixture, &root.join("a.txt"))), "Unsupported");
+    std::fs::write(root.join("bad.cbr"), b"x").unwrap();
+    assert_eq!(reason(open(&fixture, &root.join("bad.cbr"))), "NotZip");
     assert_eq!(reason(open(&fixture, Path::new("relative.cbz"))), "Missing");
     assert_eq!(reason(open(&fixture, &root.join("missing.cbz"))), "Missing");
 
@@ -205,4 +207,34 @@ fn comic_url_archive_ref_uses_d() {
     let tile = parse_comic_request("comic://d/archive%3Aabc-123%231?tile=2").unwrap();
     assert!(matches!(tile, ComicRequest::Asset { tile: Some(2), .. }));
     assert!(parse_comic_request("comic://f/archive%3Aabc%230").is_err());
+}
+
+#[test]
+fn opens_external_archive_via_bsdtar() {
+    let fixture = fixture();
+    let root = fixture.dir.path();
+    let source = root.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("2.png"), png(2, 2)).unwrap();
+    std::fs::write(source.join("1.png"), png(3, 3)).unwrap();
+    std::fs::write(source.join("readme.txt"), b"ignored").unwrap();
+    let archive = root.join("book.cbt");
+    let status = std::process::Command::new("/usr/bin/bsdtar")
+        .args(["-cf"])
+        .arg(&archive)
+        .args(["-C"])
+        .arg(&source)
+        .args(["1.png", "2.png", "readme.txt"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let detail = detail(open(&fixture, &archive));
+    assert_eq!(detail.kind, "archive");
+    assert_eq!(detail.page_count, 2);
+    let session_id = detail.session_id.clone().unwrap();
+    let first = fixture.archives.page_path(&session_id, 0).unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), png(3, 3));
+    let second = fixture.archives.page_path(&session_id, 1).unwrap();
+    assert_eq!(std::fs::read(&second).unwrap(), png(2, 2));
 }

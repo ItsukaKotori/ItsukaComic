@@ -11,7 +11,10 @@ import {
   ChevronDown,
   ChevronUp,
   PanelLeftClose,
-  Search
+  Plus,
+  Search,
+  Settings2,
+  X
 } from 'lucide-react'
 import type {
   SeriesFilterCounts,
@@ -20,6 +23,7 @@ import type {
   SeriesReadingState,
   YearCounts
 } from '@shared/libraryFilters'
+import type { SavedLibraryView } from '@shared/libraryViews'
 import { cn } from '../lib/cn'
 import { FilterChips, activeFilterCount } from './FilterChips'
 
@@ -73,17 +77,22 @@ function recordCount(record: Record<string, number>, label: string): number {
 function Section({
   title,
   aside,
+  action,
   children
 }: {
   title: string
   aside?: string
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="border-t border-line py-4 first:border-t-0 first:pt-0">
-      <div className="mb-2 flex items-baseline justify-between gap-2">
-        <h3 className="text-[9.5px] font-medium tracking-[.18em] text-muted">{title}</h3>
-        {aside && <span className="font-mono text-[8.5px] text-muted/70">{aside}</span>}
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-[9.5px] font-medium tracking-[.18em] text-muted">{title}</h3>
+          {aside && <span className="font-mono text-[8.5px] text-muted/70">{aside}</span>}
+        </div>
+        {action}
       </div>
       {children}
     </section>
@@ -127,11 +136,13 @@ function OptionRow({
   label,
   count,
   checked,
+  color,
   onToggle
 }: {
   label: string
   count: number
   checked: boolean
+  color?: string
   onToggle(): void
 }) {
   return (
@@ -156,6 +167,13 @@ function OptionRow({
       >
         <Check strokeWidth={2.4} className="size-2.5" />
       </span>
+      {color && (
+        <span
+          aria-hidden="true"
+          className="size-2 flex-none rounded-full border border-line-2/60"
+          style={{ backgroundColor: color }}
+        />
+      )}
       <span className="min-w-0 flex-1 truncate text-[10.5px]">{label}</span>
       <span
         className={cn(
@@ -266,6 +284,12 @@ export function FilterSidebar(props: {
   viewMode?: 'series' | 'flat'
   mobile: boolean
   autoFocusClose?: boolean
+  savedViews?: SavedLibraryView[]
+  tagColors?: Record<string, string>
+  onApplyView?(view: SavedLibraryView): void
+  onDeleteView?(id: string): void
+  onSaveView?(name: string): boolean
+  onManageTags?(): void
   onChange(filters: SeriesFilterState): void
   onClear(): void
   onCollapse(): void
@@ -280,6 +304,12 @@ export function FilterSidebar(props: {
     viewMode = 'series',
     mobile,
     autoFocusClose,
+    savedViews = [],
+    tagColors = {},
+    onApplyView,
+    onDeleteView,
+    onSaveView,
+    onManageTags,
     onChange,
     onClear,
     onCollapse
@@ -288,6 +318,28 @@ export function FilterSidebar(props: {
   const [tagSearch, setTagSearch] = useState('')
   const [showAllTags, setShowAllTags] = useState(false)
   const [authorSearch, setAuthorSearch] = useState('')
+  const [savingView, setSavingView] = useState(false)
+  const [viewName, setViewName] = useState('')
+  const [viewError, setViewError] = useState<string | null>(null)
+
+  function submitView(): void {
+    const name = viewName.trim()
+    if (!name) {
+      setViewError('请输入视图名称。')
+      return
+    }
+    if (!onSaveView?.(name)) {
+      setViewError('无法保存视图。')
+      return
+    }
+    setViewError(null)
+    setViewName('')
+    setSavingView(false)
+  }
+
+  function colorFor(tag: string): string | undefined {
+    return tagColors[normalize(tag)]
+  }
 
   const filterCount = activeFilterCount(filters)
   const allTags = useMemo(() => Object.keys(allCounts.tags), [allCounts.tags])
@@ -478,7 +530,111 @@ export function FilterSidebar(props: {
           </div>
         )}
 
-        <Section title="标签">
+        <Section
+          title="保存的视图"
+          aside={savedViews.length > 0 ? `${savedViews.length} 个` : undefined}
+        >
+          {savedViews.length > 0 && (
+            <div className="mb-2 space-y-0.5" role="list" aria-label="已保存的筛选视图">
+              {savedViews.map(view => (
+                <div
+                  key={view.id}
+                  role="listitem"
+                  className="group flex items-center gap-1 rounded-[2px] transition-colors hover:bg-ink/5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onApplyView?.(view)}
+                    title={`应用视图：${view.name}`}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-[5px] text-left text-[10.5px] text-ink-2 transition-colors hover:text-ink"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{view.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteView?.(view.id)}
+                    aria-label={`删除视图 ${view.name}`}
+                    title="删除视图"
+                    className="flex size-6 flex-none items-center justify-center rounded-[2px] text-muted/60 transition-colors hover:bg-tea/10 hover:text-tea"
+                  >
+                    <X aria-hidden="true" strokeWidth={1.9} className="size-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {savingView ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  autoFocus
+                  value={viewName}
+                  onChange={event => {
+                    setViewName(event.target.value)
+                    setViewError(null)
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      submitView()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      setSavingView(false)
+                      setViewError(null)
+                    }
+                  }}
+                  placeholder="视图名称"
+                  aria-label="视图名称"
+                  maxLength={40}
+                  className="h-7 min-w-0 flex-1 rounded-[2px] border border-line bg-paper px-2 text-[10.5px] text-ink outline-none placeholder:text-muted/60 focus:border-tea"
+                />
+                <button
+                  type="button"
+                  onClick={submitView}
+                  className="h-7 flex-none rounded-[2px] bg-tea px-2 text-[9.5px] font-medium text-paper-2 transition-colors hover:bg-tea-hi"
+                >
+                  保存
+                </button>
+              </div>
+              {viewError && (
+                <p role="alert" className="px-0.5 text-[9.5px] text-tea">
+                  {viewError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!onSaveView}
+              onClick={() => {
+                setSavingView(true)
+                setViewError(null)
+              }}
+              className="flex h-7 items-center gap-1 rounded-[2px] border border-dashed border-line-2 px-2 text-[9.5px] text-muted transition-colors hover:border-tea/50 hover:text-tea disabled:opacity-40"
+            >
+              <Plus aria-hidden="true" strokeWidth={1.8} className="size-3" />
+              保存当前筛选与排序
+            </button>
+          )}
+        </Section>
+
+        <Section
+          title="标签"
+          action={
+            onManageTags ? (
+              <button
+                type="button"
+                onClick={onManageTags}
+                className="flex items-center gap-1 text-[9px] text-muted transition-colors hover:text-tea"
+              >
+                <Settings2 aria-hidden="true" strokeWidth={1.7} className="size-3" />
+                管理
+              </button>
+            ) : undefined
+          }
+        >
           {allTags.length > 20 && (
             <SearchField
               value={tagSearch}
@@ -499,6 +655,7 @@ export function FilterSidebar(props: {
                 label={tag}
                 count={recordCount(counts.tags, tag)}
                 checked
+                color={colorFor(tag)}
                 onToggle={() => toggleTag(tag)}
               />
             ))}
@@ -509,6 +666,7 @@ export function FilterSidebar(props: {
                 label={tag}
                 count={recordCount(counts.tags, tag)}
                 checked={false}
+                color={colorFor(tag)}
                 onToggle={() => toggleTag(tag)}
               />
             ))}

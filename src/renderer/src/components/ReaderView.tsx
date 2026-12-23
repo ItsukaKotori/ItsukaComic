@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { WheelEvent as ReactWheelEvent } from 'react'
+import type { MouseEvent as ReactMouseEvent, WheelEvent as ReactWheelEvent } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import {
   ArrowUpDown,
@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Keyboard,
   List,
+  RotateCcw,
   X
 } from 'lucide-react'
 import {
@@ -15,14 +16,17 @@ import {
   clampPageIndex,
   clampScrollStep,
   clampZoom,
-  DEFAULT_SCROLL_STEP,
+  clickPagingStep,
+  clickZoneForFraction,
   FALLBACK_PAGE_ASPECT,
+  horizontalWheelDelta,
   isFinishedAt,
   layoutSpread,
   MAX_ZOOM,
   MIN_ZOOM,
   pageProgress,
   pageStepProgress,
+  readerArrowStep,
   scrollStepPx,
   spreadIndexForPage
 } from '@shared/readerMath'
@@ -37,11 +41,24 @@ import { isDocRef } from '@shared/pageRef'
 import { saveReaderProgress } from '@shared/readerPersistence'
 import {
   carryReaderPrefs,
+  clearVolumeReaderPrefs,
+  DEFAULT_READER_PREFS,
+  getReaderDefaults,
+  parseReadingDirection,
+  parseReadingMode,
   parseScrollStep,
+  parseZoomPref,
+  READER_VOLUME_PREF_KEYS,
   readerPrefKey,
-  resolveScrollStep,
-  SCROLL_STEP_STORAGE_KEY
+  type ReaderDefaults,
+  type ReadingDirection,
+  type ReadingMode
 } from '@shared/readerPrefs'
+import {
+  MAX_PRELOAD_CACHE,
+  planPreloadTargets,
+  trimPreloadCache
+} from '@shared/readerPreload'
 import { api, comicUrl } from '../api'
 import { volumeFolderName } from '@shared/comicMeta'
 import { cn } from '../lib/cn'
@@ -63,11 +80,7 @@ import {
   type ReaderShortcutGroup
 } from './ReaderChrome'
 
-const READING_MODE_KEY = 'itsuka.reading-mode'
-const READING_DIRECTION_KEY = 'itsuka.reading-direction'
 const ZOOM_STEP = 0.25
-type ReadingMode = 'scroll' | 'page' | 'double'
-type ReadingDirection = 'rtl' | 'ltr'
 
 /** 撤销隐藏的浮动提示:记录刚隐藏的页引用与提示文案 */
 interface UndoNotice {
@@ -83,45 +96,16 @@ function storedPref(volumePath: string, key: string): string | null {
   }
 }
 
-function initialReadingMode(volumePath: string): ReadingMode {
-  const stored = storedPref(volumePath, 'mode')
-  if (stored === 'page' || stored === 'double' || stored === 'scroll') return stored
+function readReaderDefaults(): ReaderDefaults {
   try {
-    const global = localStorage.getItem(READING_MODE_KEY)
-    return global === 'page' || global === 'double' ? global : 'scroll'
+    return getReaderDefaults(localStorage)
   } catch {
-    return 'scroll'
+    return DEFAULT_READER_PREFS
   }
-}
-
-function initialReadingDirection(volumePath: string): ReadingDirection {
-  const stored = storedPref(volumePath, 'direction')
-  if (stored === 'ltr' || stored === 'rtl') return stored
-  try {
-    return localStorage.getItem(READING_DIRECTION_KEY) === 'ltr' ? 'ltr' : 'rtl'
-  } catch {
-    return 'rtl'
-  }
-}
-
-function initialZoom(volumePath: string): number {
-  const stored = Number.parseFloat(storedPref(volumePath, 'zoom') ?? '')
-  return Number.isFinite(stored) ? clampZoom(stored) : 1
 }
 
 function initialScrollStepOverride(volumePath: string): number | null {
   return parseScrollStep(storedPref(volumePath, 'scroll-step'))
-}
-
-function initialScrollStepDefault(): number {
-  try {
-    return resolveScrollStep(
-      null,
-      localStorage.getItem(SCROLL_STEP_STORAGE_KEY)
-    )
-  } catch {
-    return DEFAULT_SCROLL_STEP
-  }
 }
 
 function ReaderHeader() {
@@ -157,19 +141,38 @@ export function ReaderView(props: {
   const [pageSizesByRef, setPageSizesByRef] = useState<Map<string, PageSize>>(
     () => new Map()
   )
-  const [mode, setMode] = useState<ReadingMode>(() => initialReadingMode(detail.folderPath))
-  const [direction, setDirection] = useState<ReadingDirection>(() =>
-    initialReadingDirection(detail.folderPath)
+  const defaultsRef = useRef<ReaderDefaults | null>(null)
+  if (!defaultsRef.current) defaultsRef.current = readReaderDefaults()
+  const readerDefaults = defaultsRef.current
+  const [mode, setMode] = useState<ReadingMode>(
+    () => parseReadingMode(storedPref(detail.folderPath, 'mode')) ?? readerDefaults.mode
+  )
+  const [modeOverride, setModeOverride] = useState(
+    () => parseReadingMode(storedPref(detail.folderPath, 'mode')) !== null
+  )
+  const [direction, setDirection] = useState<ReadingDirection>(
+    () =>
+      parseReadingDirection(storedPref(detail.folderPath, 'direction')) ??
+      readerDefaults.direction
+  )
+  const [directionOverride, setDirectionOverride] = useState(
+    () => parseReadingDirection(storedPref(detail.folderPath, 'direction')) !== null
   )
   const [pageIndex, setPageIndex] = useState(initialIndex)
   const [coverNotice, setCoverNotice] = useState<string | null>(null)
   const [chromeVisible, setChromeVisible] = useState(mode === 'scroll')
   const [progress, setProgress] = useState(detail.progress)
-  const [zoom, setZoom] = useState(() => initialZoom(detail.folderPath))
-  const [scrollStepDefault] = useState(() => initialScrollStepDefault())
+  const [zoom, setZoom] = useState(
+    () => parseZoomPref(storedPref(detail.folderPath, 'zoom')) ?? readerDefaults.zoom
+  )
+  const [zoomOverride, setZoomOverride] = useState(
+    () => parseZoomPref(storedPref(detail.folderPath, 'zoom')) !== null
+  )
+  const [scrollStepDefault] = useState(() => readerDefaults.scrollStep)
   const [scrollStepOverride, setScrollStepOverride] = useState<number | null>(
     () => initialScrollStepOverride(detail.folderPath)
   )
+  const clickPaging = readerDefaults.clickPaging
   const scrollStep = scrollStepOverride ?? scrollStepDefault
   const [stepOpen, setStepOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -217,6 +220,7 @@ export function ReaderView(props: {
   // applyPageState 每次自增;挂载期隐藏列表取回结果仅在 epoch 未变时生效
   const hiddenEpochRef = useRef(0)
   const probedRefsRef = useRef<Set<string>>(new Set())
+  const preloadCacheRef = useRef<Map<string, HTMLImageElement>>(new Map())
 
   const handlePageSize = useCallback(
     (pageRef: string, size: PageSize) => {
@@ -294,31 +298,36 @@ export function ReaderView(props: {
     }
   }, [detail.folderPath, temporary])
 
+  // 按卷覆盖：只有在本卷主动改过才写入，否则删除键并跟随全局默认
   useEffect(() => {
     try {
-      localStorage.setItem(readerPrefKey(detail.folderPath, 'mode'), mode)
-      localStorage.setItem(READING_MODE_KEY, mode)
+      const key = readerPrefKey(detail.folderPath, 'mode')
+      if (modeOverride) localStorage.setItem(key, mode)
+      else localStorage.removeItem(key)
     } catch {
       // localStorage may be unavailable; the session default still works
     }
-  }, [mode, detail.folderPath])
+  }, [mode, modeOverride, detail.folderPath])
 
   useEffect(() => {
     try {
-      localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
-      localStorage.setItem(READING_DIRECTION_KEY, direction)
+      const key = readerPrefKey(detail.folderPath, 'direction')
+      if (directionOverride) localStorage.setItem(key, direction)
+      else localStorage.removeItem(key)
     } catch {
       // localStorage may be unavailable; the session default still works
     }
-  }, [direction, detail.folderPath])
+  }, [direction, directionOverride, detail.folderPath])
 
   useEffect(() => {
     try {
-      localStorage.setItem(readerPrefKey(detail.folderPath, 'zoom'), String(zoom))
+      const key = readerPrefKey(detail.folderPath, 'zoom')
+      if (zoomOverride) localStorage.setItem(key, String(zoom))
+      else localStorage.removeItem(key)
     } catch {
       // localStorage may be unavailable; the session default still works
     }
-  }, [zoom, detail.folderPath])
+  }, [zoom, zoomOverride, detail.folderPath])
 
   useEffect(() => {
     try {
@@ -375,6 +384,7 @@ export function ReaderView(props: {
       event.preventDefault()
       const step = event.deltaY < 0 ? 0.1 : -0.1
       setZoom(current => clampZoom(current + step))
+      setZoomOverride(true)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
@@ -496,6 +506,64 @@ export function ReaderView(props: {
     }
   }, [pages, detail.kind, initialIndex, handlePageSize])
 
+  // 预加载下一页/下两页与前页，并限制缓存上限；换卷后清理过时任务
+  useEffect(() => {
+    const cache = preloadCacheRef.current
+    if (mode === 'scroll') {
+      for (const [key, image] of cache) {
+        image.onload = null
+        image.onerror = null
+        image.src = ''
+        cache.delete(key)
+      }
+      return
+    }
+    const center =
+      mode === 'double'
+        ? (activeSpread?.end ?? pageIndex)
+        : pageIndex
+    const targetIndexes = planPreloadTargets(center, pages.length)
+    const needed = new Set<string>()
+    if (pages[pageIndex]) needed.add(pages[pageIndex])
+    if (mode === 'double' && activeSpread) {
+      for (let i = activeSpread.start; i <= activeSpread.end; i += 1) {
+        if (pages[i]) needed.add(pages[i])
+      }
+    }
+    for (const index of targetIndexes) {
+      const path = pages[index]
+      if (path) needed.add(path)
+    }
+    trimPreloadCache(cache, needed, MAX_PRELOAD_CACHE, (_key, image) => {
+      image.onload = null
+      image.onerror = null
+      image.src = ''
+    })
+    for (const index of targetIndexes) {
+      const path = pages[index]
+      if (!path || cache.has(path)) continue
+      const image = new Image()
+      image.decoding = 'async'
+      image.onerror = () => {
+        if (cache.get(path) === image) cache.delete(path)
+      }
+      cache.set(path, image)
+      image.src = comicUrl(path)
+    }
+  }, [mode, pageIndex, pages, activeSpread])
+
+  useEffect(() => {
+    return () => {
+      const cache = preloadCacheRef.current
+      for (const image of cache.values()) {
+        image.onload = null
+        image.onerror = null
+        image.src = ''
+      }
+      cache.clear()
+    }
+  }, [])
+
   useEffect(() => {
     if (!scrollerEl) return
     const raf = requestAnimationFrame(() => paintProgress(false, true))
@@ -541,12 +609,15 @@ export function ReaderView(props: {
     }
     flushSave()
     try {
-      localStorage.setItem(readerPrefKey(detail.folderPath, 'mode'), mode)
-      localStorage.setItem(readerPrefKey(detail.folderPath, 'direction'), direction)
-      localStorage.setItem(readerPrefKey(detail.folderPath, 'zoom'), String(zoom))
-      const stepKey = readerPrefKey(detail.folderPath, 'scroll-step')
-      if (scrollStepOverride === null) localStorage.removeItem(stepKey)
-      else localStorage.setItem(stepKey, String(scrollStepOverride))
+      const write = (key: string, value: string, override: boolean): void => {
+        const storageKey = readerPrefKey(detail.folderPath, key)
+        if (override) localStorage.setItem(storageKey, value)
+        else localStorage.removeItem(storageKey)
+      }
+      write('mode', mode, modeOverride)
+      write('direction', direction, directionOverride)
+      write('zoom', String(zoom), zoomOverride)
+      write('scroll-step', String(scrollStepOverride ?? ''), scrollStepOverride !== null)
       carryReaderPrefs(localStorage, detail.folderPath, volumePath, [
         'mode',
         'direction',
@@ -658,8 +729,19 @@ export function ReaderView(props: {
     setBookmarksOpen(true)
   }
 
-  function switchMode(next: ReadingMode): void {
-    if (next === mode) return
+  function turnPage(step: number): void {
+    if (mode === 'double') {
+      goToSpread(spreadIndexForPage(spreads, pageIndexRef.current) + step)
+    } else {
+      goToPage(pageIndexRef.current + step)
+    }
+  }
+
+  function switchMode(next: ReadingMode, markOverride = true): void {
+    if (next === mode) {
+      if (markOverride) setModeOverride(true)
+      return
+    }
 
     if (mode === 'double' && activeSpread) {
       pageIndexRef.current = activeSpread.end
@@ -686,15 +768,51 @@ export function ReaderView(props: {
     }
 
     setChromeVisible(next === 'scroll')
+    setModeOverride(markOverride)
     setMode(next)
+  }
+
+  function changeDirection(next: ReadingDirection): void {
+    setDirection(next)
+    setDirectionOverride(true)
+  }
+
+  function changeZoom(next: number): void {
+    setZoom(clampZoom(next))
+    setZoomOverride(true)
   }
 
   function zoomIn(): void {
     setZoom(current => clampZoom(current + ZOOM_STEP))
+    setZoomOverride(true)
   }
 
   function zoomOut(): void {
     setZoom(current => clampZoom(current - ZOOM_STEP))
+    setZoomOverride(true)
+  }
+
+  const hasPrefOverrides =
+    modeOverride ||
+    directionOverride ||
+    zoomOverride ||
+    scrollStepOverride !== null
+
+  function resetReaderPrefs(): void {
+    try {
+      clearVolumeReaderPrefs(localStorage, detail.folderPath, READER_VOLUME_PREF_KEYS)
+    } catch {
+      // localStorage 不可用时仍恢复本会话默认值
+    }
+    const defaults = defaultsRef.current ?? DEFAULT_READER_PREFS
+    setModeOverride(false)
+    setDirectionOverride(false)
+    setZoomOverride(false)
+    setScrollStepOverride(null)
+    if (defaults.mode !== modeRef.current) switchMode(defaults.mode, false)
+    setDirection(defaults.direction)
+    setZoom(clampZoom(defaults.zoom))
+    showNotice('已恢复默认阅读设置')
   }
 
   function changeScrollStep(next: number): void {
@@ -898,12 +1016,13 @@ export function ReaderView(props: {
   }
 
   function handlePageWheel(event: ReactWheelEvent<HTMLDivElement>): void {
-    const raw =
-      Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+    const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+    const raw = horizontal ? event.deltaX : event.deltaY
     const delta = event.deltaMode === 1 ? raw * 16 : raw
     if (!delta) return
+    const oriented = horizontalWheelDelta(delta, horizontal, direction)
 
-    wheelDeltaRef.current += delta
+    wheelDeltaRef.current += oriented
     if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current)
     wheelTimerRef.current = setTimeout(() => {
       wheelArmedRef.current = true
@@ -916,11 +1035,33 @@ export function ReaderView(props: {
     const step = wheelDeltaRef.current > 0 ? 1 : -1
     wheelArmedRef.current = false
     wheelDeltaRef.current = 0
-    if (mode === 'double') {
-      goToSpread(spreadIndexForPage(spreads, pageIndexRef.current) + step)
-    } else {
-      goToPage(pageIndexRef.current + step)
+    turnPage(step)
+  }
+
+  function handleSurfaceClick(event: ReactMouseEvent<HTMLDivElement>): void {
+    const target = event.target instanceof Element ? event.target : null
+    if (
+      target?.closest(
+        'button, a, input, textarea, select, label, [role="dialog"], [role="menu"], [role="status"], header, footer'
+      )
+    ) {
+      return
     }
+    if (chromeVisible && (event.clientY < 84 || event.clientY > window.innerHeight - 68)) {
+      return
+    }
+    if (mode === 'scroll' || !clickPaging || zoom > 1) {
+      setChromeVisible(visible => !visible)
+      return
+    }
+    const fraction = event.clientX / Math.max(window.innerWidth, 1)
+    const zone = clickZoneForFraction(fraction)
+    if (zone === 'center') {
+      setChromeVisible(visible => !visible)
+      return
+    }
+    const step = clickPagingStep(zone, direction)
+    if (step !== null) turnPage(step)
   }
 
   // 卷边界:滚动模式看滚动位置,单页看当前页,双页看当前跨页
@@ -1031,25 +1172,20 @@ export function ReaderView(props: {
           }
           if (e.key === '0') {
             e.preventDefault()
-            setZoom(1)
+            changeZoom(1)
             return
           }
         }
 
-        const rtl = mode === 'double' && direction === 'rtl'
         let step = 0
         if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') step = 1
         else if (e.key === 'ArrowUp' || e.key === 'PageUp') step = -1
-        else if (e.key === 'ArrowRight') step = rtl ? -1 : 1
-        else if (e.key === 'ArrowLeft') step = rtl ? 1 : -1
+        else if (e.key === 'ArrowRight') step = readerArrowStep('ArrowRight', direction)
+        else if (e.key === 'ArrowLeft') step = readerArrowStep('ArrowLeft', direction)
 
         if (step !== 0) {
           e.preventDefault()
-          if (mode === 'double') {
-            goToSpread(spreadIndexForPage(spreads, pageIndexRef.current) + step)
-          } else {
-            goToPage(pageIndexRef.current + step)
-          }
+          turnPage(step)
           return
         }
 
@@ -1283,6 +1419,15 @@ export function ReaderView(props: {
       })
     }
   }
+  if (hasPrefOverrides) {
+    menuItems.push({
+      key: 'reset-prefs',
+      label: '恢复默认阅读设置',
+      icon: <RotateCcw strokeWidth={1.6} className="size-3.5" />,
+      separatorBefore: menuItems.length > 0,
+      onSelect: resetReaderPrefs
+    })
+  }
   const shortcutGroups: ReaderShortcutGroup[] = [
     {
       title: '阅读',
@@ -1312,7 +1457,7 @@ export function ReaderView(props: {
   return (
     <div
       className="relative h-screen overflow-hidden bg-reader text-paper [color-scheme:dark]"
-      onClick={() => setChromeVisible(v => !v)}
+      onClick={handleSurfaceClick}
       onWheel={event => {
         if (mode === 'page' || mode === 'double') {
           if (event.ctrlKey || zoom > 1) return
@@ -1467,7 +1612,7 @@ export function ReaderView(props: {
                 </button>
               ))}
             </span>
-            {mode === 'double' && (
+            {(mode === 'page' || mode === 'double') && (
               <span
                 role="group"
                 aria-label="翻页方向"
@@ -1477,7 +1622,7 @@ export function ReaderView(props: {
                   type="button"
                   aria-pressed={direction === 'rtl'}
                   aria-label="右开本，从右往左阅读"
-                  onClick={() => setDirection('rtl')}
+                  onClick={() => changeDirection('rtl')}
                   className={readerSegmentedButton(direction === 'rtl')}
                 >
                   右开
@@ -1486,7 +1631,7 @@ export function ReaderView(props: {
                   type="button"
                   aria-pressed={direction === 'ltr'}
                   aria-label="左开本，从左往右阅读"
-                  onClick={() => setDirection('ltr')}
+                  onClick={() => changeDirection('ltr')}
                   className={readerSegmentedButton(direction === 'ltr')}
                 >
                   左开
@@ -1577,7 +1722,7 @@ export function ReaderView(props: {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setZoom(1)}
+                  onClick={() => changeZoom(1)}
                   aria-label="重置为 100%"
                   className="min-w-9 px-1 text-center text-[9.5px] tabular-nums text-paper/80 transition-colors hover:text-paper focus-visible:outline-paper"
                 >

@@ -390,6 +390,15 @@ CREATE TABLE IF NOT EXISTS reading_sessions (
 CREATE INDEX IF NOT EXISTS idx_reading_sessions_started ON reading_sessions(started_at);
 "#;
 
+/// v10 新增的 ComicInfo 卷级列:Tauri 0.10 写出的样子。
+const COMIC_INFO_COLUMNS_DDL: &str = r#"
+ALTER TABLE comics ADD COLUMN comic_title TEXT;
+ALTER TABLE comics ADD COLUMN comic_series TEXT;
+ALTER TABLE comics ADD COLUMN comic_number TEXT;
+ALTER TABLE comics ADD COLUMN comic_count TEXT;
+ALTER TABLE comics ADD COLUMN comic_volume TEXT;
+"#;
+
 /// 建一个全新的 v9 库，即 Tauri 0.9 写出的样子:v7 的全部表加上 `settings` 与
 /// `reading_sessions`、`PRAGMA user_version = 9`。
 pub fn build_v9_database(path: &Path) -> Connection {
@@ -400,7 +409,19 @@ pub fn build_v9_database(path: &Path) -> Connection {
     )
 }
 
-/// 按版本号建一个全新的旧库(1–9),用来把同一个场景跑遍整条迁移链。
+/// 建一个全新的 v10 库，即 Tauri 0.10 写出的样子:v9 再加上 ComicInfo 卷级列、
+/// `PRAGMA user_version = 10`。
+pub fn build_v10_database(path: &Path) -> Connection {
+    build_database(
+        path,
+        &format!(
+            "{V6_SCHEMA_DDL}{HIDDEN_PAGES_DDL}{SETTINGS_DDL}{READING_SESSIONS_DDL}{COMIC_INFO_COLUMNS_DDL}"
+        ),
+        10,
+    )
+}
+
+/// 按版本号建一个全新的旧库(1–10),用来把同一个场景跑遍整条迁移链。
 pub fn build_version_database(path: &Path, version: i64) -> Connection {
     match version {
         1 => build_v1_database(path),
@@ -412,6 +433,7 @@ pub fn build_version_database(path: &Path, version: i64) -> Connection {
         7 => build_v7_database(path),
         8 => build_v8_database(path),
         9 => build_v9_database(path),
+        10 => build_v10_database(path),
         _ => panic!("no fixture for schema version {version}"),
     }
 }

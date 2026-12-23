@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ArchivePageFailure,
   BackupEntry,
+  BatchTagReport,
   BackupInspection,
   CacheClearResult,
   CacheStatus,
@@ -16,6 +17,8 @@ import type {
   ComicInfoWritePreview,
   ComicInfoWriteReport,
   ComicMetadata,
+  EpubAnnotation,
+  EpubAnnotationInput,
   LibrarySnapshot,
   OpenArchiveResponse,
   OpenComicResult,
@@ -24,11 +27,13 @@ import type {
   RecentArchive,
   RestoreBackupResult,
   SeriesMetadataUpdate,
+  TagMutationResult,
+  TagOverview,
   VolumeInfo,
   VolumeRenamePreview,
   VolumeRenameReport
 } from '@shared/types'
-import type { UpdateStatus } from '@shared/update'
+import type { UpdateInstallResult, UpdateStatus } from '@shared/update'
 
 type ComicHost = { comic?: ComicApi }
 
@@ -211,6 +216,30 @@ export async function installTauriBridge(): Promise<void> {
       invoke<ComicInfoImportFile | null>('pick_comic_info_file', { folderPath }),
     importComicInfo: (folderPath: string, xml: string) =>
       invoke<ComicInfoImportReport>('import_comic_info', { folderPath, xml }),
+    getEpubAnnotations: (volumePath: string) =>
+      invoke<EpubAnnotation[]>('get_epub_annotations', { volumePath }),
+    saveEpubAnnotation: (volumePath: string, annotation: EpubAnnotationInput) =>
+      invoke<EpubAnnotation>('save_epub_annotation', { volumePath, annotation }),
+    deleteEpubAnnotation: (id: number) =>
+      invoke<boolean>('delete_epub_annotation', { id }),
+    getTagOverview: () =>
+      invoke<TagOverview[]>('get_tag_overview_command'),
+    setTagColor: (name: string, color: string | null) =>
+      invoke<TagMutationResult>('set_tag_color_command', { name, color }),
+    renameTag: (oldName: string, newName: string) =>
+      invoke<TagMutationResult>('rename_tag_command', { oldName, newName }),
+    mergeTags: (from: string, to: string) =>
+      invoke<TagMutationResult>('merge_tags_command', { from, to }),
+    deleteTag: (name: string) =>
+      invoke<TagMutationResult>('delete_tag_command', { name }),
+    batchSetRead: (volumePaths: string[], read: boolean) =>
+      invoke<number>('batch_set_read_command', { volumePaths, read }),
+    batchAddTags: (volumePaths: string[], tags: string[]) =>
+      invoke<BatchTagReport>('batch_add_tags_command', { volumePaths, tags }),
+    batchRemoveTags: (volumePaths: string[], tags: string[]) =>
+      invoke<BatchTagReport>('batch_remove_tags_command', { volumePaths, tags }),
+    batchSetHidden: (volumePaths: string[], hidden: boolean) =>
+      invoke<number>('batch_set_hidden_command', { volumePaths, hidden }),
     onLibraryChanged: (listener: (snapshot: LibrarySnapshot) => void) =>
       subscribe('library:changed', listener),
     onArchiveCommand: (listener: (command: 'open' | 'recent') => void) =>
@@ -224,6 +253,8 @@ export async function installTauriBridge(): Promise<void> {
       invoke<UpdateStatus>('set_auto_check_updates', { enabled }),
     openUpdateRelease: () => invoke<void>('open_update_release'),
     showDownloadedUpdate: () => invoke<void>('show_downloaded_update'),
+    installDownloadedUpdate: () =>
+      invoke<UpdateInstallResult>('install_downloaded_update'),
     onFileDragActive: (listener: (active: boolean) => void) => {
       let disposed = false
       let unlisten: UnlistenFn | null = null

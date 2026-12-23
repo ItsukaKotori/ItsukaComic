@@ -13,7 +13,7 @@ use super::legacy::import_legacy_json;
 use super::natural_sort::natural_compare;
 use super::schema::{
     COMIC_INFO_COLUMNS_DDL, HIDDEN_PAGES_DDL, READING_SESSIONS_DDL, SCHEMA_VERSION, SETTINGS_DDL,
-    create_schema,
+    V11_COMICS_COLUMN_DDL, V11_TABLES_DDL, create_schema,
 };
 use crate::clock::{now_iso, now_millis};
 use crate::paths::append;
@@ -79,6 +79,7 @@ const STEPS: [fn(&Connection) -> rusqlite::Result<()>; SCHEMA_VERSION as usize -
     migrate_v7_to_v8,
     migrate_v8_to_v9,
     migrate_v9_to_v10,
+    migrate_v10_to_v11,
 ];
 
 /// 调用方已经 `BEGIN IMMEDIATE`;成功返回时已经 `COMMIT`。返回是否导入了旧 JSON。
@@ -157,6 +158,13 @@ pub fn migrate_v8_to_v9(conn: &Connection) -> rusqlite::Result<()> {
 /// 在调用方的事务里执行；ALTER TABLE 不能重复执行。
 pub fn migrate_v9_to_v10(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(COMIC_INFO_COLUMNS_DDL)
+}
+
+/// v10 → v11：给 comics 增加 `hidden_at` 列并新增 EPUB 批注与标签颜色表。
+/// 在调用方的事务里执行；ALTER TABLE 不能重复执行。
+pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(V11_COMICS_COLUMN_DDL)?;
+    conn.execute_batch(V11_TABLES_DDL)
 }
 
 /// v1 → v2 的 DDL:`initSchema` 里 `version === 1` 的那一段。给平铺的卷加

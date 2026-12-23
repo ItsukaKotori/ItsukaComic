@@ -78,6 +78,7 @@ export function flattenVolumes(
   const compiled = compileFilters(filters)
   const items: FlatVolume[] = []
 
+  const includeHidden = filters.includeHidden === true
   for (const item of series) {
     if (!matchesSeriesMetaFilters(item, compiled)) continue
     const seriesQueryHit =
@@ -85,6 +86,7 @@ export function flattenVolumes(
 
     for (let index = 0; index < item.volumes.length; index++) {
       const volume = item.volumes[index]
+      if (volume.hiddenAt && !includeHidden) continue
       if (compiled.reading.size > 0) {
         const state = volumeReadingState(volume)
         if (!state || !compiled.reading.has(state)) continue
