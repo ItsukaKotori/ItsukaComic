@@ -44,7 +44,11 @@ fn add_tag(conn: &Connection, series: &str, source: &str, name: &str) {
     )
     .unwrap();
     let id: i64 = conn
-        .query_row("SELECT id FROM tags WHERE name = ?1", params![name], |row| row.get(0))
+        .query_row(
+            "SELECT id FROM tags WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )
         .unwrap();
     conn.execute(
         "INSERT OR IGNORE INTO series_tags(series_path, tag_id, source) VALUES (?1, ?2, ?3)",
@@ -60,7 +64,11 @@ fn add_comic_tag(conn: &Connection, volume: &str, name: &str) {
     )
     .unwrap();
     let id: i64 = conn
-        .query_row("SELECT id FROM tags WHERE name = ?1", params![name], |row| row.get(0))
+        .query_row(
+            "SELECT id FROM tags WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )
         .unwrap();
     conn.execute(
         "INSERT OR IGNORE INTO comic_tags(volume_path, tag_id) VALUES (?1, ?2)",
@@ -88,7 +96,6 @@ fn err_reason(result: TagMutationResult) -> String {
         TagMutationResult::Ok(_) => panic!("expected error"),
     }
 }
-
 
 fn effective(conn: &Connection, series: &str) -> Vec<String> {
     let mut stmt = conn
@@ -190,7 +197,10 @@ fn annotations_upsert_by_cfi_and_delete() {
     assert_eq!(updated.created_at, first.created_at);
     assert_eq!(updated.note, None);
     assert_eq!(updated.color, "#E9C46A");
-    assert_eq!(get_annotations(&conn, "/lib/A/V1").unwrap(), vec![updated.clone()]);
+    assert_eq!(
+        get_annotations(&conn, "/lib/A/V1").unwrap(),
+        vec![updated.clone()]
+    );
 
     let second = save_annotation(
         &conn,
@@ -322,14 +332,18 @@ fn tag_overview_colors_rename_merge_delete() {
         "Target2"
     );
     assert_eq!(
-        conn.query_row("SELECT COUNT(*) FROM comic_tags", [], |row| row.get::<_, i64>(0))
+        conn.query_row("SELECT COUNT(*) FROM comic_tags", [], |row| row
+            .get::<_, i64>(0))
             .unwrap(),
         1
     );
     assert_eq!(
-        conn.query_row("SELECT COUNT(*) FROM tag_meta WHERE name = 'Comic'", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
+        conn.query_row(
+            "SELECT COUNT(*) FROM tag_meta WHERE name = 'Comic'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
         0
     );
     assert_eq!(
@@ -353,7 +367,12 @@ fn batch_tags_pin_effective_tags_and_track_affected_series() {
 
     let report = batch_add_tags(
         &mut conn,
-        &["/lib/A/V1".into(), "/lib/A/V2".into(), "/lib/B/V1".into(), "/lib/gone".into()],
+        &[
+            "/lib/A/V1".into(),
+            "/lib/A/V2".into(),
+            "/lib/B/V1".into(),
+            "/lib/gone".into(),
+        ],
         &["New".into(), "  new  ".into()],
     )
     .unwrap();
@@ -387,7 +406,9 @@ fn batch_tags_pin_effective_tags_and_track_affected_series() {
     assert_eq!(report.matched_volumes, 1);
     assert_eq!(report.affected_series, 0);
     assert_eq!(
-        batch_add_tags(&mut conn, &[], &["X".into()]).unwrap().matched_volumes,
+        batch_add_tags(&mut conn, &[], &["X".into()])
+            .unwrap()
+            .matched_volumes,
         0
     );
 }
@@ -411,7 +432,13 @@ fn batch_read_and_hidden_update_rows_and_snapshot() {
     )
     .unwrap();
     assert_eq!(updated, 2);
-    let (progress, finished, last_page, last_read, locator): (f64, i64, i64, Option<String>, Option<String>) = conn
+    let (progress, finished, last_page, last_read, locator): (
+        f64,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) = conn
         .query_row(
             "SELECT progress, is_finished, last_page_index, last_read_at, locator
              FROM comics WHERE folder_path = '/lib/A/V1'",
@@ -435,7 +462,13 @@ fn batch_read_and_hidden_update_rows_and_snapshot() {
 
     let updated = batch_set_read(&mut conn, &["/lib/A/V1".into()], false).unwrap();
     assert_eq!(updated, 1);
-    let (progress, finished, last_page, last_read, locator): (f64, i64, i64, Option<String>, Option<String>) = conn
+    let (progress, finished, last_page, last_read, locator): (
+        f64,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) = conn
         .query_row(
             "SELECT progress, is_finished, last_page_index, last_read_at, locator
              FROM comics WHERE folder_path = '/lib/A/V1'",
@@ -466,12 +499,7 @@ fn batch_read_and_hidden_update_rows_and_snapshot() {
         .series
         .iter()
         .flat_map(|series| series.volumes.iter())
-        .map(|volume| {
-            (
-                volume.folder_path.clone(),
-                volume.hidden_at.is_some(),
-            )
-        })
+        .map(|volume| (volume.folder_path.clone(), volume.hidden_at.is_some()))
         .collect();
     assert!(volumes.contains(&("/lib/A/V1".to_string(), true)));
     assert!(volumes.contains(&("/lib/A/V2".to_string(), false)));
@@ -490,8 +518,5 @@ fn batch_read_and_hidden_update_rows_and_snapshot() {
             .flat_map(|series| series.volumes.iter())
             .all(|volume| volume.hidden_at.is_none())
     );
-    assert_eq!(
-        batch_set_hidden(&mut conn, &[], true).unwrap(),
-        0
-    );
+    assert_eq!(batch_set_hidden(&mut conn, &[], true).unwrap(), 0);
 }

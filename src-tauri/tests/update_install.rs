@@ -37,8 +37,11 @@ fn refuses_non_bundle_or_missing_dmg_without_touching_app() {
     std::fs::write(&dmg, b"dmg").unwrap();
     let error = prepare_install(&dmg, Path::new("/bin/sh")).unwrap_err();
     assert!(error.contains(".app"));
-    let error = prepare_install(&dir.path().join("missing.dmg"), &dir.path().join("x.app/Contents/MacOS/x"))
-        .unwrap_err();
+    let error = prepare_install(
+        &dir.path().join("missing.dmg"),
+        &dir.path().join("x.app/Contents/MacOS/x"),
+    )
+    .unwrap_err();
     assert!(error.contains("不存在"));
     assert_eq!(
         UpdateInstallResult::started(),

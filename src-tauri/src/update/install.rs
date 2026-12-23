@@ -159,14 +159,18 @@ pub fn prepare_install(dmg: &Path, current_exe: &Path) -> Result<InstallPlan, St
         return Err(fail(format!("无法创建临时挂载点：{error}"), None));
     }
     let attach = Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+        .args([
+            "attach",
+            "-nobrowse",
+            "-readonly",
+            "-noautoopen",
+            "-mountpoint",
+        ])
         .arg(&mount_dir)
         .arg(dmg)
         .stdin(Stdio::null())
         .output();
-    let attach_ok = attach
-        .as_ref()
-        .is_ok_and(|output| output.status.success());
+    let attach_ok = attach.as_ref().is_ok_and(|output| output.status.success());
     if !attach_ok {
         let detail = attach
             .ok()
@@ -193,10 +197,7 @@ pub fn prepare_install(dmg: &Path, current_exe: &Path) -> Result<InstallPlan, St
         "/usr/bin/ditto",
         &[source_app.as_os_str(), staged_app.as_os_str()],
     ) {
-        return Err(fail(
-            format!("复制新版应用失败：{error}"),
-            Some(&mount_dir),
-        ));
+        return Err(fail(format!("复制新版应用失败：{error}"), Some(&mount_dir)));
     }
     let backup = parent.join(format!(".itsuka-update-backup-{token}"));
     Ok(InstallPlan {

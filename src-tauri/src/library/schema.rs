@@ -168,8 +168,7 @@ CREATE TABLE IF NOT EXISTS tag_meta (
 "#;
 
 /// v10 → v11 给卷增加隐藏时间列（整卷批量隐藏/恢复）。
-pub const V11_COMICS_COLUMN_DDL: &str =
-    "ALTER TABLE comics ADD COLUMN hidden_at TEXT;";
+pub const V11_COMICS_COLUMN_DDL: &str = "ALTER TABLE comics ADD COLUMN hidden_at TEXT;";
 
 /// 建出完整的 v11 schema。全部语句都是 `IF NOT EXISTS`,重复执行是安全的。
 pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {

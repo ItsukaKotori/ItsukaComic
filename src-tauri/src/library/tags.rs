@@ -199,10 +199,7 @@ pub fn merge_tags(
             "DELETE FROM series_tags WHERE tag_id = ?1",
             params![from_id],
         )?;
-        conn.execute(
-            "DELETE FROM comic_tags WHERE tag_id = ?1",
-            params![from_id],
-        )?;
+        conn.execute("DELETE FROM comic_tags WHERE tag_id = ?1", params![from_id])?;
         conn.execute(
             "INSERT OR IGNORE INTO tag_meta(name, color, updated_at)
              SELECT ?1, color, updated_at FROM tag_meta WHERE name = ?2",
@@ -217,10 +214,7 @@ pub fn merge_tags(
     })
 }
 
-pub fn delete_tag(
-    conn: &mut Connection,
-    name: &str,
-) -> Result<TagMutationResult, LibraryError> {
+pub fn delete_tag(conn: &mut Connection, name: &str) -> Result<TagMutationResult, LibraryError> {
     with_immediate_tx(conn, |conn| {
         let Some((tag_id, canonical)) = find_tag(conn, name)? else {
             return Ok(failure("not-found"));

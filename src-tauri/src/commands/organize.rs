@@ -60,7 +60,9 @@ pub fn delete_epub_annotation(state: State<'_, AppState>, id: i64) -> Result<boo
 }
 
 #[tauri::command]
-pub fn get_tag_overview_command(state: State<'_, AppState>) -> Result<Vec<crate::library::TagOverview>, String> {
+pub fn get_tag_overview_command(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::library::TagOverview>, String> {
     read(state.inner(), |conn| {
         get_tag_overview(conn).map_err(|error| error.to_string())
     })

@@ -35,7 +35,11 @@ fn load_effective_series_tags(
             |row| row.get(0),
         )
         .optional()?;
-    let source = if tags_manual == Some(1) { "manual" } else { "auto" };
+    let source = if tags_manual == Some(1) {
+        "manual"
+    } else {
+        "auto"
+    };
     let mut statement = conn.prepare(
         "SELECT t.name FROM series_tags st
          JOIN tags t ON t.id = st.tag_id
@@ -46,13 +50,20 @@ fn load_effective_series_tags(
     rows.collect()
 }
 
-fn selected_series(conn: &Connection, volume_paths: &[String]) -> rusqlite::Result<(usize, Vec<String>)> {
+fn selected_series(
+    conn: &Connection,
+    volume_paths: &[String],
+) -> rusqlite::Result<(usize, Vec<String>)> {
     let mut statement = conn.prepare("SELECT 1 FROM comics WHERE folder_path = ?1")?;
     let mut series_seen = HashSet::new();
     let mut series = Vec::new();
     let mut matched = 0usize;
     for path in volume_paths {
-        if statement.query_row(params![path], |_| Ok(())).optional()?.is_some() {
+        if statement
+            .query_row(params![path], |_| Ok(()))
+            .optional()?
+            .is_some()
+        {
             matched += 1;
             let series_path: Option<String> = conn
                 .query_row(
@@ -77,7 +88,10 @@ pub fn batch_add_tags(
     volume_paths: &[String],
     add_tags: &[String],
 ) -> Result<BatchTagReport, LibraryError> {
-    let additions: Vec<String> = add_tags.iter().filter_map(|tag| normalize_tag(tag)).collect();
+    let additions: Vec<String> = add_tags
+        .iter()
+        .filter_map(|tag| normalize_tag(tag))
+        .collect();
     if volume_paths.is_empty() || additions.is_empty() {
         return Ok(BatchTagReport {
             matched_volumes: 0,
@@ -86,7 +100,8 @@ pub fn batch_add_tags(
     }
     with_immediate_tx(conn, |conn| {
         let (matched_volumes, series_list) = selected_series(conn, volume_paths)?;
-        let addition_keys: HashSet<String> = additions.iter().map(|tag| tag.to_lowercase()).collect();
+        let addition_keys: HashSet<String> =
+            additions.iter().map(|tag| tag.to_lowercase()).collect();
         let mut affected_series = 0usize;
         for series_path in series_list {
             let existing = load_effective_series_tags(conn, &series_path)?;

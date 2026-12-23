@@ -71,7 +71,9 @@ fn normalize_note(raw: Option<&str>) -> Option<String> {
     Some(truncate_chars(trimmed, MAX_NOTE_LENGTH))
 }
 
-fn normalize_input(input: &EpubAnnotationInput) -> Result<(String, String, Option<String>, String), LibraryError> {
+fn normalize_input(
+    input: &EpubAnnotationInput,
+) -> Result<(String, String, Option<String>, String), LibraryError> {
     let cfi = input.cfi.trim();
     if cfi.is_empty() || cfi.chars().count() > MAX_CFI_LENGTH {
         return Err(invalid("invalid-cfi"));
