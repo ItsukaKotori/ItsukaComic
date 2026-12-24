@@ -17,8 +17,8 @@ concurrency:
 jobs:
   test:
     name: Test and typecheck
-    # Tests load the bundled arm64 libpdfium.dylib, so they need an arm64 runner.
-    runs-on: macos-15
+    # Cross-compile the release on Intel because arm64 runners are capacity-constrained.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -41,6 +41,17 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install x64 pdfium for tests
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/pdfium-mac-x64.tgz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8230/pdfium-mac-x64.tgz"
+          echo "2904d29403216a75542c0aa4e3a93854962f46d1ec5cbbc1dac4dd5a4c817a0d  $archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/pdfium"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/pdfium"
+          echo "PDFIUM_DYNAMIC_LIB_PATH=$RUNNER_TEMP/pdfium/lib" >> "$GITHUB_ENV"
 
       - name: Run tests
         run: npm test
