@@ -6,7 +6,12 @@ PRODUCT="ItsukaComic"
 ASSET="ItsukaComic-mac-arm64.dmg"
 ENTITLEMENTS="$ROOT/src-tauri/entitlements.plist"
 OUTPUT_DIR=${OUTPUT_DIR:-"$ROOT/dist"}
-BUNDLE_DIR=${BUNDLE_DIR:-"$ROOT/src-tauri/target/release/bundle/macos"}
+BUILD_TARGET=${BUILD_TARGET:-}
+if [[ -n "$BUILD_TARGET" ]]; then
+  BUNDLE_DIR=${BUNDLE_DIR:-"$ROOT/src-tauri/target/$BUILD_TARGET/release/bundle/macos"}
+else
+  BUNDLE_DIR=${BUNDLE_DIR:-"$ROOT/src-tauri/target/release/bundle/macos"}
+fi
 SKIP_BUILD=${SKIP_BUILD:-0}
 SKIP_SIGN=${SKIP_SIGN:-0}
 SKIP_NOTARIZE=${SKIP_NOTARIZE:-0}
@@ -18,9 +23,13 @@ APPLE_TEAM_ID=${APPLE_TEAM_ID:-}
 if [[ "$SKIP_BUILD" != "1" ]]; then
   (
     cd "$ROOT"
+    BUILD_ARGS=(--bundles app)
+    if [[ -n "$BUILD_TARGET" ]]; then
+      BUILD_ARGS=(--target "$BUILD_TARGET" --bundles app)
+    fi
     env -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
       -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
-      npm run tauri:build -- --bundles app
+      npm run tauri:build -- "${BUILD_ARGS[@]}"
   )
 fi
 

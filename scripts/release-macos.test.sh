@@ -30,6 +30,19 @@ if OUTPUT_DIR="$TMP/dist2" APP_PATH="$TMP/missing.app" SKIP_BUILD=1 SKIP_SIGN=1 
   exit 1
 fi
 
+# BUILD_TARGET forwards the Rust target triple to the Tauri build.
+FAKE_BIN="$TMP/bin"
+mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/npm" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$NPM_ARGS_LOG"
+EOF
+chmod +x "$FAKE_BIN/npm"
+NPM_ARGS_LOG="$TMP/npm-args" BUILD_TARGET=aarch64-apple-darwin PATH="$FAKE_BIN:$PATH" \
+  OUTPUT_DIR="$TMP/dist3" APP_PATH="$APP" SKIP_SIGN=1 SKIP_NOTARIZE=1 \
+  "$SCRIPT" >/dev/null
+diff -u <(printf '%s\n' run tauri:build -- --target aarch64-apple-darwin --bundles app) "$TMP/npm-args"
+
 # find-identity parser: only a real Developer ID Application SHA-1 is accepted.
 IDENTITY_HELPER="$ROOT/scripts/find-signing-identity.sh"
 printf '     1) ABCDEF0123456789ABCDEF0123456789ABCDEF01 "Developer ID Application: Test (TEAM)"\n     1 valid identities found\n' \
